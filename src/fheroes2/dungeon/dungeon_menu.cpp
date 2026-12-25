@@ -70,6 +70,8 @@ namespace
 
     // Colors of the game's palette except for the ones which are animated by the engine.
     constexpr uint8_t colorBlack{ 36 };
+    // It looks the same. Only changed pixels of the canvas are shown above the floor, so black elements on a black place need another black.
+    constexpr uint8_t colorOtherBlack{ 0 };
     constexpr uint8_t colorWhite{ 10 };
     constexpr uint8_t colorGoldBright{ 111 };
     constexpr uint8_t colorGold{ 117 };
@@ -89,6 +91,11 @@ namespace
 
         ColorTable table{};
         for ( size_t i = 0; i < table.size(); ++i ) {
+            if ( strength <= 0 ) {
+                table[i] = static_cast<uint8_t>( i );
+                continue;
+            }
+
             table[i] = fheroes2::GetColorId( mix( palette[i].r, red ), mix( palette[i].g, green ), mix( palette[i].b, blue ) );
         }
 
@@ -111,19 +118,22 @@ namespace
         return tables[static_cast<size_t>( std::clamp( level, 0, darkLevels ) )];
     }
 
-    constexpr int32_t redLevels{ 4 };
-
-    const ColorTable & getRedTable( const int32_t level )
+    // Everything becomes red but stays recognizable.
+    const ColorTable & getRedTable()
     {
-        static const std::array<ColorTable, redLevels + 1> tables = []() {
-            std::array<ColorTable, redLevels + 1> result{};
-            for ( int32_t i = 0; i <= redLevels; ++i ) {
-                result[static_cast<size_t>( i )] = makeColorTable( 170, 0, 0, i * 70 / redLevels );
+        static const ColorTable table = []() {
+            const fheroes2::RGB * palette = fheroes2::getRGBGamePalette();
+
+            // Colors from 180 to 196 are red ones from light to dark.
+            ColorTable result{};
+            for ( size_t i = 0; i < result.size(); ++i ) {
+                const int32_t brightness = ( palette[i].r * 30 + palette[i].g * 59 + palette[i].b * 11 ) / 100;
+                result[i] = static_cast<uint8_t>( 195 - brightness * 13 / 63 );
             }
             return result;
         }();
 
-        return tables[static_cast<size_t>( std::clamp( level, 0, redLevels ) )];
+        return table;
     }
 
     const ColorTable & getGrayTable()
@@ -180,7 +190,8 @@ namespace
         for ( int32_t y = roi.y; y < roi.y + roi.height; ++y ) {
             uint8_t * line = image.image() + static_cast<ptrdiff_t>( y ) * image.width() + roi.x;
             for ( int32_t x = 0; x < roi.width; ++x ) {
-                line[x] = table[line[x]];
+                const uint8_t color = table[line[x]];
+                line[x] = color == line[x] && color == colorBlack ? colorOtherBlack : color;
             }
         }
     }
@@ -188,8 +199,11 @@ namespace
     void fill( Image & image, const int32_t x, const int32_t y, const int32_t width, const int32_t height, const uint8_t color )
     {
         const Rect roi = clip( image, { x, y, width, height } );
-        if ( roi.width > 0 && roi.height > 0 ) {
-            fheroes2::Fill( image, roi.x, roi.y, roi.width, roi.height, color );
+        for ( int32_t row = roi.y; row < roi.y + roi.height; ++row ) {
+            uint8_t * line = image.image() + static_cast<ptrdiff_t>( row ) * image.width() + roi.x;
+            for ( int32_t column = 0; column < roi.width; ++column ) {
+                line[column] = color == colorBlack && line[column] == colorBlack ? colorOtherBlack : color;
+            }
         }
     }
 
@@ -207,6 +221,14 @@ namespace
         applyTable( image, area, getDarkTable( darkness ) );
         drawFrame( image, area, colorBlack );
         drawFrame( image, { area.x + 1, area.y + 1, area.width - 2, area.height - 2 }, color );
+    }
+
+    // The background of slots and buttons. The bigger the darkness the darker it is.
+    void drawStone( Image & image, const Rect & area, const int32_t darkness )
+    {
+        const Image & stone = Assets::getImage( ICN::STONEBAK_EVIL, 0 );
+        fheroes2::Copy( stone, area.x % 100, area.y % 100, image, area.x, area.y, std::min( area.width, stone.width() - 100 ), area.height );
+        applyTable( image, area, getDarkTable( darkness ) );
     }
 
     void drawSprite( const Image & sprite, Image & image, const int32_t x, const int32_t y )
@@ -244,12 +266,23 @@ namespace
 
     void drawKey( Image & image, const int32_t x, const int32_t y )
     {
-        static constexpr std::array<const char *, 9> pattern{ ".0000..........", "0111100000000..", "01001111111110.", "01001222212120.", "0111100001010..",
-                                                              "022220..01010..", ".0000...00000..", "...............", "..............." };
-        drawPattern( image, x, y, pattern, { 36, 15, 22, 10, 0 } );
+        static constexpr std::array<const char *, 10> pattern{ "..0000...........", ".011110..........", "01133110000000000", "01300113333333310", "01300111111111110",
+                                                               "01133112222121210", "0211112000010101.", ".022220...010101.", "..0000....000000.", "................." };
+        drawPattern( image, x, y, pattern, { 36, 113, 121, 108, 0 } );
     }
 
     // ---------------------------------------------------------------- Text
+
+    // There is enough space for a bigger font.
+    bool isBigCanvas( const Image & canvas )
+    {
+        return canvas.height() >= 700 && canvas.width() >= 1000;
+    }
+
+    FontType getTextFont( const Image & canvas, const FontColor color = FontColor::WHITE )
+    {
+        return { isBigCanvas( canvas ) ? FontSize::NORMAL : FontSize::SMALL, color };
+    }
 
     enum class Align : uint8_t
     {
@@ -365,6 +398,25 @@ namespace
         image.reset();
         object.draw( 2, 2, image );
 
+        return image;
+    }
+
+    Image makeOutlinedTextImage( const std::string & text, const FontType font )
+    {
+        const Image source = makeTextImage( text, font );
+
+        Image image( source.width(), source.height() );
+        image.reset();
+
+        for ( int32_t y = 1; y < source.height() - 1; ++y ) {
+            for ( int32_t x = 1; x < source.width() - 1; ++x ) {
+                if ( source.transform()[y * source.width() + x] == 0 ) {
+                    fheroes2::Fill( image, x - 1, y - 1, 3, 3, colorBlack );
+                }
+            }
+        }
+
+        drawSprite( source, image, 0, 0 );
         return image;
     }
 
@@ -523,7 +575,7 @@ namespace
             index = 14;
             break;
         case HeroType::WOLF:
-            index = 27;
+            index = 21;
             break;
         case HeroType::ELF:
             index = 38;
@@ -714,6 +766,14 @@ namespace
             info.image = &getBigArtifact( pickup.itemId );
             info.title = _( item.name );
             info.text = _( item.description );
+
+            // Other ones disappear. There is nothing to choose from if it is the last one.
+            const bool isChoice = pickup.group != 0 && std::any_of( world.floor.pickups.begin(), world.floor.pickups.end(), [&pickup]( const Pickup & other ) {
+                                      return other.group == pickup.group && other.pos != pickup.pos;
+                                  } );
+            if ( isChoice ) {
+                info.details = _( "You can take only one." );
+            }
             break;
         }
         case PickupType::CONSUMABLE:
@@ -915,7 +975,7 @@ namespace
 
     int32_t getInfoWidth( const Image & canvas )
     {
-        return std::clamp( canvas.width() - 2 * 184, 260, 380 );
+        return std::clamp( canvas.width() - 2 * 184, 260, isBigCanvas( canvas ) ? 460 : 380 );
     }
 
     void drawInfo( Image & canvas, const World & world, const Info & info, const int32_t bottom )
@@ -924,7 +984,8 @@ namespace
         const int32_t imageWidth = info.image != nullptr ? 44 : 0;
         const int32_t textWidth = width - 16 - imageWidth;
 
-        const FontType textFont = FontType::smallWhite();
+        const FontType textFont = getTextFont( canvas );
+        const FontType detailsFont = getTextFont( canvas, FontColor::YELLOW );
 
         std::string price;
         if ( info.goldPrice > 0 ) {
@@ -938,7 +999,7 @@ namespace
 
         int32_t height = 8 + 17 + drawWrappedText( nullptr, info.text, textFont, 0, 0, textWidth );
         if ( !info.details.empty() ) {
-            height += drawWrappedText( nullptr, info.details, FontType::smallYellow(), 0, 0, textWidth );
+            height += drawWrappedText( nullptr, info.details, detailsFont, 0, 0, textWidth );
         }
         height = std::max( height + 4, info.image != nullptr ? 52 : 0 );
 
@@ -970,7 +1031,7 @@ namespace
 
         y += 18;
         y += drawWrappedText( &canvas, info.text, textFont, x, y, textWidth );
-        drawWrappedText( &canvas, info.details, FontType::smallYellow(), x, y + 1, textWidth );
+        drawWrappedText( &canvas, info.details, detailsFont, x, y + 1, textWidth );
     }
 
     void drawHealth( Image & canvas, const HudState & hud, const World & world, const Rect & area )
@@ -1086,7 +1147,7 @@ namespace
 
     void drawSlot( Image & canvas, const Rect & area, const Image & picture, const bool isAvailable, const bool isHighlighted, const double flash )
     {
-        applyTable( canvas, area, getDarkTable( 12 ) );
+        drawStone( canvas, area, 5 );
         drawFittedImage( canvas, picture, { area.x + 4, area.y + 4, area.width - 8, area.height - 8 } );
 
         if ( !isAvailable ) {
@@ -1258,57 +1319,62 @@ namespace
         drawOutlinedText( canvas, text, FontType::smallWhite(), canvas.width() / 2, area.y + 3, Align::CENTER );
     }
 
-    // The edges of the screen become red. The strength is from 0 to 1.
+    // The edges of the screen become red. The strength is from 0 to 1. Pixels are either red or not changed at all.
     void drawRedEdges( Image & canvas, const double strength )
     {
         const int32_t width = canvas.width();
         const int32_t height = canvas.height();
-        const int32_t depth = std::min( width, height ) / 6;
-        const double factor = strength * ( redLevels * 16 ) / depth;
+        const int32_t depth = std::min( width, height ) / 7;
+        const double factor = std::clamp( strength, 0.0, 1.0 ) * 15 / depth;
+        const ColorTable & table = getRedTable();
 
         for ( int32_t y = 0; y < height; ++y ) {
             uint8_t * line = canvas.image() + static_cast<ptrdiff_t>( y ) * width;
             const int32_t distanceY = std::min( y, height - 1 - y );
 
-            const auto drawPart = [line, y, distanceY, depth, factor, width]( const int32_t from, const int32_t to ) {
-                for ( int32_t x = from; x < to; ++x ) {
-                    const int32_t distance = std::min( { x, width - 1 - x, distanceY } );
-                    if ( distance < depth ) {
-                        const int32_t level = ( static_cast<int32_t>( ( depth - distance ) * factor ) + getDither( x, y ) ) / 16;
-                        line[x] = getRedTable( level )[line[x]];
-                    }
+            for ( int32_t x = 0; x < width; ++x ) {
+                const int32_t distance = std::min( { x, width - 1 - x, distanceY } );
+                if ( distance >= depth ) {
+                    // Jump to the other side.
+                    x = std::max( x, width - depth - 1 );
+                    continue;
                 }
-            };
 
-            if ( distanceY < depth ) {
-                drawPart( 0, width );
-            }
-            else {
-                drawPart( 0, depth );
-                drawPart( width - depth, width );
+                if ( static_cast<int32_t>( ( depth - distance ) * factor ) > getDither( x, y ) ) {
+                    line[x] = table[line[x]];
+                }
             }
         }
     }
 
-    // A horizontal dark ribbon which dissolves to the left and to the right. Openness is from 0 to 1.
+    // The width of the parts of the ribbon which are not solid.
+    int32_t getRibbonFade( const int32_t width )
+    {
+        return width / 9;
+    }
+
+    // A horizontal stone ribbon which dissolves to the left and to the right. Openness is from 0 to 1. There are no transparent parts, because the floor under them
+    // would be shown with bigger pixels.
     void drawRibbon( Image & canvas, const int32_t centerY, const int32_t fullHeight, const double openness, const uint8_t color )
     {
+        const Image & stone = Assets::getImage( ICN::STONEBAK_EVIL, 0 );
         const int32_t width = canvas.width();
         const int32_t height = static_cast<int32_t>( fullHeight * openness );
         const int32_t top = centerY - height / 2;
-        const int32_t fade = width / 4;
+        const int32_t fade = getRibbonFade( width );
 
         for ( int32_t y = std::max( top, 0 ); y < std::min( top + height, canvas.height() ); ++y ) {
             uint8_t * line = canvas.image() + static_cast<ptrdiff_t>( y ) * width;
+            const uint8_t * stoneLine = stone.image() + static_cast<ptrdiff_t>( y % stone.height() ) * stone.width();
             const bool isEdge = y == top + 1 || y == top + height - 2;
+
             for ( int32_t x = 0; x < width; ++x ) {
                 const int32_t distance = std::min( { x, width - 1 - x, fade } );
-                if ( isEdge && distance * 16 / fade > getDither( x, y ) ) {
-                    line[x] = color;
+                if ( distance * 16 / fade <= getDither( x, y ) ) {
                     continue;
                 }
 
-                line[x] = getDarkTable( ( distance * 14 * 16 / fade + getDither( x, y ) ) / 16 )[line[x]];
+                line[x] = isEdge ? color : getDarkTable( 11 )[stoneLine[x % stone.width()]];
             }
         }
     }
@@ -1474,7 +1540,7 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
     }
     hud.lastKeys = world.keys;
 
-    const int32_t barWidth = std::clamp( std::max( world.stats.maxHp + world.shield, 12 ) * 11, 132, width / 3 - 40 );
+    const int32_t barWidth = std::clamp( std::max( world.stats.maxHp, 14 ) * 10, isBigCanvas( canvas ) ? 190 : 140, width / 3 - 40 );
     const Rect statusArea{ margin, margin, barWidth + 32, 71 };
     drawPanel( canvas, statusArea );
 
@@ -1487,8 +1553,8 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
     drawCoin( canvas, left + 1, statusArea.y + 54 );
     drawText( canvas, std::to_string( world.gold ), hud.goldFlash > 0 ? FontType::normalYellow() : FontType::normalWhite(), left + 18, statusArea.y + 52 );
     if ( world.keys > 0 ) {
-        drawKey( canvas, left + 80, statusArea.y + 56 );
-        drawText( canvas, std::to_string( world.keys ), hud.keyFlash > 0 ? FontType::normalYellow() : FontType::normalWhite(), left + 100, statusArea.y + 52 );
+        drawKey( canvas, left + 80, statusArea.y + 55 );
+        drawText( canvas, std::to_string( world.keys ), hud.keyFlash > 0 ? FontType::normalYellow() : FontType::normalWhite(), left + 102, statusArea.y + 52 );
     }
 
     // ---------------- Minimap
@@ -1601,6 +1667,8 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
 
     // ---------------- Log
     const int32_t logWidth = std::max( ( width - getInfoWidth( canvas ) ) / 2 - margin - 8, 166 );
+    const FontType logFont = getTextFont( canvas );
+    const int32_t logLineHeight = getLineHeight( logFont );
     int32_t logBottom = slotTop - 6;
     for ( auto line = hud.log.rbegin(); line != hud.log.rend(); ++line ) {
         line->time -= deltaTime;
@@ -1608,18 +1676,16 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
             continue;
         }
 
-        const std::vector<std::string> parts = splitText( line->text, FontType::smallWhite(), logWidth );
-        logBottom -= static_cast<int32_t>( parts.size() ) * 11 + 2;
+        const std::vector<std::string> parts = splitText( line->text, logFont, logWidth );
+        logBottom -= static_cast<int32_t>( parts.size() ) * logLineHeight + 2;
         if ( logBottom < statusArea.y + statusArea.height + 70 ) {
             break;
         }
 
         const uint8_t alpha = static_cast<uint8_t>( std::clamp( line->time * 255 / logFadeTime, 0.0, 255.0 ) );
         for ( size_t i = 0; i < parts.size(); ++i ) {
-            const Image text = makeTextImage( parts[i], FontType::smallWhite() );
-            const int32_t y = logBottom + static_cast<int32_t>( i ) * 11;
-            applyTable( canvas, { margin, y, text.width() + 2, 11 }, getDarkTable( alpha * 11 / 255 ) );
-            fheroes2::AlphaBlit( text, canvas, margin + 1, y - 1, alpha );
+            const int32_t y = logBottom + static_cast<int32_t>( i ) * logLineHeight;
+            fheroes2::AlphaBlit( makeOutlinedTextImage( parts[i], logFont ), canvas, margin, y - 2, alpha );
         }
     }
     hud.log.erase( std::remove_if( hud.log.begin(), hud.log.end(), []( const LogLine & line ) { return line.time <= 0; } ), hud.log.end() );
@@ -1645,7 +1711,7 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
         }
         drawOutlinedImage( number, canvas, std::max( x, 2 ), y );
 
-        const int32_t barY = statusArea.y + statusArea.height + 58;
+        const int32_t barY = statusArea.y + statusArea.height + 52;
         const int32_t comboWidth = 80;
         const int32_t turnsWidth = std::clamp( world.comboTurns * ( comboWidth - 2 ) / std::max( hud.comboMaxTurns, 1 ), 0, comboWidth - 2 );
         fill( canvas, margin + 20, barY, comboWidth, 5, colorBlack );
@@ -1699,7 +1765,8 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
 
     const Image & picture = getBigArtifact( hud.bannerItemId );
     const Image title = makeTextImage( hud.bannerTitle, largeGold() );
-    const int32_t textWidth = std::min( std::max( title.width(), getTextWidth( hud.bannerText, FontType::normalWhite() ) ), width - picture.width() - 100 );
+    const int32_t textWidth
+        = std::min( std::max( title.width(), getTextWidth( hud.bannerText, FontType::normalWhite() ) ), width - 2 * getRibbonFade( width ) - picture.width() - 16 );
     const int32_t totalWidth = picture.width() + 16 + textWidth;
     const int32_t x = ( width - totalWidth ) / 2;
     drawSprite( picture, canvas, x, centerY - picture.height() / 2 );
@@ -1739,7 +1806,8 @@ namespace
             const Point oldCursor = _cursor;
 
             while ( true ) {
-                if ( !le.HandleEvents( true, true ) ) {
+                // The frame rate is limited here, so there is no need to wait inside of this call.
+                if ( !le.HandleEvents( false, true ) ) {
                     return false;
                 }
 
@@ -1759,6 +1827,8 @@ namespace
                 if ( _key != Key::NONE || _isClicked || _wheel != 0 || _timer.getMs() >= 16 ) {
                     break;
                 }
+
+                fheroes2::delayforMs( 1 );
             }
 
             _cursor = getCanvasCursor();
@@ -1827,10 +1897,8 @@ namespace
 
     void drawButton( Image & canvas, const Button & button, const bool isSelected )
     {
-        const Image & stone = Assets::getImage( ICN::STONEBAK_EVIL, 0 );
         const Rect & area = button.area;
-        fheroes2::Copy( stone, 20, 20, canvas, area.x, area.y, area.width, area.height );
-        applyTable( canvas, area, getDarkTable( isSelected ? 2 : 7 ) );
+        drawStone( canvas, area, isSelected ? 2 : 7 );
         drawFrame( canvas, area, colorBlack );
         drawFrame( canvas, { area.x + 1, area.y + 1, area.width - 2, area.height - 2 }, isSelected ? colorGoldBright : colorGoldDark );
         if ( isSelected ) {
@@ -1945,16 +2013,18 @@ namespace
     };
 
     // The position is the middle of the feet.
-    void drawCreature( Image & canvas, const int icnId, const int32_t frame, const Point & feet, const int32_t scale, const ColorTable * table = nullptr )
+    void drawCreature( Image & canvas, const int icnId, const int32_t frame, const Point & feet, const int32_t scale, const ColorTable * table = nullptr,
+                       const bool isFlipped = false )
     {
         const fheroes2::Sprite & sprite = Assets::getImage( icnId, static_cast<uint32_t>( std::max( frame, 0 ) ) );
         if ( sprite.empty() ) {
             return;
         }
 
-        const Point position{ feet.x + sprite.x() * scale, feet.y + sprite.y() * scale };
+        const int32_t offsetX = isFlipped ? -sprite.x() - sprite.width() : sprite.x();
+        const Point position{ feet.x + offsetX * scale, feet.y + sprite.y() * scale };
         if ( scale == 1 && table == nullptr ) {
-            drawSprite( sprite, canvas, position.x, position.y );
+            fheroes2::Blit( sprite, canvas, position.x, position.y, isFlipped );
             return;
         }
 
@@ -1962,7 +2032,15 @@ namespace
         if ( table != nullptr ) {
             fheroes2::ApplyPalette( image, std::vector<uint8_t>( table->begin(), table->end() ) );
         }
-        drawSprite( image, canvas, position.x, position.y );
+        fheroes2::Blit( image, canvas, position.x, position.y, isFlipped );
+    }
+
+    // The horizontal distance from the feet of the creature to the middle of its body.
+    int32_t getBodyCenter( const int icnId, const int32_t frame )
+    {
+        const fheroes2::Sprite & sprite = Assets::getImage( icnId, static_cast<uint32_t>( std::max( frame, 0 ) ) );
+        const Rect body = fheroes2::GetActiveROI( sprite );
+        return sprite.x() + body.x + body.width / 2;
     }
 
     int32_t getStandingFrame( const int32_t monsterId )
@@ -1972,11 +2050,16 @@ namespace
         return frames.empty() ? 0 : frames.front();
     }
 
-    int32_t getDeadFrame( const int32_t monsterId )
+    // Returns 0 if it was not a creature.
+    int32_t getKillerMonster( const World & world )
     {
-        const AnimationReference reference( monsterId );
-        const std::vector<int> & frames = reference.getAnimationVector( Monster_Info::KILL );
-        return frames.empty() ? 0 : frames.back();
+        for ( const EnemyInfo & enemy : getEnemies() ) {
+            if ( world.run.killer == _( enemy.name ) ) {
+                return enemy.monsterId;
+            }
+        }
+
+        return 0;
     }
 
     int getMonsterIcn( const int32_t monsterId )
@@ -2083,18 +2166,30 @@ std::optional<HeroType> Dungeon::showHeroSelection()
         drawSprite( title, canvas, ( width - title.width() ) / 2, isBig ? 20 : 10 );
         drawText( canvas, _( "Choose your creature" ), FontType::normalWhite(), width / 2, isBig ? 88 : 40, Align::CENTER );
 
+        const int32_t bodyCenter = getBodyCenter( animation->icnFile(), getStandingFrame( monsterId ) );
+
         // Shadow under the feet.
         for ( int32_t y = -6; y <= 6; ++y ) {
             const int32_t half = static_cast<int32_t>( 40 * scale * std::sqrt( 1 - y * y / 49.0 ) );
             applyTable( canvas, { stage.x - half, stage.y + y * scale / 2, 2 * half, std::max( scale / 2, 1 ) }, getDarkTable( 9 ) );
         }
-        drawCreature( canvas, animation->icnFile(), animation->frameId(), { stage.x - 20 * scale, stage.y }, scale );
+        drawCreature( canvas, animation->icnFile(), animation->frameId(), { stage.x - bodyCenter * scale, stage.y }, scale );
 
         // Description.
         const int32_t textWidth = infoWidth - 24;
         const FontType textFont = isBig ? FontType::normalWhite() : FontType::smallWhite();
+        std::string evolution;
+        for ( size_t i = 1; i < hero.monsterIds.size(); ++i ) {
+            evolution += i == 1 ? "" : ", ";
+            evolution += Monster( hero.monsterIds[i] ).GetName();
+        }
+        if ( !evolution.empty() ) {
+            evolution = replaceText( _( "Every boss makes you grow: %{names}." ), "%{names}", evolution );
+        }
+
         const int32_t infoHeight = 8 + 36 + drawWrappedText( nullptr, _( hero.attackDescription ), textFont, 0, 0, textWidth ) + 12 + 8 + 20
-                                   + drawWrappedText( nullptr, _( hero.abilityDescription ), textFont, 0, 0, textWidth ) + 10;
+                                   + drawWrappedText( nullptr, _( hero.abilityDescription ), textFont, 0, 0, textWidth )
+                                   + ( evolution.empty() ? 0 : 10 + drawWrappedText( nullptr, evolution, textFont, 0, 0, textWidth ) ) + 10;
         const Rect infoArea{ infoX, std::max( 64, ( cardsY + 40 - infoHeight ) / 2 ), infoWidth, infoHeight };
         drawPanel( canvas, infoArea, colorGoldDark, 11 );
 
@@ -2111,7 +2206,8 @@ std::optional<HeroType> Dungeon::showHeroSelection()
         drawText( canvas, _( hero.abilityName ), FontType::normalYellow(), textX, y );
         drawKeyName( canvas, _( "Space" ), textX + textWidth - 20, y + 1 );
         y += 20;
-        drawWrappedText( &canvas, _( hero.abilityDescription ), textFont, textX, y, textWidth );
+        y += drawWrappedText( &canvas, _( hero.abilityDescription ), textFont, textX, y, textWidth ) + 10;
+        drawWrappedText( &canvas, evolution, { textFont.size, FontColor::YELLOW }, textX, y, textWidth );
 
         for ( size_t i = 0; i < cards.size(); ++i ) {
             const Rect & card = cards[i];
@@ -2122,7 +2218,9 @@ std::optional<HeroType> Dungeon::showHeroSelection()
             }
 
             const int32_t cardMonster = heroes[i].monsterIds.front();
-            drawCreature( canvas, getMonsterIcn( cardMonster ), getStandingFrame( cardMonster ), { card.x + card.width / 2 - 20, card.y + card.height - 26 }, 1,
+            const int cardIcn = getMonsterIcn( cardMonster );
+            const int32_t cardFrame = getStandingFrame( cardMonster );
+            drawCreature( canvas, cardIcn, cardFrame, { card.x + card.width / 2 - getBodyCenter( cardIcn, cardFrame ), card.y + card.height - 26 }, 1,
                           isSelected ? nullptr : &getDarkTable( 5 ) );
             drawText( canvas, _( heroes[i].name ), isSelected ? FontType::normalYellow() : FontType::normalWhite(), card.x + card.width / 2, card.y + card.height - 20,
                       Align::CENTER );
@@ -2144,22 +2242,46 @@ PauseResult Dungeon::showPause( const World & world )
     const int32_t width = canvas.width();
     const int32_t height = canvas.height();
 
+    // The game is visible behind the menu.
+    grabScreen();
+
     Image back;
     back._disableTransformLayer();
     back.resize( width, height );
     fheroes2::Copy( canvas, back );
-    applyTable( back, { 0, 0, width, height }, getDarkTable( 10 ) );
+    applyTable( back, { 0, 0, width, height }, getDarkTable( 11 ) );
 
     const std::vector<Button> buttons = makeButtons( canvas, height - 38, { { _( "Continue" ), "Esc" }, { _( "Restart" ), "R" }, { _( "Leave" ), "Q" } } );
 
-    const int32_t sideWidth = std::min( 220, width / 3 );
+    const int32_t sideWidth = std::min( isBigCanvas( canvas ) ? 280 : 220, width / 3 );
+    const FontType textFont = getTextFont( canvas );
+    const FontType yellowFont = getTextFont( canvas, FontColor::YELLOW );
+    const int32_t lineHeight = getLineHeight( textFont );
+
     const Rect itemsArea{ 10, 42, width - sideWidth - 28, height - 42 - 50 };
     const Rect sideArea{ itemsArea.x + itemsArea.width + 8, itemsArea.y, sideWidth, itemsArea.height };
 
-    const int32_t columns = itemsArea.width >= 560 ? 2 : 1;
-    const int32_t rowHeight = 42;
-    const int32_t rows = std::max( ( itemsArea.height - 16 ) / rowHeight, 1 );
+    // Descriptions are never cut: rows are as high as the longest of them.
+    const auto getRowHeight = [&world, &itemsArea]( const int32_t columnCount, const FontType font ) {
+        int32_t result = 40;
+        for ( const OwnedItem & item : world.items ) {
+            const int32_t textWidth = ( itemsArea.width - 20 ) / columnCount - 48;
+            result = std::max( result, getLineHeight( font ) + 7 + drawWrappedText( nullptr, _( getItem( item.itemId ).description ), font, 0, 0, textWidth ) );
+        }
+        return result;
+    };
+
     const int32_t itemCount = static_cast<int32_t>( world.items.size() );
+    int32_t columns = 1;
+    FontType itemFont = textFont;
+    int32_t rowHeight = getRowHeight( columns, itemFont );
+    if ( itemsArea.width >= 560 && itemCount * rowHeight > itemsArea.height - 16 ) {
+        columns = 2;
+        itemFont = FontType::smallWhite();
+        rowHeight = getRowHeight( columns, itemFont );
+    }
+
+    const int32_t rows = std::max( ( itemsArea.height - 16 ) / rowHeight, 1 );
     const int32_t maxStart = std::max( 0, ( itemCount + columns - 1 ) / columns - rows );
     int32_t start = 0;
     size_t selected = 0;
@@ -2205,7 +2327,7 @@ PauseResult Dungeon::showPause( const World & world )
         drawSprite( title, canvas, ( width - title.width() ) / 2, 8 );
 
         // ---------------- Items
-        drawPanel( canvas, itemsArea, colorGoldDark, 9 );
+        drawPanel( canvas, itemsArea, colorGoldDark, 11 );
         if ( itemCount == 0 ) {
             drawWrappedText( &canvas, _( "No artifacts yet. Look for them in chests, treasure rooms and arenas." ), FontType::normalWhite(), itemsArea.x + 20,
                              itemsArea.y + itemsArea.height / 2 - 20, itemsArea.width - 40, Align::CENTER );
@@ -2225,10 +2347,10 @@ PauseResult Dungeon::showPause( const World & world )
             drawFrame( canvas, { x, y + 1, 32, 32 }, colorBlack );
 
             const int32_t textWidth = columnWidth - 48;
-            fheroes2::Text name( _( item.name ), FontType::smallYellow() );
+            fheroes2::Text name( _( item.name ), FontType{ itemFont.size, FontColor::YELLOW } );
             name.fitToOneRow( textWidth );
             name.draw( x + 40, y, canvas );
-            drawWrappedText( &canvas, _( item.description ), FontType::smallWhite(), x + 40, y + 12, textWidth, Align::LEFT, 2 );
+            drawWrappedText( &canvas, _( item.description ), itemFont, x + 40, y + getLineHeight( itemFont ) + 1, textWidth );
         }
 
         if ( maxStart > 0 ) {
@@ -2240,24 +2362,24 @@ PauseResult Dungeon::showPause( const World & world )
         }
 
         // ---------------- Hero and controls
-        drawPanel( canvas, sideArea, colorGoldDark, 9 );
+        drawPanel( canvas, sideArea, colorGoldDark, 11 );
         const HeroInfo & hero = getHero( world.heroType );
         const int32_t x = sideArea.x + 10;
         const int32_t textWidth = sideArea.width - 20;
         int32_t y = sideArea.y + 8;
         drawText( canvas, _( hero.name ), FontType::normalYellow(), x, y );
         y += 19;
-        y += drawWrappedText( &canvas, _( hero.attackDescription ), FontType::smallWhite(), x, y, textWidth ) + 5;
-        drawText( canvas, _( hero.abilityName ), FontType::smallYellow(), x, y );
-        y += 12;
-        y += drawWrappedText( &canvas, _( hero.abilityDescription ), FontType::smallWhite(), x, y, textWidth ) + 8;
+        y += drawWrappedText( &canvas, _( hero.attackDescription ), textFont, x, y, textWidth ) + 5;
+        drawText( canvas, _( hero.abilityName ), yellowFont, x, y );
+        y += lineHeight + 1;
+        y += drawWrappedText( &canvas, _( hero.abilityDescription ), textFont, x, y, textWidth ) + 8;
 
         const std::array<std::pair<const char *, int32_t>, 3> stats{
             { { _( "Damage" ), world.stats.damage }, { _( "Critical hits, %" ), world.stats.criticalChance }, { _( "Armor" ), world.stats.armor } } };
         for ( const std::pair<const char *, int32_t> & stat : stats ) {
-            drawText( canvas, stat.first, FontType::smallWhite(), x, y );
-            drawText( canvas, std::to_string( stat.second ), FontType::smallYellow(), x + textWidth, y, Align::RIGHT );
-            y += 12;
+            drawText( canvas, stat.first, textFont, x, y );
+            drawText( canvas, std::to_string( stat.second ), yellowFont, x + textWidth, y, Align::RIGHT );
+            y += lineHeight + 1;
         }
 
         const std::array<std::pair<const char *, const char *>, 6> controls{ { { "WASD", _( "move and attack" ) },
@@ -2266,14 +2388,15 @@ PauseResult Dungeon::showPause( const World & world )
                                                                                { "2", _( "drop a bomb" ) },
                                                                                { "3", _( "freeze enemies" ) },
                                                                                { "E", _( "wait one turn" ) } } };
-        y = std::max( y + 8, sideArea.y + sideArea.height - 6 - 17 * static_cast<int32_t>( controls.size() ) );
+        const int32_t controlHeight = lineHeight + 6;
+        y = std::max( y + 8, sideArea.y + sideArea.height - 6 - controlHeight * static_cast<int32_t>( controls.size() ) );
         for ( const std::pair<const char *, const char *> & control : controls ) {
             if ( y + 14 > sideArea.y + sideArea.height ) {
                 break;
             }
             drawKeyName( canvas, control.first, x + 20, y );
-            drawText( canvas, control.second, FontType::smallWhite(), x + 48, y + 2 );
-            y += 17;
+            drawText( canvas, control.second, textFont, x + 48, isBigCanvas( canvas ) ? y - 1 : y + 2 );
+            y += controlHeight;
         }
 
         for ( size_t i = 0; i < buttons.size(); ++i ) {
@@ -2301,11 +2424,16 @@ bool Dungeon::showResults( const World & world )
     const Point stage{ width / 4, height * 11 / 20 };
     Background background( canvas, { { { width / 2 - 14, height / 5 + 20 }, width * 3 / 5 } }, scale - 1 );
 
-    const std::vector<Button> buttons = makeButtons( canvas, height - 40, { { _( "Play again" ), "R" }, { _( "Main menu" ), "Esc" } } );
+    const std::vector<Button> buttons = makeButtons( canvas, height - 40, { { _( "Play again" ), "R" }, { _( "Other creature" ), "Esc" } } );
     size_t selected = 0;
 
     const int icnId = getMonsterIcn( world.hero.monsterId );
-    const int32_t frame = isVictory ? getStandingFrame( world.hero.monsterId ) : getDeadFrame( world.hero.monsterId );
+    const int32_t standingFrame = getStandingFrame( world.hero.monsterId );
+    const std::vector<int> deathFrames = AnimationReference( world.hero.monsterId ).getAnimationVector( Monster_Info::KILL );
+
+    // The one who killed the hero stands in front of him.
+    const int32_t killerId = isVictory ? 0 : getKillerMonster( world );
+    const int32_t heroX = killerId > 0 ? stage.x - 34 * scale : stage.x;
 
     const std::array<std::pair<const char *, int32_t>, 6> stats{ { { _( "Floor" ), world.depth },
                                                                    { _( "Turns" ), world.run.turns },
@@ -2345,7 +2473,17 @@ bool Dungeon::showResults( const World & world )
         drawSprite( title, canvas, ( width - title.width() ) / 2, 8 );
         const int32_t top = 16 + title.height();
 
-        drawCreature( canvas, icnId, frame, { stage.x - 20 * scale, stage.y }, scale, isVictory ? nullptr : &getGrayTable() );
+        int32_t frame = standingFrame;
+        const size_t deathFrame = static_cast<size_t>( std::max( loop.getTime() - 300, 0.0 ) / 130 );
+        if ( !isVictory && !deathFrames.empty() && loop.getTime() > 300 ) {
+            frame = deathFrames[std::min( deathFrame, deathFrames.size() - 1 )];
+        }
+        drawCreature( canvas, icnId, frame, { heroX - getBodyCenter( icnId, standingFrame ) * scale, stage.y }, scale );
+        if ( killerId > 0 ) {
+            const int killerIcn = getMonsterIcn( killerId );
+            const int32_t killerFrame = getStandingFrame( killerId );
+            drawCreature( canvas, killerIcn, killerFrame, { stage.x + 30 * scale + getBodyCenter( killerIcn, killerFrame ) * scale, stage.y }, scale, nullptr, true );
+        }
         drawText( canvas, _( getHero( world.heroType ).name ), FontType::normalYellow(), stage.x, stage.y + 14, Align::CENTER );
         if ( !isVictory && !world.run.killer.empty() ) {
             drawWrappedText( &canvas, replaceText( _( "Killed by: %{name}" ), "%{name}", world.run.killer ), FontType::normalWhite(), stage.x - width / 5, stage.y + 33,

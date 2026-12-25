@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <vector>
 
 #include "localevent.h"
 #include "screen.h"
@@ -34,6 +35,9 @@ namespace
 
     fheroes2::Image canvas;
     int32_t canvasScale{ 1 };
+
+    // The content of the canvas right after grabScreen().
+    std::vector<uint8_t> grabbedPixels;
 }
 
 fheroes2::Image & Dungeon::getCanvas()
@@ -85,6 +89,64 @@ void Dungeon::showCanvas()
         for ( int32_t x = 0; x < width; ++source ) {
             for ( int32_t i = 0; i < canvasScale && x < width; ++i, ++x ) {
                 line[x] = *source;
+            }
+        }
+    }
+
+    display.render();
+}
+
+void Dungeon::grabScreen()
+{
+    const fheroes2::Display & display = fheroes2::Display::instance();
+
+    const int32_t width = canvas.width();
+    const int32_t height = canvas.height();
+    // The last line and the last column can be incomplete.
+    const int32_t center = canvasScale / 2;
+
+    uint8_t * out = canvas.image();
+
+    for ( int32_t y = 0; y < height; ++y ) {
+        const uint8_t * line = display.image() + static_cast<ptrdiff_t>( std::min( y * canvasScale + center, display.height() - 1 ) ) * display.width();
+
+        for ( int32_t x = 0; x < width; ++x, ++out ) {
+            *out = line[std::min( x * canvasScale + center, display.width() - 1 )];
+        }
+    }
+
+    grabbedPixels.assign( canvas.image(), canvas.image() + static_cast<ptrdiff_t>( width ) * height );
+}
+
+void Dungeon::mergeCanvas()
+{
+    fheroes2::Display & display = fheroes2::Display::instance();
+
+    const int32_t width = canvas.width();
+    const int32_t height = canvas.height();
+    assert( grabbedPixels.size() == static_cast<size_t>( width ) * height );
+
+    const uint8_t * in = canvas.image();
+    const uint8_t * grabbed = grabbedPixels.data();
+
+    for ( int32_t y = 0; y < height; ++y, in += width, grabbed += width ) {
+        if ( std::memcmp( in, grabbed, static_cast<size_t>( width ) ) == 0 ) {
+            continue;
+        }
+
+        const int32_t top = y * canvasScale;
+        const int32_t bottom = std::min( top + canvasScale, display.height() );
+
+        for ( int32_t x = 0; x < width; ++x ) {
+            if ( in[x] == grabbed[x] ) {
+                continue;
+            }
+
+            const int32_t left = x * canvasScale;
+            const int32_t right = std::min( left + canvasScale, display.width() );
+
+            for ( int32_t line = top; line < bottom; ++line ) {
+                std::memset( display.image() + static_cast<ptrdiff_t>( line ) * display.width() + left, in[x], static_cast<size_t>( std::max( 0, right - left ) ) );
             }
         }
     }

@@ -82,7 +82,7 @@ namespace Dungeon
         // Do nothing.
     }
 
-    void View::draw( fheroes2::Image & canvas, const double deltaTime )
+    void View::draw( fheroes2::Image & canvas, const int32_t /* scale */, const double deltaTime )
     {
         Data & data = *_data;
         World & world = data.world;

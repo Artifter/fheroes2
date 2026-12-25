@@ -37,6 +37,7 @@
 #include "math_base.h"
 #include "rand.h"
 #include "screen.h"
+#include "settings.h"
 #include "timing.h"
 
 namespace
@@ -44,13 +45,14 @@ namespace
     using namespace Dungeon;
 
     // The key which is being held repeats the step after this time.
-    constexpr double firstRepeatDelay{ 200 };
-    constexpr double nextRepeatDelay{ 125 };
+    constexpr double firstRepeatDelay{ 150 };
+    // The next steps follow without a pause, see stepDuration.
 
     // The last moments of the hero must be visible before the results.
     constexpr double endingDuration{ 1700 };
 
-    constexpr double frameDuration{ 1000.0 / 60 };
+    // The screen limits the frame rate itself in most cases. This is the limit for all others.
+    constexpr double minFrameDuration{ 1000.0 / 144 };
 
     enum class RunResult : uint8_t
     {
@@ -111,8 +113,8 @@ namespace
             fheroes2::Time frameTimer;
 
             while ( true ) {
-                // The game must not steal the whole CPU, so the frame rate is limited.
-                if ( !le.HandleEvents( true, true ) ) {
+                // This call must not draw anything by itself, otherwise some frames would be shown twice and the movement would not be smooth.
+                if ( !le.HandleEvents( false, true ) ) {
                     return RunResult::LEAVE;
                 }
 
@@ -159,7 +161,8 @@ namespace
                 }
 
                 const double deltaTime = frameTimer.getS() * 1000;
-                if ( deltaTime < frameDuration ) {
+                if ( deltaTime < minFrameDuration ) {
+                    fheroes2::delayforMs( 1 );
                     continue;
                 }
                 frameTimer.reset();
@@ -173,7 +176,7 @@ namespace
                 if ( _world.state != RunState::PLAYING ) {
                     _endingTime += time;
                     if ( _endingTime > endingDuration ) {
-                        return showResults( _world ) ? RunResult::CHOOSE_HERO : RunResult::LEAVE;
+                        return showResults( _world ) ? RunResult::RESTART : RunResult::CHOOSE_HERO;
                     }
                 }
             }
@@ -228,7 +231,8 @@ namespace
                 return;
             }
 
-            _repeatTime = nextRepeatDelay;
+            // The remainder is kept, otherwise every step would be late by a part of a frame.
+            _repeatTime = std::max( _repeatTime + stepDuration, 0.0 );
 
             const std::optional<Action> action = getAction( _heldKey, _world.hero.facing );
             if ( !action || action->type != ActionType::MOVE ) {
@@ -257,7 +261,7 @@ namespace
         // One step or one attack in the direction of the cursor.
         Action _getMouseAction() const
         {
-            const Pos tile = _view.getTileAt( getCanvasCursor() );
+            const Pos tile = _view.getTileAt( LocalEvent::Get().getMouseCursorPos() );
             if ( tile == _world.hero.pos ) {
                 return { ActionType::WAIT, {}, 0 };
             }
@@ -267,12 +271,11 @@ namespace
 
         void _draw( const double deltaTime )
         {
-            fheroes2::Image & canvas = getCanvas();
+            _view.draw( fheroes2::Display::instance(), getCanvasScale(), deltaTime );
 
-            _view.draw( canvas, deltaTime );
-            _hud.draw( canvas, deltaTime, _view.getTileAt( getCanvasCursor() ) );
-
-            showCanvas();
+            grabScreen();
+            _hud.draw( getCanvas(), deltaTime, _view.getTileAt( LocalEvent::Get().getMouseCursorPos() ) );
+            mergeCanvas();
         }
     };
 }
@@ -282,6 +285,9 @@ fheroes2::GameMode Dungeon::play()
     resetCanvas();
 
     Cursor::Get().SetThemes( Cursor::POINTER );
+
+    // Every frame must be shown for the same time to make the movement smooth.
+    fheroes2::engine().setVSync( true );
 
     std::optional<HeroType> heroType = showHeroSelection();
 
@@ -297,6 +303,8 @@ fheroes2::GameMode Dungeon::play()
             heroType = showHeroSelection();
         }
     }
+
+    fheroes2::engine().setVSync( Settings::Get().isVSyncEnabled() );
 
     // Nothing of the dungeon should stay on the borders of the main menu.
     fheroes2::Display::instance().fill( 0 );

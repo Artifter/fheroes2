@@ -72,7 +72,8 @@ namespace Dungeon
     // The list of all items with descriptions, controls and the choice what to do. The game is visible behind it.
     PauseResult showPause( const World & world );
 
-    // Results of the run after a death or a victory. Returns true if the player wants to play again.
+    // Results of the run after a death or a victory. Returns true if the player wants to play again at once with the same creature.
+    // Otherwise the hero selection is shown.
     bool showResults( const World & world );
 
     // ---------------------------------------------------------------- Sounds

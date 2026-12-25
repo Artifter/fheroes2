@@ -268,8 +268,11 @@ namespace
                        { RoomType::TREASURE, ANYWHERE, Taste::ANY, { "  ...  ", ".......", ".a.a.a.", ".......", "  ...  " } },
                        { RoomType::TREASURE, ANYWHERE, Taste::ANY, { "~...~", ".a.a.", "..#..", "..a..", "~...~" } },
 
-                       { RoomType::SHOP, ANYWHERE, Taste::ANY, { ".......", ".a.a.a.", ".......", "..c.c..", "......." } },
-                       { RoomType::SHOP, ANYWHERE, Taste::ANY, { ".......", ".#a.a#.", "...a...", ".c...c.", "......." } },
+                       { RoomType::SHOP, ANYWHERE, Taste::ANY, { ".......", ".a.a.a.", ".......", ".c.c.c.", "......." } },
+                       { RoomType::SHOP, ANYWHERE, Taste::ANY, { ".......", ".#a.a#.", "...a...", ".c.c.c.", "......." } },
+
+                       { RoomType::SHOP, ANYWHERE, Taste::ANY, { " ..... ", ".a.#.c.", ".a...c.", ".a.#.c.", " ..... " } },
+                       { RoomType::TREASURE, ANYWHERE, Taste::ANY, { ".....", ".#a#.", ".a.a.", ".#.#.", "....." } },
 
                        { RoomType::VAULT, ANYWHERE, Taste::ANY, { "*...*", ".a.a.", ".....", " ... " } },
                        { RoomType::VAULT, ANYWHERE, Taste::ANY, { "  .  ", ".a.a.", "..#..", "*...*" } },
@@ -323,7 +326,7 @@ namespace
             case Taste::STRONG:
                 --score;
                 break;
-            case Taste::ANY:
+            default:
                 break;
             }
         }
@@ -464,6 +467,8 @@ namespace
     {
         std::vector<Pos> tiles;
         Gate gate{ Gate::OPEN };
+        // There is another way, so this one can be dangerous.
+        bool isShortcut{ false };
     };
 
     struct Plan
@@ -488,11 +493,12 @@ namespace
 
         std::vector<RoomType> extras{ RoomType::VAULT, RoomType::ALTAR, RoomType::SECRET };
         Rand::ShuffleWithGen( extras, world.generator() );
-        const int32_t extraCount = ( depth == 1 || world.chance( 50 ) ) ? 1 : 2;
+        // Artifacts are special: there are only about three of them on every floor for the hero.
+        const int32_t extraCount = ( depth == 1 || world.chance( 35 ) ) ? 1 : 0;
         plan.leaves.insert( plan.leaves.end(), extras.begin(), extras.begin() + extraCount );
 
         size_t hubCount = plan.hasBoss ? 4 : 5;
-        if ( extraCount == 1 && world.chance( 60 ) ) {
+        if ( extraCount == 0 || world.chance( 40 ) ) {
             ++hubCount;
         }
 
@@ -501,7 +507,7 @@ namespace
 
         // The first room after the start is never an arena.
         plan.hubs[static_cast<size_t>( world.random( 1, static_cast<int32_t>( plan.chainLength ) ) )] = RoomType::ARENA;
-        if ( depth > 2 && !plan.hasBoss && world.chance( 60 ) ) {
+        if ( depth > 2 && !plan.hasBoss && world.chance( 10 ) ) {
             plan.hubs.back() = RoomType::ARENA;
         }
 
@@ -691,7 +697,7 @@ namespace
             _nodes[second].doors.push_back( tiles.back() );
         }
 
-        _passages.push_back( { std::move( tiles ), gate } );
+        _passages.push_back( { std::move( tiles ), gate, false } );
     }
 
     // The length is the number of tiles of a corridor between two doorways. A negative one means that both rooms have a common wall.
@@ -967,7 +973,9 @@ namespace
         if ( !_addLoop( goal, 7 ) ) {
             return false;
         }
-        _addLoop( goal, 5 );
+        if ( _addLoop( goal, 5 ) ) {
+            _passages.back().isShortcut = true;
+        }
 
         for ( const RoomType type : plan.leaves ) {
             const bool isGated = type == RoomType::VAULT || type == RoomType::SECRET;
@@ -1143,7 +1151,8 @@ namespace
             pickup.group = group;
             pickup.healthPrice = healthPrice;
             if ( isForSale ) {
-                pickup.goldPrice = getItemPrice( pickup.itemId );
+                // The hero gets more and more gold.
+                pickup.goldPrice = getItemPrice( pickup.itemId ) * _world.depth * 5 / 2;
             }
 
             _floor.pickups.push_back( pickup );
@@ -1239,6 +1248,15 @@ namespace
                 cell.type = ( i == 0 || i + 1 == passage.tiles.size() ) ? TileType::DOORWAY : TileType::FLOOR;
             }
 
+            if ( passage.isShortcut && passage.tiles.size() > 3 && _world.chance( 60 ) ) {
+                // Blades go up and down one after another: run through them in the right rhythm.
+                for ( size_t i = 1; i + 1 < passage.tiles.size(); ++i ) {
+                    Cell & cell = _floor.at( passage.tiles[i] );
+                    cell.type = TileType::SPIKES;
+                    cell.variant = static_cast<uint8_t>( i % 2 + 1 );
+                }
+            }
+
             if ( passage.gate == Gate::LOCKED ) {
                 _floor.at( passage.tiles.front() ).type = TileType::LOCKED_DOOR;
             }
@@ -1289,7 +1307,7 @@ namespace
 
         // Rooms far from the start are more dangerous.
         const int32_t area = node.shape.width * node.shape.height;
-        const int32_t budget = 1 + depth * 2 + node.distance / 2 + ( _world.chance( 25 ) ? 1 : 0 );
+        const int32_t budget = depth * 5 / 2 + node.distance / 2 + ( _world.chance( 25 ) ? 1 : 0 );
         return area < 40 ? std::max( budget * 2 / 3, 2 ) : budget;
     }
 
@@ -1369,19 +1387,22 @@ namespace
                 // A small sacrifice or a big one.
                 assert( pedestals.size() == 2 );
                 _addArtifact( pedestals[0], Rarity::RARE, group, false, 2 );
-                _addArtifact( pedestals[1], Rarity::LEGENDARY, group, false, 4 );
+                _addArtifact( pedestals[1], Rarity::LEGENDARY, group, false, 3 );
                 break;
             case RoomType::SHOP: {
+                // The hero can buy only one of the artifacts: a cheap one now or a better one if he has saved enough gold.
                 for ( const Pos & pos : pedestals ) {
-                    _addArtifact( pos, Rarity::COMMON, 0, true, 0 );
+                    _addArtifact( pos, Rarity::COMMON, group, true, 0 );
                 }
 
                 const std::vector<Pos> goods = _getTiles( roomId, 'c' );
-                assert( goods.size() == 2 );
-                _addPickup( PickupType::CONSUMABLE, goods[0], _world.chance( 60 ) ? 0 : _world.random( 1, 2 ) );
-                _floor.pickups.back().goldPrice = 9 + _world.depth;
-                _addPickup( PickupType::OIL, goods[1], 60 );
-                _floor.pickups.back().goldPrice = 6 + _world.depth;
+                assert( goods.size() == 3 );
+                _addPickup( PickupType::CONSUMABLE, goods[0], static_cast<int32_t>( Consumable::MERCURY ) );
+                _floor.pickups.back().goldPrice = 10 + _world.depth * 5;
+                _addPickup( PickupType::CONSUMABLE, goods[1], static_cast<int32_t>( _world.chance( 50 ) ? Consumable::SULFUR : Consumable::CRYSTAL ) );
+                _floor.pickups.back().goldPrice = 8 + _world.depth * 4;
+                _addPickup( PickupType::OIL, goods[2], 60 );
+                _floor.pickups.back().goldPrice = 6 + _world.depth * 3;
                 break;
             }
             default:
@@ -1492,7 +1513,6 @@ namespace
 
         std::vector<std::pair<PickupType, int32_t>> loot;
         loot.emplace_back( PickupType::CHEST, 0 );
-        loot.emplace_back( PickupType::CHEST, 0 );
         // Something to break the wall with.
         loot.emplace_back( PickupType::CONSUMABLE, hasSecret ? static_cast<int32_t>( Consumable::SULFUR ) : getConsumable() );
         loot.emplace_back( PickupType::HEART, 3 );
@@ -1506,7 +1526,7 @@ namespace
         if ( depth > 2 || _world.chance( 50 ) ) {
             small.emplace_back( PickupType::OIL, 30 );
         }
-        for ( int32_t i = _world.random( 4, 5 ); i > 0; --i ) {
+        for ( int32_t i = _world.random( 3, 4 ); i > 0; --i ) {
             small.emplace_back( PickupType::GOLD, getGold() );
         }
 
@@ -1569,8 +1589,9 @@ namespace
 
                 chosen.push_back( pos );
 
-                // It is darker deeper.
-                const bool isBurntOut = chosen.size() > 1 && _world.chance( ( _world.depth - 1 ) * 8 );
+                // Every floor is darker than the previous one. The fire of the first and the most important rooms always burns.
+                const bool isAlwaysBurning = node.type == RoomType::START || node.type == RoomType::ARENA || node.type == RoomType::BOSS;
+                const bool isBurntOut = !isAlwaysBurning && _world.chance( 15 + _world.depth * 9 );
                 _floor.at( pos ).torch = isBurntOut ? WallTorch::BURNT_OUT : WallTorch::BURNING;
             }
         }

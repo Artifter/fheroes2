@@ -345,15 +345,22 @@ namespace
             return false;
         }
 
+        const int32_t weaponRange = std::max( { 1, world.stats.reach, world.stats.shootingRange } );
+
         std::vector<Pos> reached{ start };
         size_t first = 0;
 
         for ( int32_t i = 0; i < steps; ++i ) {
-            const size_t last_ = reached.size();
-            for ( ; first < last_; ++first ) {
+            const size_t levelEnd = reached.size();
+            for ( ; first < levelEnd; ++first ) {
                 for ( const Pos & direction : directions4 ) {
                     const Pos next = reached[first] + direction;
                     if ( contains( reached, next ) || !isSafeForHero( world, next ) ) {
+                        continue;
+                    }
+
+                    // Those who have a long weapon attack instead of making a step towards an enemy.
+                    if ( first == 0 && world.findTarget( start, direction, weaponRange, true ) != nullptr ) {
                         continue;
                     }
 
@@ -406,6 +413,12 @@ namespace
 
             announceIdle( *attacker );
         }
+    }
+
+    // Attacks along lines are not fair in narrow corridors, so shooters and runners have to come closer there.
+    bool isFairShot( World & world, const Actor & self, const Actor & foe, const std::vector<Pos> & tiles )
+    {
+        return foe.id != heroId || getDistance( self.pos, foe.pos ) <= 1 || canHeroEscape( world, tiles, 1, &self );
     }
 
     // ------------------------------------------------------------------------------------------------------------------------------ Actions
@@ -1117,7 +1130,7 @@ namespace
         }
         else if ( intent.type == IntentType::ATTACK ) {
             shoot( world, self, intent, Projectile::ARROW, self.isElite );
-            self.timer = 1;
+            self.timer = 2;
         }
     }
 
@@ -1129,7 +1142,8 @@ namespace
         if ( foe == nullptr ) {
             announceIdle( self );
         }
-        else if ( isAligned( world, self.pos, foe->pos, range, self ) ) {
+        else if ( isAligned( world, self.pos, foe->pos, range, self )
+                  && isFairShot( world, self, *foe, getLine( world, self.pos, getDirection( self.pos, foe->pos ), range ) ) ) {
             announceAttack( world, self, getLine( world, self.pos, getDirection( self.pos, foe->pos ), range ), foe->pos, self.damage );
         }
         else {
@@ -1137,7 +1151,7 @@ namespace
         }
     }
 
-    // Wolf: looks for a straight way to the hero, crouches and dashes. The champion is ready for the next jump at once.
+    // Wolf: looks for a straight way to the hero, crouches and dashes. The champion needs less rest.
     void performWolf( World & world, Actor & self, const Intent & intent )
     {
         if ( intent.type == IntentType::MOVE ) {
@@ -1145,7 +1159,7 @@ namespace
         }
         else if ( intent.type == IntentType::ATTACK ) {
             const DashResult result = dash( world, self, intent, {} );
-            self.timer = self.isElite ? 0 : ( result == DashResult::HIT ? 1 : 2 );
+            self.timer = ( self.isElite || result == DashResult::HIT ) ? 1 : 2;
         }
     }
 
@@ -1157,7 +1171,8 @@ namespace
         if ( foe == nullptr ) {
             announceIdle( self );
         }
-        else if ( isAligned( world, self.pos, foe->pos, range, self ) ) {
+        else if ( isAligned( world, self.pos, foe->pos, range, self )
+                  && isFairShot( world, self, *foe, getLine( world, self.pos, getDirection( self.pos, foe->pos ), range ) ) ) {
             announceAttack( world, self, getLine( world, self.pos, getDirection( self.pos, foe->pos ), range ), foe->pos, self.damage );
         }
         else {
@@ -1204,7 +1219,8 @@ namespace
         if ( foe == nullptr ) {
             announceIdle( self );
         }
-        else if ( isAligned( world, self.pos, foe->pos, range, self ) ) {
+        else if ( isAligned( world, self.pos, foe->pos, range, self )
+                  && isFairShot( world, self, *foe, getLine( world, self.pos, getDirection( self.pos, foe->pos ), range ) ) ) {
             std::vector<Pos> tiles;
             for ( const Pos & pos : getLine( world, self.pos, getDirection( self.pos, foe->pos ), 12 ) ) {
                 tiles.push_back( pos );
@@ -1258,14 +1274,13 @@ namespace
         }
     }
 
-    // Troll: throws rocks from afar and heals all the time, unless it burns.
+    // Troll: throws rocks from afar and heals quickly when nobody has wounded it for several turns. Fire and poison do not let it heal.
     void performTroll( World & world, Actor & self, const Intent & intent )
     {
         if ( self.has( Status::BURNING ) || self.has( Status::POISON ) ) {
             self.phase = 0;
         }
-        else if ( self.hp < self.maxHp && ++self.phase >= ( self.isElite ? 2 : 3 ) ) {
-            self.phase = 0;
+        else if ( self.hp < self.maxHp && ++self.phase > ( self.isElite ? 3 : 5 ) ) {
             world.heal( self, 1 );
         }
 
@@ -1275,11 +1290,17 @@ namespace
         }
         else if ( intent.type == IntentType::ATTACK && !intent.tiles.empty() ) {
             const Pos target = intent.tiles.front();
-            if ( getDistance( self.pos, target ) > 1 ) {
+            const bool isThrown = getDistance( self.pos, target ) > 1;
+            if ( isThrown ) {
                 addEffect( world, EventType::PROJECTILE, self, target, static_cast<int32_t>( Projectile::ROCK ) );
             }
-            swing( world, self, intent, 1, { Element::PHYSICAL, 1, Status::COUNT, 0 } );
+            swing( world, self, intent, isThrown ? 2 : 1, { Element::PHYSICAL, 1, Status::COUNT, 0 } );
         }
+    }
+
+    void hurtTroll( World & /* world */, Actor & self, const Damage & /* damage */ )
+    {
+        self.phase = 0;
     }
 
     void planTroll( World & world, Actor & self, const Intent & previous )
@@ -1309,7 +1330,10 @@ namespace
 
         if ( intent.type == IntentType::MOVE ) {
             walk( world, self, intent, 1 );
-            self.timer = 1;
+
+            // It does not rest when the next jump can hit somebody.
+            const Actor * foe = findFoe( world, self );
+            self.timer = ( foe != nullptr && isKnightMove( self.pos, foe->pos ) ) ? 0 : 1;
         }
         else if ( intent.type == IntentType::ATTACK ) {
             const Pos target = intent.tiles.front();
@@ -1371,78 +1395,905 @@ namespace
         announce( self, IntentType::MOVE, { next } );
     }
 
-    // Temporary patterns.
-    void performSprite( World & w, Actor & s, const Intent & i )
+    // ------------------------------------------------------------------------------------------------------------------------------ Furnace
+
+    // Sprite: moves and stings only diagonally, so it has to be caught when it is on a straight line.
+    void performSprite( World & world, Actor & self, const Intent & intent )
     {
-        performGoblin( w, s, i );
+        if ( intent.type == IntentType::MOVE ) {
+            walk( world, self, intent, 1 );
+            // Two moves, then a pause.
+            self.phase = ( self.phase + 1 ) % 2;
+            self.timer = ( self.phase == 0 && !self.isElite ) ? 1 : 0;
+        }
+        else if ( intent.type == IntentType::ATTACK ) {
+            swing( world, self, intent, 1 );
+        }
     }
-    void planSprite( World & w, Actor & s, const Intent & i )
+
+    void planSprite( World & world, Actor & self, const Intent & /* previous */ )
     {
-        planGoblin( w, s, i );
+        const Actor * foe = findFoe( world, self );
+        if ( foe == nullptr ) {
+            announceIdle( self );
+            return;
+        }
+
+        const auto isDiagonal = []( const Pos & from, const Pos & to ) { return getDistance( from, to ) == 2 && getRange( from, to ) == 1; };
+
+        if ( isDiagonal( self.pos, foe->pos ) ) {
+            announceAttack( world, self, { foe->pos }, foe->pos, self.damage );
+            return;
+        }
+
+        std::vector<Pos> best;
+        int32_t bestScore = std::numeric_limits<int32_t>::max();
+
+        for ( const Pos & direction : directions8 ) {
+            const Pos next = self.pos + direction;
+            if ( direction.x == 0 || direction.y == 0 || !isGoodPlace( world, next, self ) || !world.hasLineOfSight( self.pos, next ) ) {
+                continue;
+            }
+
+            const int32_t score = isDiagonal( next, foe->pos ) ? 0 : getRange( next, foe->pos ) * 2 + world.random( 0, 1 );
+            if ( score < bestScore ) {
+                bestScore = score;
+                best.clear();
+            }
+            if ( score == bestScore ) {
+                best.push_back( next );
+            }
+        }
+
+        // Diagonal moves lead only to a half of all tiles like on a chessboard, so sometimes it has to change their colour.
+        if ( getDistance( self.pos, foe->pos ) % 2 != 0 && getRange( self.pos, foe->pos ) <= 2 && world.chance( 30 ) ) {
+            for ( const Pos & direction : directions4 ) {
+                if ( isDiagonal( self.pos + direction, foe->pos ) && isGoodPlace( world, self.pos + direction, self ) ) {
+                    announceStep( self, direction );
+                    return;
+                }
+            }
+        }
+
+        if ( best.empty() || getDistance( self.pos, foe->pos ) > 8 ) {
+            // Doors and corridors are too narrow for diagonal moves.
+            approach( world, self, foe->pos );
+            return;
+        }
+
+        turnTo( self, foe->pos );
+        announce( self, IntentType::MOVE, { getRandomPlace( world, best ) } );
     }
-    void performGargoyle( World & w, Actor & s, const Intent & i )
+
+    // Gargoyle: a statue until the hero comes close, then it dives from two tiles away in any direction. The phase is 0 for a statue.
+    void performGargoyle( World & world, Actor & self, const Intent & intent )
     {
-        performSkeleton( w, s, i );
+        if ( intent.type == IntentType::MOVE ) {
+            walk( world, self, intent, 1 );
+            self.timer = self.isElite ? 0 : 1;
+        }
+        else if ( intent.type == IntentType::ATTACK && !intent.tiles.empty() ) {
+            const Pos target = intent.tiles.front();
+
+            if ( getRange( self.pos, target ) > 1 ) {
+                Pos landing = self.pos;
+                for ( const Pos & pos : findPlaces( world, self, target, 1, 1, self.pos, 2 ) ) {
+                    landing = pos;
+                    break;
+                }
+                world.moveActor( self, landing, 1 );
+            }
+
+            swing( world, self, intent, 1 );
+        }
     }
-    void planGargoyle( World & w, Actor & s, const Intent & i )
+
+    void planGargoyle( World & world, Actor & self, const Intent & previous )
     {
-        planMelee( w, s, i );
+        const Actor * foe = findFoe( world, self );
+        if ( foe == nullptr ) {
+            announceIdle( self );
+            return;
+        }
+
+        const int32_t range = getRange( self.pos, foe->pos );
+
+        if ( self.phase == 0 ) {
+            if ( range > 2 ) {
+                announceIdle( self );
+                return;
+            }
+
+            self.phase = 1;
+            addEffect( world, EventType::SHAKE, self, self.pos, 1 );
+        }
+
+        if ( range <= 2 && world.hasLineOfSight( self.pos, foe->pos ) ) {
+            announceAttack( world, self, { foe->pos }, foe->pos, self.damage );
+            return;
+        }
+
+        // It flies two tiles at once.
+        planMelee( world, self, previous );
+        if ( self.intent.type == IntentType::MOVE ) {
+            const Pos first = self.intent.tiles.front();
+            for ( const Pos & direction : directions4 ) {
+                const Pos second = first + direction;
+                if ( getDistance( second, foe->pos ) < getDistance( first, foe->pos ) && isGoodPlace( world, second, self ) ) {
+                    self.intent.tiles.push_back( second );
+                    break;
+                }
+            }
+        }
     }
-    void hurtGargoyle( World & /* world */, Actor & s, const Damage & /* damage */ )
+
+    void hurtGargoyle( World & /* world */, Actor & self, const Damage & /* damage */ )
     {
-        s.phase = 1;
+        self.phase = 1;
     }
-    void performFireElemental( World & w, Actor & s, const Intent & i )
+
+    // Fire elemental: leaves fire behind.
+    void performFireElemental( World & world, Actor & self, const Intent & intent )
     {
-        performGoblin( w, s, i );
+        const Pos from = self.pos;
+
+        if ( intent.type == IntentType::MOVE ) {
+            if ( walk( world, self, intent ) ) {
+                world.addFire( from, self.isElite ? 6 : 3 );
+            }
+            // Three steps, then a pause.
+            self.phase = ( self.phase + 1 ) % 3;
+            self.timer = self.phase == 0 ? 1 : 0;
+        }
+        else if ( intent.type == IntentType::ATTACK ) {
+            swing( world, self, intent, 1, { Element::FIRE, 0, Status::BURNING, 1 } );
+        }
     }
-    void performEarthElemental( World & w, Actor & s, const Intent & i )
+
+    void dieAsFireElemental( World & world, const Actor & self )
     {
-        performMummy( w, s, i );
+        if ( self.isElite ) {
+            for ( const Pos & pos : getSquare( world, self.pos ) ) {
+                if ( pos != world.hero.pos ) {
+                    world.addFire( pos, 4 );
+                }
+            }
+        }
     }
-    void planEarthElemental( World & w, Actor & s, const Intent & i )
+
+    // Earth elemental: a shock wave in the shape of a ring: either everything next to it or everything two tiles away.
+    void performEarthElemental( World & world, Actor & self, const Intent & intent )
     {
-        planMummy( w, s, i );
+        if ( intent.type == IntentType::MOVE ) {
+            walk( world, self, intent );
+            self.timer = 1;
+        }
+        else if ( intent.type == IntentType::ATTACK ) {
+            addEffect( world, EventType::EXPLOSION, self, self.pos, 1, Element::PHYSICAL, intent.tiles );
+            addEffect( world, EventType::SHAKE, self, self.pos, 1 );
+            swing( world, self, intent, 2 );
+
+            if ( self.isElite && self.phase == 0 ) {
+                // The second wave of the champion follows at once.
+                self.phase = 1;
+                self.timer = 0;
+            }
+            else {
+                self.phase = 0;
+            }
+        }
     }
-    void performAirElemental( World & w, Actor & s, const Intent & i )
+
+    void planEarthElemental( World & world, Actor & self, const Intent & /* previous */ )
     {
-        performOrc( w, s, i );
+        const Actor * foe = findFoe( world, self );
+        const int32_t range = foe == nullptr ? 0 : getRange( self.pos, foe->pos );
+
+        if ( foe == nullptr ) {
+            announceIdle( self );
+        }
+        else if ( range <= 2 && world.hasLineOfSight( self.pos, foe->pos ) ) {
+            announceAttack( world, self, getRing( world, self.pos, range ), foe->pos, self.damage );
+        }
+        else {
+            self.phase = 0;
+            approach( world, self, foe->pos );
+        }
     }
-    void planAirElemental( World & w, Actor & s, const Intent & i )
+
+    // Air elemental: appears on the same line with the hero and strikes along its row and column.
+    std::vector<Pos> getCross( const World & world, const Pos & center, const int32_t length, const bool isDiagonal )
     {
-        planOrc( w, s, i );
+        std::vector<Pos> result;
+        for ( const Pos & direction : directions8 ) {
+            if ( ( direction.x != 0 && direction.y != 0 ) == isDiagonal ) {
+                const std::vector<Pos> line = getLine( world, center, direction, length );
+                result.insert( result.end(), line.begin(), line.end() );
+            }
+        }
+
+        return result;
     }
-    void performMinotaur( World & w, Actor & s, const Intent & i )
+
+    void addLightning( World & world, const Actor & self, const std::vector<Pos> & tiles )
     {
-        performOgre( w, s, i );
+        // Every line of the cross is a separate lightning.
+        std::vector<Pos> line;
+        for ( const Pos & pos : tiles ) {
+            if ( line.empty() || getRange( pos, self.pos ) == 1 ) {
+                if ( !line.empty() ) {
+                    addEffect( world, EventType::LIGHTNING, self, line.back(), 0, Element::LIGHTNING, line );
+                }
+                line = { self.pos };
+            }
+            line.push_back( pos );
+        }
+
+        if ( !line.empty() ) {
+            addEffect( world, EventType::LIGHTNING, self, line.back(), 0, Element::LIGHTNING, line );
+        }
     }
-    void planMinotaur( World & w, Actor & s, const Intent & i )
+
+    void performAirElemental( World & world, Actor & self, const Intent & intent )
     {
-        planOgre( w, s, i );
+        if ( intent.type == IntentType::MOVE && !intent.tiles.empty() ) {
+            world.teleport( self, intent.tiles.back() );
+        }
+        else if ( intent.type == IntentType::ATTACK ) {
+            addLightning( world, self, intent.tiles );
+            swing( world, self, intent, 1, { Element::LIGHTNING, 0, Status::COUNT, 0 } );
+        }
     }
-    void performMedusa( World & w, Actor & s, const Intent & i )
+
+    void planAirElemental( World & world, Actor & self, const Intent & previous )
     {
-        performOrc( w, s, i );
+        constexpr int32_t length{ 5 };
+
+        const Actor * foe = findFoe( world, self );
+        if ( foe == nullptr ) {
+            announceIdle( self );
+            return;
+        }
+
+        std::vector<Pos> tiles = getCross( world, self.pos, length, false );
+        if ( isAligned( world, self.pos, foe->pos, length, self ) && isFairShot( world, self, *foe, tiles ) ) {
+            announceAttack( world, self, std::move( tiles ), foe->pos, self.damage );
+            return;
+        }
+
+        if ( getRange( self.pos, foe->pos ) <= 8 ) {
+            std::vector<Pos> places;
+            for ( const Pos & pos : findPlaces( world, self, foe->pos, 2, 4, self.pos, 8 ) ) {
+                if ( isAligned( world, pos, foe->pos, length, self ) ) {
+                    places.push_back( pos );
+                }
+            }
+
+            if ( !places.empty() ) {
+                announce( self, IntentType::MOVE, { getRandomPlace( world, places ) } );
+                // It cannot appear and strike all the time.
+                self.timer = self.isElite ? 0 : 1;
+                return;
+            }
+        }
+
+        planMelee( world, self, previous );
     }
-    void planMedusa( World & w, Actor & s, const Intent & i )
+
+    // Minotaur: runs after the hero and hits everything around.
+    void performMinotaur( World & world, Actor & self, const Intent & intent )
     {
-        planOrc( w, s, i );
+        if ( intent.type == IntentType::MOVE ) {
+            walk( world, self, intent );
+        }
+        else if ( intent.type == IntentType::ATTACK ) {
+            swing( world, self, intent, self.isElite ? 1 : 2 );
+        }
     }
-    void performGenie( World & w, Actor & s, const Intent & i )
+
+    void planMinotaur( World & world, Actor & self, const Intent & /* previous */ )
     {
-        performVampire( w, s, i );
+        const Actor * foe = findFoe( world, self );
+        if ( foe == nullptr ) {
+            announceIdle( self );
+        }
+        else if ( getDistance( self.pos, foe->pos ) == 1 ) {
+            announceAttack( world, self, getRing( world, self.pos, 1 ), foe->pos, self.damage );
+        }
+        else {
+            approach( world, self, foe->pos );
+        }
     }
-    void planGenie( World & w, Actor & s, const Intent & i )
+
+    // Medusa: her look goes along a line and turns to stone everyone who looks back.
+    void performMedusa( World & world, Actor & self, const Intent & intent )
     {
-        planVampire( w, s, i );
+        if ( intent.type == IntentType::MOVE ) {
+            walk( world, self, intent );
+            self.timer = 1;
+            return;
+        }
+
+        if ( intent.type != IntentType::ATTACK || intent.tiles.empty() ) {
+            return;
+        }
+
+        self.timer = 3;
+        addEffect( world, EventType::ATTACK, self, intent.tiles.front(), 0, Element::POISON );
+
+        for ( const Pos & pos : intent.tiles ) {
+            Actor * target = world.getActorAt( pos );
+            if ( target == nullptr || ( isFriend( self ) && isFriend( *target ) ) ) {
+                continue;
+            }
+
+            if ( target->id == heroId ) {
+                const Pos way = self.pos - target->pos;
+                if ( way.x * target->facing.x + way.y * target->facing.y <= 0 ) {
+                    world.addFloatingText( target->pos, _( "Looked away!" ) );
+                    continue;
+                }
+            }
+            else if ( !isFriend( *target ) && !isFriend( self ) ) {
+                // Other monsters know her well.
+                continue;
+            }
+
+            // The current turn is also counted.
+            hitActor( world, self, *target, intent.damage, getDirection( self.pos, pos ), { Element::PHYSICAL, 0, Status::STUN, target->id == heroId ? 3 : 2 } );
+        }
     }
-    void performBoss( World & w, Actor & s, const Intent & i )
+
+    void planMedusa( World & world, Actor & self, const Intent & /* previous */ )
     {
-        performOgre( w, s, i );
+        constexpr int32_t range{ 6 };
+
+        const Actor * foe = findFoe( world, self );
+        if ( foe == nullptr ) {
+            announceIdle( self );
+            return;
+        }
+
+        if ( isAligned( world, self.pos, foe->pos, range, self ) ) {
+            std::vector<Pos> tiles = self.isElite ? getCross( world, self.pos, range, false ) : getLine( world, self.pos, getDirection( self.pos, foe->pos ), range );
+
+            // It must be always possible to turn away in time.
+            if ( foe->id != heroId || canHeroEscape( world, tiles, 1, &self ) ) {
+                announceAttack( world, self, std::move( tiles ), foe->pos, self.damage );
+                return;
+            }
+
+            if ( getDistance( self.pos, foe->pos ) > 1 ) {
+                approach( world, self, foe->pos );
+            }
+            else {
+                announceIdle( self );
+            }
+            return;
+        }
+
+        approachLine( world, self, foe->pos, 2, range );
     }
-    void planBoss( World & w, Actor & s, const Intent & i )
+
+    // Genie: appears next to the hero and takes half of his health.
+    void performGenie( World & world, Actor & self, const Intent & intent )
     {
-        planOgre( w, s, i );
+        if ( intent.type == IntentType::MOVE ) {
+            walk( world, self, intent, 3 );
+        }
+        else if ( intent.type == IntentType::ATTACK ) {
+            swing( world, self, intent, 2 );
+        }
+    }
+
+    void planGenie( World & world, Actor & self, const Intent & previous )
+    {
+        const Actor * foe = findFoe( world, self );
+        if ( foe == nullptr ) {
+            announceIdle( self );
+            return;
+        }
+
+        if ( getDistance( self.pos, foe->pos ) == 1 ) {
+            announceAttack( world, self, { foe->pos }, foe->pos, std::clamp( foe->hp / 2, 1, 8 ) );
+            return;
+        }
+
+        if ( getRange( self.pos, foe->pos ) <= 6 ) {
+            std::vector<Pos> places;
+            for ( const Pos & pos : findPlaces( world, self, foe->pos, 1, 1, self.pos, 6 ) ) {
+                if ( getDistance( pos, foe->pos ) == 1 ) {
+                    places.push_back( pos );
+                }
+            }
+
+            if ( !places.empty() ) {
+                turnTo( self, foe->pos );
+                announce( self, IntentType::MOVE, { getRandomPlace( world, places ) } );
+                return;
+            }
+        }
+
+        planMelee( world, self, previous );
+    }
+
+    void hurtGenie( World & world, Actor & self, const Damage & damage )
+    {
+        // The champion disappears after every wound.
+        if ( !self.isElite || isUnable( self ) || damage.sourceId == 0 ) {
+            return;
+        }
+
+        const std::vector<Pos> places = findPlaces( world, self, self.pos, 2, 4, self.pos, 4 );
+        if ( !places.empty() ) {
+            world.teleport( self, getRandomPlace( world, places ) );
+            announceIdle( self );
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------------------ Bosses
+
+    // Bosses repeat a list of moves which gets longer and more dangerous when they lose health.
+    enum class Move : uint8_t
+    {
+        // Comes closer if the hero is far away. This is the time to hit it.
+        REST,
+
+        // Three tiles in front.
+        CLAW,
+        // Everything around.
+        SPIN,
+        // The whole line. The boss flies over the hero and lands behind him.
+        SWOOP,
+        // The same line for those who cannot fly.
+        BEAM,
+        // The whole row and the whole column of the boss.
+        CROSS,
+        DIAGONALS,
+
+        // Every second tile of the room like on a chessboard, then all the others.
+        CHECKERS,
+        CHECKERS_NEXT,
+        // Every second row or column, then all the others.
+        STRIPES,
+        STRIPES_NEXT,
+
+        // A wave that goes away from the boss.
+        WAVE_1,
+        WAVE_2,
+        WAVE_3,
+
+        // 3x3 tiles.
+        BOULDER,
+
+        // These moves are announced two turns before.
+        BREATH_WARNING,
+        BREATH,
+        JUMP_WARNING,
+        JUMP,
+
+        SUMMON
+    };
+
+    struct Stage
+    {
+        // This stage begins when the health is not bigger than this value. In percents.
+        int32_t health{ 100 };
+        std::vector<Move> moves;
+    };
+
+    const std::vector<Stage> & getStages( const int32_t kind )
+    {
+        using M = Move;
+
+        static const std::vector<Stage> boneDragon{
+            { 100, { M::SWOOP, M::REST, M::REST, M::CHECKERS, M::CHECKERS_NEXT, M::REST, M::CLAW, M::REST, M::REST } },
+            { 55, { M::SUMMON, M::SWOOP, M::SWOOP, M::REST, M::REST, M::CHECKERS, M::CHECKERS_NEXT, M::CHECKERS_NEXT, M::REST, M::REST, M::SPIN, M::REST, M::REST } },
+        };
+
+        static const std::vector<Stage> cyclops{
+            { 100, { M::BEAM, M::REST, M::REST, M::REST, M::WAVE_1, M::WAVE_2, M::WAVE_3, M::REST, M::REST, M::BOULDER, M::BOULDER, M::REST, M::REST } },
+            { 65,
+              { M::SUMMON, M::BREATH_WARNING, M::BREATH, M::REST, M::REST, M::REST, M::WAVE_1, M::WAVE_2, M::WAVE_3, M::REST, M::REST, M::BOULDER, M::BOULDER, M::BOULDER,
+                M::REST, M::REST } },
+            { 30,
+              { M::CROSS, M::DIAGONALS, M::CROSS, M::REST, M::REST, M::WAVE_1, M::WAVE_2, M::WAVE_1, M::WAVE_2, M::REST, M::REST, M::BREATH_WARNING, M::BREATH, M::REST,
+                M::REST } },
+        };
+
+        static const std::vector<Stage> blackDragon{
+            { 100,
+              { M::BREATH_WARNING, M::BREATH, M::REST, M::REST, M::REST, M::STRIPES, M::STRIPES_NEXT, M::REST, M::REST, M::CLAW, M::REST, M::REST, M::SWOOP, M::REST,
+                M::REST } },
+            { 65,
+              { M::SUMMON, M::JUMP_WARNING, M::JUMP, M::REST, M::REST, M::REST, M::BREATH_WARNING, M::BREATH, M::REST, M::REST, M::STRIPES, M::STRIPES_NEXT,
+                M::STRIPES_NEXT, M::REST, M::REST, M::SPIN, M::REST, M::REST } },
+            { 30,
+              { M::CROSS, M::DIAGONALS, M::REST, M::REST, M::JUMP_WARNING, M::JUMP, M::REST, M::REST, M::CHECKERS, M::CHECKERS_NEXT, M::CHECKERS_NEXT, M::CHECKERS_NEXT,
+                M::REST, M::REST, M::BREATH_WARNING, M::BREATH, M::REST, M::REST, M::REST } },
+        };
+
+        switch ( kind ) {
+        case BONE_DRAGON:
+            return boneDragon;
+        case CYCLOPS:
+            return cyclops;
+        default:
+            break;
+        }
+
+        assert( kind == BLACK_DRAGON );
+        return blackDragon;
+    }
+
+    // The state of a boss: 'phase' is the stage * 100 + the number of the next move, 'timer' is the announced move, 'memory' is the target of this move.
+    constexpr int32_t stageSize{ 100 };
+
+    // Tiles of the room for which the condition is true.
+    template <typename Condition>
+    std::vector<Pos> selectRoomTiles( const World & world, const Actor & self, const Condition & condition )
+    {
+        Pos from{ self.pos.x - 6, self.pos.y - 6 };
+        Pos to{ self.pos.x + 6, self.pos.y + 6 };
+
+        int16_t roomId = world.floor.at( self.pos ).room;
+        if ( roomId < 0 ) {
+            roomId = world.floor.at( world.hero.pos ).room;
+        }
+        if ( roomId >= 0 && roomId < static_cast<int16_t>( world.floor.rooms.size() ) ) {
+            const Room & room = world.floor.rooms[static_cast<size_t>( roomId )];
+            from = { room.x, room.y };
+            to = { room.x + room.width - 1, room.y + room.height - 1 };
+        }
+
+        std::vector<Pos> result;
+        for ( int32_t y = from.y; y <= to.y; ++y ) {
+            for ( int32_t x = from.x; x <= to.x; ++x ) {
+                const Pos pos{ x, y };
+                if ( !world.isOpaque( pos ) && condition( pos ) ) {
+                    result.push_back( pos );
+                }
+            }
+        }
+
+        return result;
+    }
+
+    // Three tiles wide, the first tile is the mouth.
+    std::vector<Pos> getBreath( const World & world, const Pos & from, const Pos & direction, const int32_t length )
+    {
+        const Pos side{ direction.y, direction.x };
+        std::vector<Pos> result = getLine( world, from, direction, length );
+        const size_t size = result.size();
+
+        for ( size_t i = 1; i < size; ++i ) {
+            for ( const Pos & pos : { result[i] + side, result[i] - side } ) {
+                if ( !world.isOpaque( pos ) ) {
+                    result.push_back( pos );
+                }
+            }
+        }
+
+        return result;
+    }
+
+    int32_t countMinions( const World & world )
+    {
+        return static_cast<int32_t>( std::count_if( world.enemies.begin(), world.enemies.end(), [&world]( const Actor & enemy ) {
+            return enemy.isAlive() && !enemy.isBoss && World::isHostile( enemy ) && enemy.isAwake && getRange( enemy.pos, world.hero.pos ) <= 12;
+        } ) );
+    }
+
+    Element getBossElement( const Actor & self, const Move move )
+    {
+        if ( self.kind == BLACK_DRAGON && move != Move::CLAW && move != Move::SPIN && move != Move::SWOOP ) {
+            return Element::FIRE;
+        }
+        if ( self.kind == CYCLOPS && ( move == Move::BEAM || move == Move::BREATH || move == Move::CROSS || move == Move::DIAGONALS ) ) {
+            return Element::LIGHTNING;
+        }
+
+        return Element::PHYSICAL;
+    }
+
+    void performBoss( World & world, Actor & self, const Intent & intent )
+    {
+        if ( intent.type == IntentType::MOVE ) {
+            walk( world, self, intent, self.isFlying ? 1 : 0 );
+            return;
+        }
+
+        const Move move = static_cast<Move>( self.timer );
+
+        if ( intent.type == IntentType::SPECIAL && move == Move::SUMMON ) {
+            // Every boss has its own servants.
+            const int32_t kind = self.kind == BONE_DRAGON ? SKELETON : ( self.kind == CYCLOPS ? GOBLIN : FIRE_ELEMENTAL );
+            for ( const Pos & pos : intent.tiles ) {
+                world.spawnEnemy( kind, pos );
+            }
+            return;
+        }
+
+        if ( intent.type != IntentType::ATTACK || intent.tiles.empty() ) {
+            return;
+        }
+
+        const Blow blow{ getBossElement( self, move ), 0, Status::COUNT, 0 };
+
+        switch ( move ) {
+        case Move::CLAW:
+        case Move::SPIN:
+            addEffect( world, EventType::ATTACK, self, intent.tiles.front() );
+            break;
+        case Move::SWOOP: {
+            Pos landing = self.pos;
+            for ( const Pos & pos : intent.tiles ) {
+                if ( world.isFree( pos, self ) && world.floor.at( pos ).type != TileType::CHASM ) {
+                    landing = pos;
+                }
+            }
+            world.moveActor( self, landing, 1 );
+            break;
+        }
+        case Move::JUMP: {
+            Pos landing = self.pos;
+            int32_t bestDistance = std::numeric_limits<int32_t>::max();
+            for ( const Pos & pos : intent.tiles ) {
+                const int32_t distance = getDistance( self.memory, pos );
+                if ( distance < bestDistance && world.isFree( pos, self ) && world.floor.at( pos ).type != TileType::CHASM ) {
+                    landing = pos;
+                    bestDistance = distance;
+                }
+            }
+            world.moveActor( self, landing, 1 );
+            world.nextStep();
+            addEffect( world, EventType::EXPLOSION, self, self.memory, 1, blow.element, intent.tiles );
+            addEffect( world, EventType::SHAKE, self, self.pos, 3 );
+            break;
+        }
+        case Move::BEAM:
+        case Move::CROSS:
+        case Move::DIAGONALS:
+        case Move::BREATH:
+            addEffect( world, EventType::ATTACK, self, intent.tiles.front(), 0, blow.element );
+            if ( blow.element == Element::LIGHTNING && move != Move::BREATH ) {
+                addLightning( world, self, intent.tiles );
+            }
+            else {
+                addEffect( world, EventType::EXPLOSION, self, self.pos, 2, blow.element, intent.tiles );
+            }
+            addEffect( world, EventType::SHAKE, self, self.pos, 2 );
+            break;
+        case Move::BOULDER:
+            addEffect( world, EventType::ATTACK, self, self.memory );
+            addEffect( world, EventType::PROJECTILE, self, self.memory, static_cast<int32_t>( Projectile::ROCK ) );
+            world.nextStep();
+            addEffect( world, EventType::EXPLOSION, self, self.memory, 1, blow.element, intent.tiles );
+            addEffect( world, EventType::SHAKE, self, self.memory, 1 );
+            break;
+        default:
+            addEffect( world, EventType::ATTACK, self, world.hero.pos, 0, blow.element );
+            addEffect( world, EventType::EXPLOSION, self, self.pos, 1, blow.element, intent.tiles );
+            addEffect( world, EventType::SHAKE, self, self.pos, 1 );
+            break;
+        }
+
+        hitTiles( world, self, intent.tiles, intent.damage, blow );
+
+        if ( self.kind == BLACK_DRAGON && ( move == Move::BREATH || move == Move::CROSS ) ) {
+            // A part of the floor keeps burning, but there is always a way between the flames.
+            for ( const Pos & pos : intent.tiles ) {
+                if ( pos != world.hero.pos && pos.x % 2 == 0 && pos.y % 2 == 0 ) {
+                    world.addFire( pos, 3 );
+                }
+            }
+        }
+    }
+
+    // Fills tiles and damage of the attack. Returns false if this move is not possible now.
+    bool prepareMove( World & world, Actor & self, const Actor & foe, const Move move, std::vector<Pos> & tiles, int32_t & damage )
+    {
+        constexpr int32_t maxLength{ 20 };
+
+        const Pos direction = getDirection( self.pos, foe.pos );
+        const bool isAlignedWithFoe = self.pos.x == foe.pos.x || self.pos.y == foe.pos.y;
+
+        damage = self.damage;
+
+        switch ( move ) {
+        case Move::CLAW:
+            if ( getDistance( self.pos, foe.pos ) != 1 ) {
+                return false;
+            }
+            tiles = getArc( world, self.pos, direction );
+            return true;
+        case Move::SPIN:
+            if ( getRange( self.pos, foe.pos ) != 1 ) {
+                return false;
+            }
+            tiles = getRing( world, self.pos, 1 );
+            return true;
+        case Move::SWOOP:
+            if ( !isAlignedWithFoe || !world.hasLineOfSight( self.pos, foe.pos ) ) {
+                return false;
+            }
+            // It lands close enough for a counterattack.
+            tiles = getLine( world, self.pos, direction, getDistance( self.pos, foe.pos ) + 2 );
+            return true;
+        case Move::BEAM:
+            if ( !isAlignedWithFoe || !world.hasLineOfSight( self.pos, foe.pos ) ) {
+                return false;
+            }
+            tiles = getLine( world, self.pos, direction, maxLength );
+            ++damage;
+            return true;
+        case Move::CROSS:
+        case Move::DIAGONALS:
+            tiles = getCross( world, self.pos, maxLength, move == Move::DIAGONALS );
+            return true;
+        case Move::CHECKERS:
+        case Move::CHECKERS_NEXT:
+            self.memory.x = move == Move::CHECKERS ? ( foe.pos.x + foe.pos.y ) % 2 : 1 - self.memory.x;
+            tiles = selectRoomTiles( world, self, [&self]( const Pos & pos ) { return ( pos.x + pos.y ) % 2 == self.memory.x; } );
+            return true;
+        case Move::STRIPES:
+        case Move::STRIPES_NEXT:
+            if ( move == Move::STRIPES ) {
+                self.memory.y = world.random( 0, 1 );
+                self.memory.x = ( self.memory.y == 0 ? foe.pos.x : foe.pos.y ) % 2;
+            }
+            else {
+                self.memory.x = 1 - self.memory.x;
+            }
+            tiles = selectRoomTiles( world, self, [&self]( const Pos & pos ) { return ( self.memory.y == 0 ? pos.x : pos.y ) % 2 == self.memory.x; } );
+            return true;
+        case Move::WAVE_1:
+        case Move::WAVE_2:
+        case Move::WAVE_3:
+            if ( move == Move::WAVE_1 && getRange( self.pos, foe.pos ) > 2 ) {
+                return false;
+            }
+            tiles = getRing( world, self.pos, 1 + static_cast<int32_t>( move ) - static_cast<int32_t>( Move::WAVE_1 ) );
+            return true;
+        case Move::BOULDER:
+            if ( !findAreaCenter( world, self, foe.pos, 1, self.memory ) ) {
+                return false;
+            }
+            tiles = getSquare( world, self.memory );
+            return true;
+        case Move::BREATH_WARNING:
+            self.memory = direction;
+            tiles = getBreath( world, self.pos, self.memory, maxLength );
+            ++damage;
+            return true;
+        case Move::BREATH:
+            if ( getDistance( {}, self.memory ) != 1 ) {
+                return false;
+            }
+            tiles = getBreath( world, self.pos, self.memory, maxLength );
+            ++damage;
+            return true;
+        case Move::JUMP_WARNING:
+            self.memory = foe.pos;
+            tiles = getSquare( world, self.memory );
+            ++damage;
+            return true;
+        case Move::JUMP:
+            if ( !world.floor.isInside( self.memory ) ) {
+                return false;
+            }
+            tiles = getSquare( world, self.memory );
+            ++damage;
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    void planBoss( World & world, Actor & self, const Intent & previous )
+    {
+        const Actor * foe = findFoe( world, self );
+        if ( foe == nullptr ) {
+            announceIdle( self );
+            return;
+        }
+
+        const std::vector<Stage> & stages = getStages( self.kind );
+
+        // It never becomes calm again, even if it was healed.
+        int32_t stage = self.phase / stageSize;
+        while ( stage + 1 < static_cast<int32_t>( stages.size() ) && self.hp * 100 <= stages[static_cast<size_t>( stage ) + 1].health * self.maxHp ) {
+            ++stage;
+            self.phase = stage * stageSize;
+
+            addEffect( world, EventType::SHAKE, self, self.pos, 3 );
+            world.addFloatingText( self.pos, _( "Rage!" ) );
+        }
+
+        const std::vector<Move> & moves = stages[static_cast<size_t>( stage )].moves;
+        const bool isWarned = previous.type == IntentType::SPECIAL && !previous.tiles.empty();
+
+        // Moves which are not possible now are skipped.
+        for ( size_t attempt = 0; attempt < moves.size(); ++attempt ) {
+            const int32_t index = self.phase % stageSize;
+            const Move move = moves[static_cast<size_t>( index ) % moves.size()];
+
+            const auto finish = [&self, &moves, index, stage, move]() {
+                self.phase = stage * stageSize + ( index + 1 ) % static_cast<int32_t>( moves.size() );
+                self.timer = static_cast<int32_t>( move );
+            };
+
+            if ( move == Move::REST ) {
+                finish();
+                if ( getRange( self.pos, foe->pos ) > 2 ) {
+                    approach( world, self, foe->pos );
+                }
+                else {
+                    announceIdle( self );
+                    turnTo( self, foe->pos );
+                }
+                return;
+            }
+
+            if ( move == Move::SUMMON ) {
+                finish();
+                if ( countMinions( world ) >= 2 ) {
+                    continue;
+                }
+
+                std::vector<Pos> places = findPlaces( world, self, self.pos, 1, 3, self.pos, 3 );
+                places.erase( std::remove_if( places.begin(), places.end(), [&foe]( const Pos & pos ) { return getRange( pos, foe->pos ) < 2; } ), places.end() );
+                if ( places.size() < 2 ) {
+                    continue;
+                }
+
+                const Pos first = getRandomPlace( world, places );
+                places.erase( std::find( places.begin(), places.end(), first ) );
+                announce( self, IntentType::SPECIAL, { first, getRandomPlace( world, places ) } );
+                return;
+            }
+
+            const bool isWarning = ( move == Move::BREATH_WARNING || move == Move::JUMP_WARNING );
+            const bool isAfterWarning = ( move == Move::BREATH || move == Move::JUMP );
+
+            std::vector<Pos> tiles;
+            int32_t damage = 0;
+
+            if ( ( isAfterWarning && !isWarned ) || !prepareMove( world, self, *foe, move, tiles, damage ) || tiles.empty() ) {
+                // Some attacks need a better position. The boss does not try it forever.
+                const bool isPositionNeeded = ( move == Move::CLAW || move == Move::SPIN || move == Move::SWOOP || move == Move::BEAM || move == Move::WAVE_1 );
+                if ( isPositionNeeded && world.chance( 80 ) ) {
+                    if ( move == Move::SWOOP || move == Move::BEAM ) {
+                        approachLine( world, self, foe->pos, 2, 20 );
+                    }
+                    else {
+                        approach( world, self, foe->pos );
+                    }
+
+                    if ( self.intent.type == IntentType::MOVE ) {
+                        return;
+                    }
+                }
+
+                finish();
+                continue;
+            }
+
+            finish();
+
+            // It was possible to run away for two turns already.
+            if ( !isAfterWarning && !canHeroEscape( world, tiles, isWarning ? 2 : 1, &self ) ) {
+                continue;
+            }
+
+            announceAttack( world, self, std::move( tiles ), foe->pos, damage );
+            if ( isWarning ) {
+                self.intent.type = IntentType::SPECIAL;
+            }
+            return;
+        }
+
+        announceIdle( self );
     }
 
     // ------------------------------------------------------------------------------------------------------------------------------ All together
@@ -1548,80 +2399,83 @@ namespace
                           { performLich, planLich, Role::SHOOTER, 1 } };
 
         // Warrens.
-        entries[GOBLIN] = { makeInfo( Monster::GOBLIN, gettext_noop( "Goblin" ), gettext_noop( "Fast and weak. Never comes alone." ), Theme::WARRENS, 1, 1, 1, 1 ),
+        entries[GOBLIN] = { makeInfo( Monster::GOBLIN, gettext_noop( "Goblin" ), gettext_noop( "Fast and weak. Never comes alone." ), Theme::WARRENS, 1, 2, 1, 1 ),
                             { performGoblin, planGoblin, Role::WEAK, 1 } };
 
         entries[ROGUE] = { makeInfo( Monster::ROGUE, gettext_noop( "Rogue" ),
-                                     gettext_noop( "Strikes from the corner, steals gold and runs. Kill it to get more gold back." ), Theme::WARRENS, 3, 2, 1, 3 ),
+                                     gettext_noop( "Strikes from the corner, steals gold and runs. Kill it to get more gold back." ), Theme::WARRENS, 3, 4, 1, 3 ),
                            { performRogue, planRogue, Role::TRICKSTER, 3 } };
         entries[ROGUE].info.onHurt = hurtRogue;
         entries[ROGUE].info.onDeath = dieAsRogue;
 
         entries[ORC] = { makeInfo( Monster::ORC, gettext_noop( "Orc" ), gettext_noop( "Shoots along rows and columns. Leave the line or let the others stand on it." ),
-                                   Theme::WARRENS, 3, 2, 1, 3 ),
+                                   Theme::WARRENS, 3, 4, 2, 3 ),
                          { performOrc, planOrc, Role::SHOOTER, 3 } };
 
         entries[WOLF] = { makeInfo( Monster::WOLF, gettext_noop( "Wolf" ), gettext_noop( "Crouches and dashes along a line. Step aside and hit it when it lands." ),
-                                    Theme::WARRENS, 3, 2, 2, 3 ),
+                                    Theme::WARRENS, 3, 4, 2, 3 ),
                           { performWolf, planWolf, Role::HUNTER, 3 } };
 
         entries[BOAR] = { makeInfo( Monster::BOAR, gettext_noop( "Boar" ), gettext_noop( "Charges until something stops it. A wall stuns it, a chasm kills it." ),
-                                    Theme::WARRENS, 3, 3, 2, 3 ),
+                                    Theme::WARRENS, 3, 6, 2, 3 ),
                           { performBoar, planBoar, Role::HUNTER, 3 } };
 
         entries[OGRE] = { makeInfo( Monster::OGRE, gettext_noop( "Ogre" ), gettext_noop( "Swings a huge club at three tiles. Step back, then hit it while it rests." ),
-                                    Theme::WARRENS, 5, 6, 3, 6 ),
+                                    Theme::WARRENS, 5, 10, 3, 6 ),
                           { performOgre, planOgre, Role::TANK, 3 } };
         entries[OGRE].info.isHeavy = true;
 
-        entries[TROLL] = { makeInfo( Monster::TROLL, gettext_noop( "Troll" ),
-                                     gettext_noop( "Throws rocks and heals itself all the time. Fire and poison stop the healing." ), Theme::WARRENS, 5, 6, 2, 6 ),
+        entries[TROLL] = { makeInfo( Monster::TROLL, gettext_noop( "Troll" ), gettext_noop( "Throws rocks. Heals quickly if you leave it alone, unless it burns." ),
+                                     Theme::WARRENS, 5, 10, 2, 6 ),
                            { performTroll, planTroll, Role::SHOOTER, 4 } };
         entries[TROLL].info.isHeavy = true;
+        entries[TROLL].info.onHurt = hurtTroll;
 
         entries[UNICORN] = { makeInfo( Monster::UNICORN, gettext_noop( "Unicorn" ),
-                                       gettext_noop( "Jumps like a knight in chess. It cannot hit you when you stand next to it." ), Theme::WARRENS, 4, 4, 2, 5 ),
+                                       gettext_noop( "Jumps like a knight in chess. It cannot hit you when you stand next to it." ), Theme::WARRENS, 4, 8, 2, 5 ),
                              { performUnicorn, planUnicorn, Role::HUNTER, 4 } };
 
         // Furnace.
         entries[SPRITE] = { makeInfo( Monster::SPRITE, gettext_noop( "Sprite" ),
-                                      gettext_noop( "Flies and stings only diagonally. Catch it when it is right in front of you." ), Theme::FURNACE, 2, 2, 1, 2 ),
+                                      gettext_noop( "Flies and stings only diagonally. Catch it when it is right in front of you." ), Theme::FURNACE, 2, 5, 1, 2 ),
                             { performSprite, planSprite, Role::WEAK, 5 } };
         entries[SPRITE].info.isFlying = true;
 
         entries[GARGOYLE] = { makeInfo( Monster::GARGOYLE, gettext_noop( "Gargoyle" ),
-                                        gettext_noop( "A statue until you come close. Dives from two tiles away in any direction." ), Theme::FURNACE, 3, 4, 2, 4 ),
+                                        gettext_noop( "A statue until you come close. Dives from two tiles away in any direction." ), Theme::FURNACE, 3, 8, 2, 4 ),
                               { performGargoyle, planGargoyle, Role::HUNTER, 5 } };
         entries[GARGOYLE].info.isFlying = true;
         entries[GARGOYLE].info.onHurt = hurtGargoyle;
 
         entries[FIRE_ELEMENTAL] = { makeInfo( Monster::FIRE_ELEMENT, gettext_noop( "Fire Elemental" ),
-                                              gettext_noop( "Leaves burning tiles behind and sets you on fire. Do not follow it." ), Theme::FURNACE, 3, 3, 1, 4 ),
+                                              gettext_noop( "Leaves burning tiles behind and sets you on fire. Do not follow it." ), Theme::FURNACE, 3, 7, 1, 4 ),
                                     { performFireElemental, planMelee, Role::WEAK, 5 } };
+        entries[FIRE_ELEMENTAL].info.onDeath = dieAsFireElemental;
 
         entries[EARTH_ELEMENTAL] = { makeInfo( Monster::EARTH_ELEMENT, gettext_noop( "Earth Elemental" ),
-                                               gettext_noop( "Its shock wave is a ring. Jump inside or outside of it." ), Theme::FURNACE, 5, 7, 2, 6 ),
+                                               gettext_noop( "Its shock wave is a ring. Jump inside or outside of it." ), Theme::FURNACE, 5, 15, 3, 6 ),
                                      { performEarthElemental, planEarthElemental, Role::TANK, 5 } };
         entries[EARTH_ELEMENTAL].info.isHeavy = true;
 
         entries[AIR_ELEMENTAL]
             = { makeInfo( Monster::AIR_ELEMENT, gettext_noop( "Air Elemental" ),
-                          gettext_noop( "Appears on your line and strikes with a cross of lightning. Stand diagonally." ), Theme::FURNACE, 4, 3, 2, 5 ),
+                          gettext_noop( "Appears on your line and strikes with a cross of lightning. Stand diagonally." ), Theme::FURNACE, 4, 7, 2, 5 ),
                 { performAirElemental, planAirElemental, Role::SHOOTER, 5 } };
         entries[AIR_ELEMENTAL].info.isFlying = true;
 
         entries[MINOTAUR] = { makeInfo( Monster::MINOTAUR, gettext_noop( "Minotaur" ),
-                                        gettext_noop( "Runs after you and spins with its axe. Step back when it raises the axe." ), Theme::FURNACE, 6, 7, 3, 8 ),
+                                        gettext_noop( "Runs after you and spins with its axe. Step back when it raises the axe." ), Theme::FURNACE, 6, 15, 4, 8 ),
                               { performMinotaur, planMinotaur, Role::TANK, 6 } };
 
         entries[MEDUSA] = { makeInfo( Monster::MEDUSA, gettext_noop( "Medusa" ),
-                                      gettext_noop( "Turns you to stone if you are on her line and look at her. Leave or look away." ), Theme::FURNACE, 4, 4, 1, 5 ),
+                                      gettext_noop( "Turns you to stone if you are on her line and look at her. Leave or look away." ), Theme::FURNACE, 4, 8, 1, 5 ),
                             { performMedusa, planMedusa, Role::TRICKSTER, 5 } };
 
         entries[GENIE] = { makeInfo( Monster::GENIE, gettext_noop( "Genie" ),
-                                     gettext_noop( "Appears next to you and takes half of your health. It is tired when it misses." ), Theme::FURNACE, 5, 4, 3, 7 ),
+                                     gettext_noop( "Appears next to you and takes half of your health. It is tired when it misses." ), Theme::FURNACE, 5, 8, 3, 7 ),
                            { performGenie, planGenie, Role::TRICKSTER, 6 } };
         entries[GENIE].info.isFlying = true;
+        entries[GENIE].info.onHurt = hurtGenie;
 
         // Bosses.
         entries[BONE_DRAGON] = { makeInfo( Monster::BONE_DRAGON, gettext_noop( "Bone Dragon" ), gettext_noop( "Keep moving when bones fall. Hit it when it lands." ),
@@ -1629,11 +2483,11 @@ namespace
                                  { performBoss, planBoss, Role::BOSS, 2 } };
 
         entries[CYCLOPS] = { makeInfo( Monster::CYCLOPS, gettext_noop( "Cyclops" ),
-                                       gettext_noop( "Leave the line of its eye. Jump through the waves. Hit it while it is dizzy." ), Theme::WARRENS, 0, 40, 2, 70 ),
+                                       gettext_noop( "Leave the line of its eye. Jump through the waves. Hit it while it is dizzy." ), Theme::WARRENS, 0, 60, 2, 70 ),
                              { performBoss, planBoss, Role::BOSS, 4 } };
 
         entries[BLACK_DRAGON] = { makeInfo( Monster::BLACK_DRAGON, gettext_noop( "Black Dragon" ),
-                                            gettext_noop( "When it breathes in, get out of the way. Its shadow shows where it lands." ), Theme::FURNACE, 0, 55, 3, 150 ),
+                                            gettext_noop( "When it breathes in, get out of the way. Its shadow shows where it lands." ), Theme::FURNACE, 0, 110, 3, 150 ),
                                   { performBoss, planBoss, Role::BOSS, 6 } };
 
         for ( const int32_t kind : { BONE_DRAGON, CYCLOPS, BLACK_DRAGON } ) {
@@ -1700,9 +2554,17 @@ namespace Dungeon
         actor.isBoss = info.isBoss;
         actor.isFireproof = ( kind == FIRE_ELEMENTAL || kind == BLACK_DRAGON );
 
-        // The second floor of every theme is a bit harder for the hero who has got only a few items.
-        if ( !info.isBoss && info.hp >= 3 && depth > 1 && depth % 2 == 0 ) {
-            ++actor.hp;
+        // The second floor of every theme is a bit harder, because the hero gets stronger as well.
+        if ( !info.isBoss && depth % 2 == 0 ) {
+            actor.hp += info.hp / 3;
+        }
+
+        // By this time the hero has a lot of artifacts.
+        if ( depth > 2 ) {
+            actor.hp += ( actor.hp * ( depth - 2 ) * ( info.isBoss ? 15 : 20 ) + 50 ) / 100;
+        }
+        if ( depth > 4 && !info.isBoss ) {
+            ++actor.damage;
         }
 
         actor.maxHp = actor.hp;

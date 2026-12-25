@@ -34,7 +34,14 @@ namespace fheroes2
 
 namespace Dungeon
 {
+    // Time of one step in milliseconds. While the player holds a key a new step starts exactly when the previous one ends, so the movement never stops.
+    inline constexpr double stepDuration{ 130 };
+
     // Draws the floor, creatures, light and all effects. It never changes the world.
+    //
+    // All positions (of the camera, creatures, projectiles, particles and so on) are floating point numbers. They are rounded to real pixels of the screen only
+    // when something is being drawn. The art has big pixels: every pixel of the art takes 'scale' x 'scale' pixels of the screen, but it can start at any pixel
+    // of the screen. This makes the movement smooth.
     class View
     {
     public:
@@ -53,15 +60,16 @@ namespace Dungeon
         // Returns true while the player should wait before the next turn. It must be short: the game has to feel fast.
         bool isBusy() const;
 
-        // Shows all remaining animations at once. It is called when the player is faster than the animation.
+        // Starts all remaining events at once. It is called when the player is faster than the animation. Nothing jumps: creatures continue to move from the place
+        // where they are visible now.
         void skip();
 
-        // Draws the whole canvas. The time is in milliseconds since the last call.
-        void draw( fheroes2::Image & canvas, const double deltaTime );
+        // Draws the whole screen in its real resolution. The output is a single layer image. The time is in milliseconds since the last call.
+        void draw( fheroes2::Image & output, const int32_t scale, const double deltaTime );
 
-        // The center of the tile on the canvas.
+        // The center of the tile on the screen.
         fheroes2::Point getTileCenter( const Pos & pos ) const;
-        // The tile under the point of the canvas.
+        // The tile under the point of the screen.
         Pos getTileAt( const fheroes2::Point & point ) const;
 
     private:

@@ -27,7 +27,8 @@
 
 namespace Dungeon
 {
-    // The dungeon is drawn on a separate image which is shown with big pixels on big screens. All menus and the game itself draw only on it.
+    // All menus and panels are drawn on a separate image which is shown with big pixels on big screens. The floor is drawn directly on the screen, because it has
+    // to move smoothly: see View.
     // This is a single layer image: there is nothing transparent on it.
     fheroes2::Image & getCanvas();
 
@@ -39,6 +40,12 @@ namespace Dungeon
 
     // Shows the canvas on the screen.
     void showCanvas();
+
+    // Copies the current content of the screen to the canvas. Everything that is drawn on the canvas after this call is shown above the screen by mergeCanvas().
+    void grabScreen();
+
+    // Shows only those pixels of the canvas which were changed after grabScreen().
+    void mergeCanvas();
 
     // The position of the mouse cursor on the canvas.
     fheroes2::Point getCanvasCursor();
