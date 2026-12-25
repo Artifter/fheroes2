@@ -78,8 +78,8 @@ namespace
     constexpr int32_t floorCount{ 2 };
     constexpr int32_t stepsPerTorch{ 120 };
 
-    constexpr uint32_t minBossCount{ 3 };
-    constexpr uint32_t maxBossCount{ 7 };
+    constexpr uint32_t minBossCount{ 2 };
+    constexpr uint32_t maxBossCount{ 5 };
     // One more ghost joins the boss for every such number of lost creatures.
     constexpr uint32_t creaturesPerGhost{ 12 };
 
