@@ -165,6 +165,12 @@ namespace Maps
             return _terrainImageIndex < Ground::GRASS_START_IMAGE_INDEX;
         }
 
+        // Dungeon walls are a terrain, so they are stored in maps and saves without any format change.
+        bool isWall() const
+        {
+            return _terrainImageIndex >= Ground::STONE_WALL_IMAGE_INDEX;
+        }
+
         // Returns true if tile's main and ground layer object parts do not contain any objects: layer type is SHADOW or TERRAIN.
         bool isPassabilityTransparent() const;
 

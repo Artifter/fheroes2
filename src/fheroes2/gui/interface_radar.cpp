@@ -98,6 +98,8 @@ namespace
             return COLOR_GRASS;
         case Maps::Ground::WATER:
             return COLOR_WATER;
+        case Maps::Ground::STONE_WALL:
+            return COLOR_GRAY;
         default:
             break;
         }

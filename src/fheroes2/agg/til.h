@@ -32,6 +32,9 @@ namespace TIL
         GROUND32,
         STON,
 
+        // Generated from STON, does not exist in AGG files.
+        STONE_WALL,
+
         // IMPORTANT! Put any new entry just above this one.
         LASTTIL
     };

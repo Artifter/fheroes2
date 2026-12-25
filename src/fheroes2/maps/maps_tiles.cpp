@@ -582,6 +582,11 @@ int Maps::Tile::getBoatDirection() const
 
 int32_t Maps::Tile::getTileIndependentPassability() const
 {
+    if ( isWall() ) {
+        // Nobody can enter a wall, whatever object parts hang over it.
+        return 0;
+    }
+
     // Tile-independent passability is based purely on object parts located on this tile.
     // We need to run through all object parts on the ground level to calculate the resulting passability.
     //

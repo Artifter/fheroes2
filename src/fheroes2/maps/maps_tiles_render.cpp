@@ -1324,4 +1324,36 @@ namespace Maps
     {
         return Assets::getTileImage( TIL::GROUND32, tile.getTerrainImageIndex(), ( tile.getTerrainFlags() & 0x3 ) );
     }
+
+    void redrawStoneWall( fheroes2::Image & dst, const fheroes2::Point & mp, const Interface::GameArea & area, const bool renderFog )
+    {
+        const auto isOpen = [&mp, renderFog]( const int32_t dx, const int32_t dy ) {
+            if ( !isValidAbsPoint( mp.x + dx, mp.y + dy ) ) {
+                return false;
+            }
+
+            const Tile & tile = world.getTile( mp.x + dx, mp.y + dy );
+            return !tile.isWall() && ( !renderFog || tile.getFogDirection() == Direction::UNKNOWN );
+        };
+
+        const uint32_t openSides = ( isOpen( 0, -1 ) ? 1U : 0U ) | ( isOpen( 1, 0 ) ? 2U : 0U ) | ( isOpen( 0, 1 ) ? 4U : 0U ) | ( isOpen( -1, 0 ) ? 8U : 0U );
+
+        if ( openSides == 0 && !isOpen( -1, -1 ) && !isOpen( 1, -1 ) && !isOpen( -1, 1 ) && !isOpen( 1, 1 ) ) {
+            // Solid rock looks the same as the fog.
+            area.DrawTile( dst, Assets::getTileImage( TIL::CLOF32, ( mp.x + mp.y ) % 4, 0 ), mp );
+            return;
+        }
+
+        area.DrawTile( dst, Assets::getTileImage( TIL::STONE_WALL, openSides * 16 + ( mp.y % 4 ) * 4 + mp.x % 4, 0 ), mp );
+    }
+
+    void redrawStoneWallShadow( fheroes2::Image & dst, const fheroes2::Point & mp, const Interface::GameArea & area )
+    {
+        if ( mp.y > 0 && world.getTile( mp.x, mp.y - 1 ).isWall() ) {
+            area.BlitOnTile( dst, Assets::getTileImage( TIL::STONE_WALL, 256, 0 ), 0, 0, mp, false, 255 );
+        }
+        if ( mp.x > 0 && world.getTile( mp.x - 1, mp.y ).isWall() ) {
+            area.BlitOnTile( dst, Assets::getTileImage( TIL::STONE_WALL, 257, 0 ), 0, 0, mp, false, 255 );
+        }
+    }
 }

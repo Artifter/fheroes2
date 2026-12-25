@@ -97,6 +97,55 @@ namespace
         return squaredDistanceLimit;
     }
 
+    // Returns a mask of tiles seen from the center: sight goes from tile to tile and stops at dungeon walls and closed barriers.
+    // The mask covers a square with the side of ( 2 * distance + 1 ) and is empty if there are no walls around.
+    std::vector<uint8_t> getTilesNotHiddenByWalls( const fheroes2::Point & center, const int32_t distance, const int32_t squaredRadiusLimit )
+    {
+        bool hasWalls = false;
+        for ( int32_t y = center.y - distance; y <= center.y + distance && !hasWalls; ++y ) {
+            for ( int32_t x = center.x - distance; x <= center.x + distance; ++x ) {
+                if ( Maps::isValidAbsPoint( x, y ) && world.getTile( x, y ).isWall() ) {
+                    hasWalls = true;
+                    break;
+                }
+            }
+        }
+
+        if ( !hasWalls ) {
+            return {};
+        }
+
+        const int32_t side = 2 * distance + 1;
+        std::vector<uint8_t> mask( static_cast<size_t>( side ) * side, 0 );
+        std::vector<fheroes2::Point> queue{ { 0, 0 } };
+        mask[static_cast<size_t>( distance ) * side + distance] = 1;
+
+        for ( size_t i = 0; i < queue.size(); ++i ) {
+            const fheroes2::Point current = queue[i];
+            const Maps::Tile & tile = world.getTile( center.x + current.x, center.y + current.y );
+            if ( i > 0 && ( tile.isWall() || tile.getMainObjectType() == MP2::OBJ_BARRIER ) ) {
+                continue;
+            }
+
+            for ( int32_t dy = -1; dy <= 1; ++dy ) {
+                for ( int32_t dx = -1; dx <= 1; ++dx ) {
+                    const fheroes2::Point next{ current.x + dx, current.y + dy };
+                    if ( next.x * next.x + next.y * next.y >= squaredRadiusLimit || !Maps::isValidAbsPoint( center.x + next.x, center.y + next.y ) ) {
+                        continue;
+                    }
+
+                    uint8_t & isSeen = mask[static_cast<size_t>( next.y + distance ) * side + next.x + distance];
+                    if ( isSeen == 0 ) {
+                        isSeen = 1;
+                        queue.push_back( next );
+                    }
+                }
+            }
+        }
+
+        return mask;
+    }
+
     void forEachMonsterProtectingTile( const int32_t tileIndex, const std::function<void( const int32_t )> & lambda )
     {
         const int width = world.w();
@@ -477,6 +526,7 @@ void Maps::ClearFog( const int32_t tileIndex, const int32_t scoutingDistance, co
     const fheroes2::Point center = Maps::GetPoint( tileIndex );
     const int32_t squaredScoutingRadiusLimit = getSquaredScoutingRadiusLimit( scoutingDistance );
     const PlayerColorsSet alliedColors = Players::GetPlayerFriends( playerColor );
+    const std::vector<uint8_t> seenTiles = getTilesNotHiddenByWalls( center, scoutingDistance, squaredScoutingRadiusLimit );
 
     const int32_t minY = std::max<int32_t>( center.y - scoutingDistance, 0 );
     const int32_t maxY = std::min<int32_t>( center.y + scoutingDistance, world.h() - 1 );
@@ -497,6 +547,10 @@ void Maps::ClearFog( const int32_t tileIndex, const int32_t scoutingDistance, co
 
         for ( int32_t x = minX; x <= maxX; ++x ) {
             const int32_t dx = x - center.x;
+            if ( !seenTiles.empty() && seenTiles[static_cast<size_t>( dy + scoutingDistance ) * ( 2 * scoutingDistance + 1 ) + dx + scoutingDistance] == 0 ) {
+                continue;
+            }
+
             if ( dx * dx + dySquared < squaredScoutingRadiusLimit ) {
                 Maps::Tile & tile = world.getTile( x + offset );
                 if ( isAIPlayer && tile.isFog( playerColor ) ) {

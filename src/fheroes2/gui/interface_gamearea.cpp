@@ -438,7 +438,13 @@ void Interface::GameArea::Redraw( fheroes2::Image & dst, int flag, bool isPuzzle
                     const Maps::Tile & tile = world.getTile( offset.x, offset.y );
                     // Do not render terrain on the tiles fully covered with the fog.
                     if ( !renderFog || tile.getFogDirection() != DIRECTION_ALL ) {
-                        DrawTile( dst, getTileSurface( tile ), offset );
+                        if ( tile.isWall() ) {
+                            Maps::redrawStoneWall( dst, offset, *this, renderFog );
+                        }
+                        else {
+                            DrawTile( dst, getTileSurface( tile ), offset );
+                            Maps::redrawStoneWallShadow( dst, offset, *this );
+                        }
                     }
                 }
             }
