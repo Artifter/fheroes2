@@ -216,10 +216,7 @@ void Game::runMainGameLoop()
             result = Game::StartBattleOnly();
             break;
         case fheroes2::GameMode::NEW_DUNGEON:
-            result = Dungeon::startRun();
-            break;
-        case fheroes2::GameMode::DUNGEON_NEXT_FLOOR:
-            result = Dungeon::enterNextFloor();
+            result = Dungeon::play();
             break;
         case fheroes2::GameMode::EDITOR_MAIN_MENU:
             result = Editor::menuMain( false );

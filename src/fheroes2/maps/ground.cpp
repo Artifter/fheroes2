@@ -51,8 +51,6 @@ uint16_t Maps::Ground::getTerrainStartImageIndex( const int32_t groundId )
         return WASTELAND_START_IMAGE_INDEX;
     case BEACH:
         return BEACH_START_IMAGE_INDEX;
-    case STONE_WALL:
-        return STONE_WALL_IMAGE_INDEX;
     default:
         // Have you added a new ground? Add the logic above!
         assert( 0 );
@@ -86,11 +84,8 @@ int32_t Maps::Ground::getGroundByImageIndex( const uint16_t terrainImageIndex )
     if ( BEACH_START_IMAGE_INDEX > terrainImageIndex ) {
         return Maps::Ground::WASTELAND;
     }
-    if ( STONE_WALL_IMAGE_INDEX > terrainImageIndex ) {
-        return Maps::Ground::BEACH;
-    }
     if ( MAX_IMAGE_INDEX > terrainImageIndex ) {
-        return Maps::Ground::STONE_WALL;
+        return Maps::Ground::BEACH;
     }
 
     // Have you added a new ground? Add the logic above!
@@ -113,7 +108,6 @@ bool Maps::Ground::isTerrainTransitionImage( const uint16_t terrainImageIndex )
     case WASTELAND:
         return terrainImageIndex < 38U + getTerrainStartImageIndex( groundId );
     case BEACH:
-    case STONE_WALL:
         return false;
     default:
         // Have you added a new ground? Add the logic above!
@@ -127,7 +121,6 @@ bool Maps::Ground::doesTerrainImageIndexContainEmbeddedObjects( const uint16_t t
     const int groundId = getGroundByImageIndex( terrainImageIndex );
     switch ( groundId ) {
     case WATER:
-    case STONE_WALL:
         return false;
     case GRASS:
     case SWAMP:
@@ -168,8 +161,6 @@ const char * Maps::Ground::String( const int32_t groundId )
         return _( "Grass" );
     case WATER:
         return _( "Ocean" );
-    case STONE_WALL:
-        return _( "Stone Wall" );
     default:
         return "Unknown";
     }

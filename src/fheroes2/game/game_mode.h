@@ -56,7 +56,6 @@ namespace fheroes2
         EDITOR_MAIN_MENU,
         EDITOR_NEW_MAP,
         EDITOR_LOAD_MAP,
-        NEW_DUNGEON,
-        DUNGEON_NEXT_FLOOR
+        NEW_DUNGEON
     };
 }

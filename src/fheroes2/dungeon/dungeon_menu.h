@@ -1,0 +1,83 @@
+/***************************************************************************
+ *   fheroes2: https://github.com/ihhub/fheroes2                           *
+ *   Copyright (C) 2026                                                    *
+ *                                                                         *
+ *   This program is free software; you can redistribute it and/or modify  *
+ *   it under the terms of the GNU General Public License as published by  *
+ *   the Free Software Foundation; either version 2 of the License, or     *
+ *   (at your option) any later version.                                   *
+ *                                                                         *
+ *   This program is distributed in the hope that it will be useful,       *
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+ *   GNU General Public License for more details.                          *
+ *                                                                         *
+ *   You should have received a copy of the GNU General Public License     *
+ *   along with this program; if not, write to the                         *
+ *   Free Software Foundation, Inc.,                                       *
+ *   59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.             *
+ ***************************************************************************/
+
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include "dungeon_world.h"
+#include "math_base.h"
+
+namespace fheroes2
+{
+    class Image;
+}
+
+namespace Dungeon
+{
+    // Everything that is drawn above the game: health, torch, gold, items, combo, minimap, log, big announcements, description of an item under the hero or under
+    // the mouse cursor.
+    class Hud
+    {
+    public:
+        explicit Hud( World & world );
+        ~Hud();
+
+        Hud( const Hud & ) = delete;
+        Hud & operator=( const Hud & ) = delete;
+
+        void onNewFloor();
+        void addEvents( const std::vector<Event> & events );
+
+        // 'tileUnderCursor' is the tile of the floor which the mouse points at.
+        void draw( fheroes2::Image & canvas, const double deltaTime, const Pos & tileUnderCursor );
+
+    private:
+        struct Data;
+        std::unique_ptr<Data> _data;
+    };
+
+    // All these functions have their own event loops and draw on the canvas.
+
+    // Returns nothing if the player wants to go back to the main menu.
+    std::optional<HeroType> showHeroSelection();
+
+    enum class PauseResult : uint8_t
+    {
+        CONTINUE,
+        RESTART,
+        LEAVE
+    };
+
+    // The list of all items with descriptions, controls and the choice what to do. The game is visible behind it.
+    PauseResult showPause( const World & world );
+
+    // Results of the run after a death or a victory. Returns true if the player wants to play again.
+    bool showResults( const World & world );
+
+    // ---------------------------------------------------------------- Sounds
+
+    // Is called when the event becomes visible.
+    void playEventSound( const Event & event, const World & world );
+    void playFloorMusic( const World & world );
+}

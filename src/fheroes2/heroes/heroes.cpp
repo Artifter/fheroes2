@@ -41,7 +41,6 @@
 #include "dialog.h"
 #include "difficulty.h"
 #include "direction.h"
-#include "dungeon.h"
 #include "game.h"
 #include "game_assets.h"
 #include "game_auto_playtest.h"
@@ -907,16 +906,7 @@ int Heroes::GetAttack() const
 
 int Heroes::GetAttack( std::string * text ) const
 {
-    int result = attack + GetAttackModificator( text );
-
-    if ( Dungeon::isActive() && Dungeon::getAttackBonus() > 0 && isControlHuman() ) {
-        result += Dungeon::getAttackBonus();
-        if ( text != nullptr ) {
-            text->append( _( "Fights won on this floor" ) );
-            text->append( " +" + std::to_string( Dungeon::getAttackBonus() ) + '\n' );
-        }
-    }
-
+    const int result = attack + GetAttackModificator( text );
     return std::clamp( result, 0, 255 );
 }
 
@@ -980,11 +970,6 @@ uint32_t Heroes::GetMaxSpellPoints() const
 
 uint32_t Heroes::GetMaxMovePoints( const bool onWater ) const
 {
-    if ( Dungeon::isActive() ) {
-        // There are no days in the dungeon. The torch is the only limit.
-        return 50000;
-    }
-
     uint32_t result = 0;
 
     if ( onWater ) {
@@ -1781,11 +1766,8 @@ void Heroes::Scout( const int tileIndex ) const
 
 int32_t Heroes::GetScoutingDistance() const
 {
-    const int32_t distance = GetBagArtifacts().getTotalArtifactEffectValue( fheroes2::ArtifactBonusType::AREA_REVEAL_DISTANCE )
-                             + GameStatic::getFogDiscoveryDistance( GameStatic::FogDiscoveryType::HEROES )
-                             + static_cast<int32_t>( GetSecondarySkillValue( Skill::Secondary::SCOUTING ) );
-
-    return Dungeon::isActive() ? Dungeon::getScoutingDistance( distance ) : distance;
+    return GetBagArtifacts().getTotalArtifactEffectValue( fheroes2::ArtifactBonusType::AREA_REVEAL_DISTANCE )
+           + GameStatic::getFogDiscoveryDistance( GameStatic::FogDiscoveryType::HEROES ) + static_cast<int32_t>( GetSecondarySkillValue( Skill::Secondary::SCOUTING ) );
 }
 
 fheroes2::Rect Heroes::GetScoutRoi() const
@@ -2037,14 +2019,7 @@ void Heroes::ActionNewPosition( const bool allowMonsterAttack )
 {
     if ( allowMonsterAttack ) {
         // scan for monsters around
-        MapsIndexes targets = Maps::getMonstersProtectingTile( GetIndex(), false );
-
-        if ( Dungeon::isActive() ) {
-            const int32_t destination = GetPath().GetDestinationIndex();
-            targets.erase( std::remove_if( targets.begin(), targets.end(),
-                                           [destination]( const int32_t guardTile ) { return guardTile != destination && Dungeon::isGuardIgnoringHero( guardTile ); } ),
-                           targets.end() );
-        }
+        const MapsIndexes targets = Maps::getMonstersProtectingTile( GetIndex(), false );
 
         if ( !targets.empty() ) {
             SetMove( false );
@@ -2068,23 +2043,6 @@ void Heroes::ActionNewPosition( const bool allowMonsterAttack )
     }
 
     ResetModes( VISIONS );
-}
-
-void Heroes::resetMapState( const fheroes2::Point & position )
-{
-    SetMove( false );
-    _path.Hide();
-    _path.Reset();
-
-    SetCenter( position );
-    _patrolCenter = position;
-    _visitedObjects.clear();
-    _objectTypeUnderHero = MP2::OBJ_NONE;
-    _lastGroundRegion = 0;
-    _attackedMonsterTileIndex = -1;
-    _offset = {};
-    _direction = Direction::RIGHT;
-    resetHeroSprite();
 }
 
 void Heroes::Move2Dest( const int32_t destinationIndex )

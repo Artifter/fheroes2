@@ -44,7 +44,6 @@
 #include "cursor.h"
 #include "dialog.h"
 #include "direction.h"
-#include "dungeon.h"
 #include "game_assets.h"
 #include "game_auto_playtest.h"
 #include "game_delays.h"
@@ -1055,10 +1054,7 @@ fheroes2::GameMode Interface::AdventureMap::HumanTurn( const bool isLoadedFromSa
         redraw( REDRAW_STATUS );
         fheroes2::Display::instance().render();
 
-        if ( Dungeon::isActive() ) {
-            Dungeon::onFloorEntered();
-        }
-        else if ( conf.isAutoSaveAtBeginningOfTurnEnabled() ) {
+        if ( conf.isAutoSaveAtBeginningOfTurnEnabled() ) {
             Game::AutoSave();
         }
     }
@@ -1069,7 +1065,7 @@ fheroes2::GameMode Interface::AdventureMap::HumanTurn( const bool isLoadedFromSa
     fheroes2::GameMode res = gameResult.checkGameOver();
 
     const VecCastles & myCastles = myKingdom.GetCastles();
-    if ( res == fheroes2::GameMode::CANCEL && myCastles.empty() && !Dungeon::isActive() ) {
+    if ( res == fheroes2::GameMode::CANCEL && myCastles.empty() ) {
         ShowWarningLostTownsDialog();
     }
 
@@ -1160,13 +1156,10 @@ fheroes2::GameMode Interface::AdventureMap::HumanTurn( const bool isLoadedFromSa
                     res = EventNewGame();
                 }
                 else if ( HotKeyPressEvent( Game::HotKeyEvent::WORLD_SAVE_GAME ) ) {
-                    res = EventSaveGame();
+                    EventSaveGame();
                 }
                 else if ( HotKeyPressEvent( Game::HotKeyEvent::WORLD_QUICK_SAVE ) ) {
-                    if ( Dungeon::isActive() ) {
-                        res = Dungeon::leaveRun();
-                    }
-                    else if ( !Game::QuickSave() ) {
+                    if ( !Game::QuickSave() ) {
                         fheroes2::showStandardTextMessage( "", _( "There was an issue during saving." ), Dialog::OK );
                     }
                 }

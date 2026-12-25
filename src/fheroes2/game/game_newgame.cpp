@@ -569,7 +569,7 @@ fheroes2::GameMode Game::NewGame( const bool isProbablyDemoVersion )
                 fheroes2::showStandardTextMessage( _( "Campaign Game" ), _( "A single player game playing through a series of maps." ), Dialog::ZERO );
             }
             else if ( le.isMouseRightButtonPressedInArea( buttonDungeon.area() ) ) {
-                fheroes2::showStandardTextMessage( _( "The Dungeon" ), _( "Lead one hero through randomly generated floors. If the hero dies, the run is over." ),
+                fheroes2::showStandardTextMessage( _( "The Dungeon" ), _( "A separate game: a fast dungeon crawler with random floors and powerful artifacts." ),
                                                    Dialog::ZERO );
             }
             else if ( le.isMouseRightButtonPressedInArea( buttonMultiGame.area() ) ) {

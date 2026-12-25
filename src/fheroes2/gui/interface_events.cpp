@@ -38,7 +38,6 @@
 #include "dialog.h"
 #include "dialog_system_options.h"
 #include "direction.h"
-#include "dungeon.h"
 #include "game.h"
 #include "game_delays.h"
 #include "game_interface.h" // IWYU pragma: associated
@@ -244,11 +243,6 @@ void Interface::AdventureMap::EventCastSpell()
 
 fheroes2::GameMode Interface::AdventureMap::EventEndTurn() const
 {
-    if ( Dungeon::isActive() ) {
-        Dungeon::showRunInfo();
-        return fheroes2::GameMode::CANCEL;
-    }
-
 #ifndef NDEBUG
     const Heroes * focusedHero = GetFocusHeroes();
 #endif
@@ -297,10 +291,6 @@ void Interface::AdventureMap::EventViewWorld()
 
 fheroes2::GameMode Interface::AdventureMap::EventFileDialog() const
 {
-    if ( Dungeon::isActive() ) {
-        return Dungeon::leaveRun();
-    }
-
     return Dialog::FileOptions();
 }
 
@@ -331,10 +321,6 @@ void Interface::AdventureMap::EventNextTown()
 
 fheroes2::GameMode Interface::AdventureMap::EventNewGame() const
 {
-    if ( Dungeon::isActive() ) {
-        return Dungeon::leaveRun();
-    }
-
     return Dialog::YES == fheroes2::showStandardTextMessage( "", _( "Are you sure you want to restart? (Your current game will be lost.)" ), Dialog::YES | Dialog::NO )
                ? fheroes2::GameMode::NEW_GAME
                : fheroes2::GameMode::CANCEL;
@@ -342,10 +328,6 @@ fheroes2::GameMode Interface::AdventureMap::EventNewGame() const
 
 fheroes2::GameMode Interface::AdventureMap::EventSaveGame() const
 {
-    if ( Dungeon::isActive() ) {
-        return Dungeon::leaveRun();
-    }
-
     while ( true ) {
         const std::string filename = Dialog::SelectFileSave();
         if ( filename.empty() ) {
@@ -369,10 +351,6 @@ fheroes2::GameMode Interface::AdventureMap::EventSaveGame() const
 
 fheroes2::GameMode Interface::AdventureMap::EventLoadGame() const
 {
-    if ( Dungeon::isActive() ) {
-        return Dungeon::leaveRun();
-    }
-
     return Dialog::YES
                    == fheroes2::showStandardTextMessage( "", _( "Are you sure you want to load a new game? (Your current game will be lost.)" ),
                                                          Dialog::YES | Dialog::NO )
@@ -431,11 +409,6 @@ void Interface::AdventureMap::EventSwitchHeroSleeping()
 
 fheroes2::GameMode Interface::AdventureMap::EventDigArtifact()
 {
-    if ( Dungeon::isActive() ) {
-        Dungeon::showRunInfo();
-        return fheroes2::GameMode::CANCEL;
-    }
-
     Heroes * hero = GetFocusHeroes();
     if ( hero == nullptr ) {
         // TODO: verify how this method can be called if a hero is not selected.

@@ -21,47 +21,25 @@
 #pragma once
 
 #include <cstdint>
-#include <vector>
 
-#include "map_format_info.h"
+#include "image.h"
+#include "math_base.h"
 
 namespace Dungeon
 {
-    struct FloorConfig
-    {
-        uint32_t seed{ 0 };
+    // The dungeon is drawn on a separate image which is shown with big pixels on big screens. All menus and the game itself draw only on it.
+    // This is a single layer image: there is nothing transparent on it.
+    fheroes2::Image & getCanvas();
 
-        // Floors are counted from 1.
-        int32_t floor{ 1 };
-        bool isLastFloor{ false };
+    // How many times every pixel of the canvas is enlarged on the screen: 1, 2, 3...
+    int32_t getCanvasScale();
 
-        int race{ 0 };
+    // Creates the canvas for the current resolution. It must be called when the game mode starts.
+    void resetCanvas();
 
-        // The strength of every guard, see Monster::GetMonsterStrength().
-        double guardStrength{ 0 };
-        double hunterStrength{ 0 };
+    // Shows the canvas on the screen.
+    void showCanvas();
 
-        // Artifacts to be placed on the floor.
-        int32_t firstArtifact{ 0 };
-        int32_t guardedArtifact{ 0 };
-        int32_t soldArtifact{ 0 };
-        std::vector<int32_t> vaultArtifacts;
-    };
-
-    struct Floor
-    {
-        Maps::Map_Format::MapFormat map;
-
-        int32_t startTile{ -1 };
-        int32_t stairsTile{ -1 };
-        // The guard of the stairs. This is the boss on the last floor.
-        int32_t stairsGuardTile{ -1 };
-        int32_t soldArtifactTile{ -1 };
-
-        std::vector<int32_t> hunterTiles;
-        std::vector<int32_t> chestTiles;
-    };
-
-    // The same configuration always produces the same floor. Every floor can be completed: all its objects can be reached.
-    Floor generateFloor( const FloorConfig & config );
+    // The position of the mouse cursor on the canvas.
+    fheroes2::Point getCanvasCursor();
 }

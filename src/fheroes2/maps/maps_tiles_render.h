@@ -73,10 +73,4 @@ namespace Maps
     std::vector<fheroes2::ObjectRenderingInfo> getEditorHeroSpritesPerTile( const Tile & tile );
 
     const fheroes2::Image & getTileSurface( const Tile & tile );
-
-    // Render a dungeon wall. Its look depends on the neighboring tiles without fog so walls never reveal what is behind them.
-    void redrawStoneWall( fheroes2::Image & dst, const fheroes2::Point & mp, const Interface::GameArea & area, const bool renderFog );
-
-    // Render shadows of dungeon walls on a floor tile.
-    void redrawStoneWallShadow( fheroes2::Image & dst, const fheroes2::Point & mp, const Interface::GameArea & area );
 }

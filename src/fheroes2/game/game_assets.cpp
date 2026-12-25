@@ -60,7 +60,7 @@
 
 namespace
 {
-    constexpr std::array<const char *, TIL::LASTTIL> tilFileName = { "UNKNOWN", "CLOF32.TIL", "GROUND32.TIL", "STON.TIL", "" };
+    constexpr std::array<const char *, TIL::LASTTIL> tilFileName = { "UNKNOWN", "CLOF32.TIL", "GROUND32.TIL", "STON.TIL" };
 
     std::vector<std::vector<fheroes2::Sprite>> _icnVsSprite( ICN::LASTICN );
     std::array<std::vector<std::vector<fheroes2::Image>>, TIL::LASTTIL> _tilVsImage;
@@ -5993,82 +5993,9 @@ namespace
         return _icnVsSprite[id].size();
     }
 
-    size_t GetMaximumTILIndex( const int id );
-
-    // 16 combinations of open sides (1 - top, 2 - right, 4 - bottom, 8 - left) by 16 parts of the seamless 4 x 4 stone texture,
-    // followed by 2 shadows which walls cast on the floor below and on the floor to the right.
-    void generateStoneWallTiles( std::vector<fheroes2::Image> & output )
-    {
-        const size_t stoneCount = GetMaximumTILIndex( TIL::STON );
-        if ( stoneCount < 16 ) {
-            assert( 0 );
-            return;
-        }
-
-        const std::vector<fheroes2::Image> & stone = _tilVsImage[TIL::STON][0];
-        output.reserve( 16 * 16 + 2 );
-
-        for ( int32_t openSides = 0; openSides < 16; ++openSides ) {
-            for ( int32_t part = 0; part < 16; ++part ) {
-                fheroes2::Image & image = output.emplace_back( stone[part] );
-
-                if ( openSides & 4 ) {
-                    // The front of the wall: three courses of dark bricks.
-                    fheroes2::ApplyTransform( image, 0, 0, 32, 32, 2 );
-
-                    for ( const int32_t y : { 10, 21, 31 } ) {
-                        fheroes2::ApplyTransform( image, 0, y, 32, 1, 2 );
-                    }
-                    for ( const auto & [y, shift] : { std::pair{ 2, 5 }, std::pair{ 11, 13 }, std::pair{ 22, 5 } } ) {
-                        fheroes2::ApplyTransform( image, shift, y, 1, ( y == 2 ) ? 8 : 9 + ( y == 11 ), 2 );
-                        fheroes2::ApplyTransform( image, shift + 16, y, 1, ( y == 2 ) ? 8 : 9 + ( y == 11 ), 2 );
-                    }
-
-                    // The lit upper edge.
-                    fheroes2::Copy( stone[part], 0, 0, image, 0, 0, 32, 2 );
-                    fheroes2::ApplyTransform( image, 0, 0, 32, 2, 8 );
-                }
-                else if ( openSides & 1 ) {
-                    fheroes2::ApplyTransform( image, 0, 0, 32, 2, 8 );
-                }
-
-                if ( openSides & 8 ) {
-                    fheroes2::ApplyTransform( image, 0, 0, 2, 32, 8 );
-                }
-                if ( openSides & 2 ) {
-                    fheroes2::ApplyTransform( image, 30, 0, 2, 32, 8 );
-                }
-            }
-        }
-
-        for ( const bool isWallAbove : { true, false } ) {
-            fheroes2::Image & shadow = output.emplace_back( 32, 32 );
-            shadow.reset();
-
-            for ( int32_t i = 0; i < 8; ++i ) {
-                const uint8_t transformId = static_cast<uint8_t>( 2 + i / 2 );
-                if ( isWallAbove ) {
-                    fheroes2::FillTransform( shadow, 0, i, 32, 1, transformId );
-                }
-                else {
-                    fheroes2::FillTransform( shadow, i, 0, 1, 32, transformId );
-                }
-            }
-        }
-    }
-
     size_t GetMaximumTILIndex( const int id )
     {
         auto & tilImages = _tilVsImage[id];
-
-        if ( id == TIL::STONE_WALL ) {
-            if ( tilImages.empty() ) {
-                tilImages.resize( 4 );
-                generateStoneWallTiles( tilImages[0] );
-            }
-
-            return tilImages[0].size();
-        }
 
         if ( tilImages.empty() ) {
             tilImages.resize( 4 ); // 4 possible sides

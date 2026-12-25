@@ -730,19 +730,6 @@ bool World::loadResurrectionMap( const std::string & filename )
         }
     }
 
-    return _loadMapFormat( map, filename, Heroes::UNKNOWN );
-}
-
-bool World::loadMapFormat( Maps::Map_Format::MapFormat & map, const int32_t preferredHeroId )
-{
-    Reset();
-    Defaults();
-
-    return _loadMapFormat( map, map.name, preferredHeroId );
-}
-
-bool World::_loadMapFormat( Maps::Map_Format::MapFormat & map, const std::string & filename, const int32_t preferredHeroId )
-{
     width = map.width;
     height = map.width;
 
@@ -884,10 +871,7 @@ bool World::_loadMapFormat( Maps::Map_Format::MapFormat & map, const std::string
 
                 // Check if the kingdom has exceeded the limit on hired heroes
                 if ( kingdom.AllowRecruitHero( false ) ) {
-                    Heroes * hero = ( preferredHeroId != Heroes::UNKNOWN ) ? vec_heroes.Get( preferredHeroId ) : nullptr;
-                    if ( hero == nullptr || !hero->isAvailableForHire() ) {
-                        hero = GetHeroForHire( heroInfo.race );
-                    }
+                    Heroes * hero = GetHeroForHire( heroInfo.race );
                     if ( hero != nullptr ) {
                         hero->SetCenter( { static_cast<int32_t>( tileId ) % width, static_cast<int32_t>( tileId ) / width } );
 

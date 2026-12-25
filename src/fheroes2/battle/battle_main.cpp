@@ -42,7 +42,6 @@
 #include "campaign_savedata.h"
 #include "captain.h"
 #include "dialog.h"
-#include "dungeon.h"
 #include "game.h"
 #include "heroes.h"
 #include "heroes_base.h"
@@ -427,8 +426,7 @@ Battle::Result Battle::Loader( Army & attackingArmy, Army & defendingArmy, const
              && arena.DialogBattleSummary( result,
                                            shouldTransferArtifacts ? getArtifactsToTransfer( winnerHero->GetBagArtifacts(), loserHero->GetBagArtifacts() )
                                                                    : std::vector<Artifact>{},
-                                           // The result of a battle in the dungeon is final.
-                                           !showBattle && !Dungeon::isActive() ) ) {
+                                           !showBattle ) ) {
             // If dialog returns true we will restart battle in manual mode
             showBattle = true;
 

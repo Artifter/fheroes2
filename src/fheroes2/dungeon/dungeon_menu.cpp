@@ -1,0 +1,2635 @@
+/***************************************************************************
+ *   fheroes2: https://github.com/ihhub/fheroes2                           *
+ *   Copyright (C) 2026                                                    *
+ *                                                                         *
+ *   This program is free software; you can redistribute it and/or modify  *
+ *   it under the terms of the GNU General Public License as published by  *
+ *   the Free Software Foundation; either version 2 of the License, or     *
+ *   (at your option) any later version.                                   *
+ *                                                                         *
+ *   This program is distributed in the hope that it will be useful,       *
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+ *   GNU General Public License for more details.                          *
+ *                                                                         *
+ *   You should have received a copy of the GNU General Public License     *
+ *   along with this program; if not, write to the                         *
+ *   Free Software Foundation, Inc.,                                       *
+ *   59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.             *
+ ***************************************************************************/
+
+#include "dungeon_menu.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdlib>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+
+#include "audio.h"
+#include "audio_manager.h"
+#include "battle_animation.h"
+#include "cursor.h"
+#include "dungeon_canvas.h"
+#include "dungeon_enemies.h"
+#include "dungeon_heroes.h"
+#include "dungeon_items.h"
+#include "dungeon_map.h"
+#include "game_assets.h"
+#include "icn.h"
+#include "image.h"
+#include "image_palette.h"
+#include "localevent.h"
+#include "m82.h"
+#include "math_base.h"
+#include "monster.h"
+#include "monster_anim.h"
+#include "monster_info.h"
+#include "mus.h"
+#include "timing.h"
+#include "tools.h"
+#include "translations.h"
+#include "ui_text.h"
+
+namespace
+{
+    using namespace Dungeon;
+
+    using fheroes2::FontColor;
+    using fheroes2::FontSize;
+    using fheroes2::FontType;
+    using fheroes2::Image;
+    using fheroes2::Point;
+    using fheroes2::Rect;
+
+    // ---------------------------------------------------------------- Colors
+
+    // Colors of the game's palette except for the ones which are animated by the engine.
+    constexpr uint8_t colorBlack{ 36 };
+    constexpr uint8_t colorWhite{ 10 };
+    constexpr uint8_t colorGoldBright{ 111 };
+    constexpr uint8_t colorGold{ 117 };
+    constexpr uint8_t colorGoldDark{ 124 };
+    constexpr uint8_t colorStone{ 26 };
+    constexpr uint8_t colorStoneDark{ 31 };
+    constexpr uint8_t colorRed{ 187 };
+
+    using ColorTable = std::array<uint8_t, 256>;
+
+    // Moves every color of the palette to the given one. The strength is in percents.
+    ColorTable makeColorTable( const int32_t red, const int32_t green, const int32_t blue, const int32_t strength )
+    {
+        const fheroes2::RGB * palette = fheroes2::getRGBGamePalette();
+
+        const auto mix = [strength]( const int32_t from, const int32_t to ) { return static_cast<uint8_t>( ( from * 4 * ( 100 - strength ) + to * strength ) / 100 ); };
+
+        ColorTable table{};
+        for ( size_t i = 0; i < table.size(); ++i ) {
+            table[i] = fheroes2::GetColorId( mix( palette[i].r, red ), mix( palette[i].g, green ), mix( palette[i].b, blue ) );
+        }
+
+        return table;
+    }
+
+    // The strength is from 0 (nothing changes) to 'levels' (black).
+    constexpr int32_t darkLevels{ 16 };
+
+    const ColorTable & getDarkTable( const int32_t level )
+    {
+        static const std::array<ColorTable, darkLevels + 1> tables = []() {
+            std::array<ColorTable, darkLevels + 1> result{};
+            for ( int32_t i = 0; i <= darkLevels; ++i ) {
+                result[static_cast<size_t>( i )] = makeColorTable( 0, 0, 0, i * 100 / darkLevels );
+            }
+            return result;
+        }();
+
+        return tables[static_cast<size_t>( std::clamp( level, 0, darkLevels ) )];
+    }
+
+    constexpr int32_t redLevels{ 4 };
+
+    const ColorTable & getRedTable( const int32_t level )
+    {
+        static const std::array<ColorTable, redLevels + 1> tables = []() {
+            std::array<ColorTable, redLevels + 1> result{};
+            for ( int32_t i = 0; i <= redLevels; ++i ) {
+                result[static_cast<size_t>( i )] = makeColorTable( 170, 0, 0, i * 70 / redLevels );
+            }
+            return result;
+        }();
+
+        return tables[static_cast<size_t>( std::clamp( level, 0, redLevels ) )];
+    }
+
+    const ColorTable & getGrayTable()
+    {
+        static const ColorTable table = []() {
+            const fheroes2::RGB * palette = fheroes2::getRGBGamePalette();
+
+            ColorTable result{};
+            for ( size_t i = 0; i < result.size(); ++i ) {
+                const int32_t brightness = ( palette[i].r * 30 + palette[i].g * 59 + palette[i].b * 11 ) * 4 / 100;
+                const uint8_t gray = static_cast<uint8_t>( brightness * 3 / 4 );
+                result[i] = fheroes2::GetColorId( gray, gray, gray );
+            }
+            return result;
+        }();
+
+        return table;
+    }
+
+    const ColorTable & getWhiteTable()
+    {
+        static const ColorTable table = makeColorTable( 255, 245, 200, 60 );
+        return table;
+    }
+
+    const ColorTable & getGlowTable()
+    {
+        static const ColorTable table = makeColorTable( 150, 95, 0, 45 );
+        return table;
+    }
+
+    // Ordered dithering makes smooth transitions possible even with 256 colors. The result is from 0 to 15.
+    int32_t getDither( const int32_t x, const int32_t y )
+    {
+        static constexpr std::array<uint8_t, 16> matrix{ 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+        return matrix[static_cast<size_t>( ( y & 3 ) * 4 + ( x & 3 ) )];
+    }
+
+    // ---------------------------------------------------------------- Shapes
+
+    Rect clip( const Image & image, const Rect & area )
+    {
+        const int32_t x = std::max( area.x, 0 );
+        const int32_t y = std::max( area.y, 0 );
+        const int32_t right = std::min( area.x + area.width, image.width() );
+        const int32_t bottom = std::min( area.y + area.height, image.height() );
+
+        return { x, y, std::max( right - x, 0 ), std::max( bottom - y, 0 ) };
+    }
+
+    void applyTable( Image & image, const Rect & area, const ColorTable & table )
+    {
+        const Rect roi = clip( image, area );
+        for ( int32_t y = roi.y; y < roi.y + roi.height; ++y ) {
+            uint8_t * line = image.image() + static_cast<ptrdiff_t>( y ) * image.width() + roi.x;
+            for ( int32_t x = 0; x < roi.width; ++x ) {
+                line[x] = table[line[x]];
+            }
+        }
+    }
+
+    void fill( Image & image, const int32_t x, const int32_t y, const int32_t width, const int32_t height, const uint8_t color )
+    {
+        const Rect roi = clip( image, { x, y, width, height } );
+        if ( roi.width > 0 && roi.height > 0 ) {
+            fheroes2::Fill( image, roi.x, roi.y, roi.width, roi.height, color );
+        }
+    }
+
+    void drawFrame( Image & image, const Rect & area, const uint8_t color )
+    {
+        fill( image, area.x, area.y, area.width, 1, color );
+        fill( image, area.x, area.y + area.height - 1, area.width, 1, color );
+        fill( image, area.x, area.y, 1, area.height, color );
+        fill( image, area.x + area.width - 1, area.y, 1, area.height, color );
+    }
+
+    // The common look of all elements: dark transparent stone with a thin frame.
+    void drawPanel( Image & image, const Rect & area, const uint8_t color = colorGoldDark, const int32_t darkness = 12 )
+    {
+        applyTable( image, area, getDarkTable( darkness ) );
+        drawFrame( image, area, colorBlack );
+        drawFrame( image, { area.x + 1, area.y + 1, area.width - 2, area.height - 2 }, color );
+    }
+
+    void drawSprite( const Image & sprite, Image & image, const int32_t x, const int32_t y )
+    {
+        fheroes2::Blit( sprite, image, x, y );
+    }
+
+    // Small pictures which do not exist in the game. A digit is a color from the list, a dot is nothing.
+    template <size_t height>
+    void drawPattern( Image & image, const int32_t x, const int32_t y, const std::array<const char *, height> & pattern, const std::array<uint8_t, 5> & colors )
+    {
+        for ( size_t row = 0; row < height; ++row ) {
+            const char * line = pattern[row];
+            for ( int32_t column = 0; line[column] != 0; ++column ) {
+                if ( line[column] != '.' ) {
+                    fill( image, x + column, y + static_cast<int32_t>( row ), 1, 1, colors[static_cast<size_t>( line[column] - '0' )] );
+                }
+            }
+        }
+    }
+
+    void drawHeart( Image & image, const int32_t x, const int32_t y, const bool isGray = false )
+    {
+        static constexpr std::array<const char *, 12> pattern{ "..000...000..", ".01110.01110.", "0133110111110", "0131111111110", "0111111111120", "0111111111120",
+                                                               ".01111111120.", "..011111120..", "...0111120...", "....01120....", ".....020.....", "......0......" };
+        drawPattern( image, x, y, pattern, isGray ? std::array<uint8_t, 5>{ 36, 24, 28, 14, 0 } : std::array<uint8_t, 5>{ 36, 187, 192, 176, 0 } );
+    }
+
+    void drawCoin( Image & image, const int32_t x, const int32_t y )
+    {
+        static constexpr std::array<const char *, 12> pattern{ "...000000...", "..01111110..", ".0133333320.", "013344444120", "013444444120", "013444444120",
+                                                               "013444444120", "013444444120", "011444441120", ".0211111220.", "..02222220..", "...000000..." };
+        drawPattern( image, x, y, pattern, { 36, 115, 123, 109, 119 } );
+    }
+
+    void drawKey( Image & image, const int32_t x, const int32_t y )
+    {
+        static constexpr std::array<const char *, 9> pattern{ ".0000..........", "0111100000000..", "01001111111110.", "01001222212120.", "0111100001010..",
+                                                              "022220..01010..", ".0000...00000..", "...............", "..............." };
+        drawPattern( image, x, y, pattern, { 36, 15, 22, 10, 0 } );
+    }
+
+    // ---------------------------------------------------------------- Text
+
+    enum class Align : uint8_t
+    {
+        LEFT,
+        CENTER,
+        RIGHT
+    };
+
+    void drawText( Image & image, const std::string & text, const FontType font, const int32_t x, const int32_t y, const Align align = Align::LEFT )
+    {
+        if ( text.empty() ) {
+            return;
+        }
+
+        const fheroes2::Text object( text, font );
+        int32_t offset = 0;
+        if ( align != Align::LEFT ) {
+            offset = align == Align::CENTER ? object.width() / 2 : object.width();
+        }
+
+        object.draw( x - offset, y, image );
+    }
+
+    int32_t getTextWidth( const std::string & text, const FontType font )
+    {
+        return fheroes2::Text( text, font ).width();
+    }
+
+    // The text is readable on any background.
+    void drawOutlinedImage( const Image & text, Image & image, const int32_t x, const int32_t y )
+    {
+        const uint8_t * transform = text.transform();
+        for ( int32_t row = 0; row < text.height(); ++row ) {
+            for ( int32_t column = 0; column < text.width(); ++column, ++transform ) {
+                if ( *transform == 0 ) {
+                    fill( image, x + column - 1, y + row - 1, 3, 3, colorBlack );
+                }
+            }
+        }
+
+        drawSprite( text, image, x, y );
+    }
+
+    std::vector<std::string> splitText( const std::string & text, const FontType font, const int32_t maxWidth )
+    {
+        std::vector<std::string> lines;
+        std::string line;
+        size_t position = 0;
+
+        while ( position < text.size() ) {
+            size_t end = text.find( ' ', position );
+            if ( end == std::string::npos ) {
+                end = text.size();
+            }
+
+            const std::string word = text.substr( position, end - position );
+            position = end + 1;
+
+            const std::string longer = line.empty() ? word : line + ' ' + word;
+            if ( line.empty() || getTextWidth( longer, font ) <= maxWidth ) {
+                line = longer;
+                continue;
+            }
+
+            lines.push_back( std::move( line ) );
+            line = word;
+        }
+
+        if ( !line.empty() ) {
+            lines.push_back( std::move( line ) );
+        }
+
+        return lines;
+    }
+
+    int32_t getLineHeight( const FontType font )
+    {
+        switch ( font.size ) {
+        case FontSize::SMALL:
+            return 11;
+        case FontSize::LARGE:
+            return 30;
+        default:
+            break;
+        }
+
+        return 17;
+    }
+
+    // Returns the height of the text. Nothing is drawn if there is no image.
+    int32_t drawWrappedText( Image * image, const std::string & text, const FontType font, const int32_t x, const int32_t y, const int32_t maxWidth,
+                             const Align align = Align::LEFT, const size_t maxLines = 100 )
+    {
+        const std::vector<std::string> lines = splitText( text, font, maxWidth );
+        const size_t count = std::min( lines.size(), maxLines );
+
+        if ( image != nullptr ) {
+            const int32_t left = align == Align::LEFT ? x : ( align == Align::CENTER ? x + maxWidth / 2 : x + maxWidth );
+            for ( size_t i = 0; i < count; ++i ) {
+                drawText( *image, lines[i], font, left, y + static_cast<int32_t>( i ) * getLineHeight( font ), align );
+            }
+        }
+
+        return static_cast<int32_t>( count ) * getLineHeight( font );
+    }
+
+    Image makeTextImage( const std::string & text, const FontType font )
+    {
+        const fheroes2::Text object( text, font );
+        const Rect area = object.area();
+
+        Image image( std::max( area.width, object.width() ) + 4, std::max( area.height + std::max( area.y, 0 ), object.height() ) + 4 );
+        image.reset();
+        object.draw( 2, 2, image );
+
+        return image;
+    }
+
+    void drawOutlinedText( Image & image, const std::string & text, const FontType font, const int32_t x, const int32_t y, const Align align = Align::LEFT )
+    {
+        if ( text.empty() ) {
+            return;
+        }
+
+        const int32_t width = getTextWidth( text, font );
+        const int32_t offset = align == Align::LEFT ? 0 : ( align == Align::CENTER ? width / 2 : width );
+        drawOutlinedImage( makeTextImage( text, font ), image, x - offset - 2, y - 2 );
+    }
+
+    // Big pixels.
+    Image scaleImage( const Image & image, const double scale )
+    {
+        Image result( std::max( 1, static_cast<int32_t>( image.width() * scale ) ), std::max( 1, static_cast<int32_t>( image.height() * scale ) ) );
+        result.reset();
+        fheroes2::Resize( image, result );
+        return result;
+    }
+
+    std::string replaceNumber( std::string text, const char * pattern, const int32_t value )
+    {
+        StringReplace( text, pattern, value );
+        return text;
+    }
+
+    std::string replaceText( std::string text, const char * pattern, const std::string & value )
+    {
+        StringReplace( text, pattern, value );
+        return text;
+    }
+
+    FontType largeGold()
+    {
+        return { FontSize::LARGE, FontColor::GOLDEN_GRADIENT };
+    }
+
+    FontType largeSilver()
+    {
+        return { FontSize::LARGE, FontColor::SILVER_GRADIENT };
+    }
+
+    // ---------------------------------------------------------------- Fire
+
+    // Only for effects, it must never touch the generator of the game.
+    uint32_t getNoise()
+    {
+        static uint32_t state = 0x9E3779B9;
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return state;
+    }
+
+    // A burning flame made of pixels. The position is the middle of its bottom line, the time is in milliseconds, the strength is from 0 to 1.
+    void drawFlame( Image & image, const int32_t centerX, const int32_t bottomY, const int32_t width, const int32_t height, const double timeMs, const double strength )
+    {
+        // From the edge to the center.
+        static constexpr std::array<uint8_t, 11> colors{ 211, 208, 207, 206, 205, 203, 201, 199, 109, 108, 10 };
+
+        if ( strength <= 0 ) {
+            return;
+        }
+
+        const double time = timeMs / 1000 + centerX * 0.37;
+        const double tip = std::max( ( 0.80 + 0.12 * std::sin( time * 7.3 ) + 0.08 * std::sin( time * 12.1 + 1 ) ) * strength, 0.05 );
+
+        for ( int32_t y = 0; y < height; ++y ) {
+            const double level = ( y + 0.5 ) / height / tip;
+            if ( level >= 1 ) {
+                break;
+            }
+
+            const double half = width * 0.43 * std::sin( 3.14159 * std::pow( level * 0.86 + 0.14, 0.62 ) ) * ( 0.55 + 0.45 * strength );
+            const double shift = width * 0.2 * level * ( std::sin( level * 5 - time * 9 ) + 0.5 * std::sin( level * 9 - time * 14 + 2 ) );
+
+            for ( int32_t x = -width / 2; x <= width / 2; ++x ) {
+                const double distance = std::abs( x - shift ) / std::max( half, 0.01 );
+                if ( distance >= 1 ) {
+                    continue;
+                }
+
+                const double heat = ( 1 - std::pow( distance, 1.6 ) ) * ( 1.08 - 0.9 * level ) + 0.08 * ( 1 - level );
+                const size_t index = static_cast<size_t>( std::clamp( heat * static_cast<double>( colors.size() ), 0.0, static_cast<double>( colors.size() - 1 ) ) );
+                fill( image, centerX + x, bottomY - y, 1, 1, colors[index] );
+            }
+        }
+
+        // Sparks.
+        for ( int32_t i = 0; i < 3; ++i ) {
+            const double cycle = time * 0.8 + i * 0.37;
+            const double phase = cycle - std::floor( cycle );
+            const double angle = std::floor( cycle ) * 2.4 + i;
+            if ( phase < 0.8 * strength ) {
+                fill( image, centerX + static_cast<int32_t>( std::sin( angle + phase * 3 ) * width * 0.45 ), bottomY - static_cast<int32_t>( height * ( 0.4 + phase ) ),
+                      1, 1, phase < 0.4 ? 202 : 207 );
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Pictures of items, enemies and so on
+
+    const Image & getSmallArtifact( const int32_t itemId )
+    {
+        return Assets::getImage( ICN::ARTFX, static_cast<uint32_t>( std::max( getItem( itemId ).artifactId - 1, 0 ) ) );
+    }
+
+    const Image & getBigArtifact( const int32_t itemId )
+    {
+        return Assets::getImage( ICN::ARTIFACT, static_cast<uint32_t>( std::max( getItem( itemId ).artifactId, 0 ) ) );
+    }
+
+    const Image & getConsumableImage( const int32_t consumable )
+    {
+        // Mercury, sulfur and crystals.
+        static constexpr std::array<uint32_t, 3> indexes{ 1, 3, 4 };
+        return Assets::getImage( ICN::RESOURCE, indexes[static_cast<size_t>( std::clamp( consumable, 0, 2 ) )] );
+    }
+
+    const char * getConsumableName( const int32_t consumable )
+    {
+        switch ( static_cast<Consumable>( consumable ) ) {
+        case Consumable::MERCURY:
+            return _( "Mercury" );
+        case Consumable::SULFUR:
+            return _( "Sulfur" );
+        default:
+            break;
+        }
+
+        return _( "Crystal" );
+    }
+
+    const char * getConsumableDescription( const int32_t consumable )
+    {
+        switch ( static_cast<Consumable>( consumable ) ) {
+        case Consumable::MERCURY:
+            return _( "Drink it to heal." );
+        case Consumable::SULFUR:
+            return _( "A bomb. Drop it and run: it explodes in 2 turns." );
+        default:
+            break;
+        }
+
+        return _( "Freezes every enemy you see." );
+    }
+
+    const Image & getAbilityImage( const HeroType type )
+    {
+        uint32_t index = 14;
+        switch ( type ) {
+        case HeroType::PIKEMAN:
+            index = 14;
+            break;
+        case HeroType::WOLF:
+            index = 27;
+            break;
+        case HeroType::ELF:
+            index = 38;
+            break;
+        case HeroType::VAMPIRE:
+            index = 32;
+            break;
+        case HeroType::ROGUE:
+            index = 1;
+            break;
+        case HeroType::MAGE:
+            index = 8;
+            break;
+        default:
+            break;
+        }
+
+        return Assets::getImage( ICN::SPELLS, index );
+    }
+
+    const char * getThemeName( const Theme theme )
+    {
+        switch ( theme ) {
+        case Theme::CRYPT:
+            return _( "The Crypt" );
+        case Theme::WARRENS:
+            return _( "The Warrens" );
+        default:
+            break;
+        }
+
+        return _( "The Furnace" );
+    }
+
+    const char * getStatusName( const Status status )
+    {
+        switch ( status ) {
+        case Status::STUN:
+            return _( "stunned" );
+        case Status::FROZEN:
+            return _( "frozen" );
+        case Status::BURNING:
+            return _( "burning" );
+        case Status::POISON:
+            return _( "poisoned" );
+        case Status::FEAR:
+            return _( "scared" );
+        case Status::CHARM:
+            return _( "charmed" );
+        case Status::MARK:
+            return _( "marked" );
+        default:
+            break;
+        }
+
+        return "";
+    }
+
+    std::string getEnemyName( const World & world, const int32_t actorId )
+    {
+        for ( const Actor & enemy : world.enemies ) {
+            if ( enemy.id == actorId && enemy.kind >= 0 ) {
+                return _( getEnemy( enemy.kind ).name );
+            }
+        }
+
+        return {};
+    }
+
+    // Draws the picture in the middle of the area. Bigger pictures are made smaller.
+    void drawFittedImage( Image & image, const Image & picture, const Rect & area )
+    {
+        if ( picture.width() <= area.width && picture.height() <= area.height ) {
+            drawSprite( picture, image, area.x + ( area.width - picture.width() ) / 2, area.y + ( area.height - picture.height() ) / 2 );
+            return;
+        }
+
+        const double scale = std::min( static_cast<double>( area.width ) / picture.width(), static_cast<double>( area.height ) / picture.height() );
+        const Image small = scaleImage( picture, scale );
+        drawSprite( small, image, area.x + ( area.width - small.width() ) / 2, area.y + ( area.height - small.height() ) / 2 );
+    }
+}
+
+// ---------------------------------------------------------------- HUD
+
+namespace
+{
+    constexpr double logTime{ 6000 };
+    constexpr double logFadeTime{ 1200 };
+    constexpr double bannerFadeTime{ 160 };
+    constexpr double itemBannerTime{ 3400 };
+    constexpr double floorBannerTime{ 2200 };
+    constexpr double flashTime{ 450 };
+    constexpr double hurtDuration{ 380 };
+    constexpr double comboPopTime{ 260 };
+
+    constexpr int32_t lowTorch{ 25 };
+
+    constexpr int32_t margin{ 6 };
+    constexpr int32_t slotSize{ 44 };
+
+    struct LogLine
+    {
+        std::string text;
+        double time{ 0 };
+    };
+
+    struct HudState
+    {
+        std::vector<LogLine> log;
+
+        // A big text in the middle of the screen, for example the name of a new item and what it does.
+        std::string bannerTitle;
+        std::string bannerText;
+        int32_t bannerItemId{ 0 };
+        double bannerTime{ 0 };
+
+        double time{ 0 };
+        double comboTime{ 0 };
+        double hurtTime{ 0 };
+        std::vector<std::pair<int32_t, double>> itemFlashes;
+
+        double hp{ 0 };
+        double torch{ 0 };
+        double hpFlash{ 0 };
+        double goldFlash{ 0 };
+        double keyFlash{ 0 };
+        double abilityFlash{ 0 };
+        std::array<double, 3> consumableFlashes{};
+
+        int32_t lastGold{ 0 };
+        int32_t lastKeys{ 0 };
+        int32_t lastCooldown{ 0 };
+        std::array<int32_t, 3> lastConsumables{};
+
+        int32_t combo{ 0 };
+        int32_t comboMaxTurns{ 1 };
+        double comboEnd{ 0 };
+
+        // How long the banner is shown.
+        double bannerDuration{ 0 };
+        bool isBannerRed{ false };
+
+        std::map<int32_t, double> bossHp;
+
+        Point cursor{ -1, -1 };
+        double cursorTime{ 100000 };
+    };
+
+    void decrease( double & time, const double deltaTime )
+    {
+        time = std::max( time - deltaTime, 0.0 );
+    }
+
+    void approach( double & value, const double target, const double deltaTime, const double time )
+    {
+        value += ( target - value ) * std::min( deltaTime / time, 1.0 );
+        if ( std::abs( value - target ) < 0.02 ) {
+            value = target;
+        }
+    }
+
+    // What is written in the small box about the thing next to the hero or under the mouse cursor.
+    struct Info
+    {
+        const Image * image{ nullptr };
+        std::string title;
+        std::string text;
+        std::string details;
+        int32_t goldPrice{ 0 };
+        int32_t healthPrice{ 0 };
+
+        bool isEmpty() const
+        {
+            return title.empty();
+        }
+    };
+
+    Info getPickupInfo( const World & world, const Pickup & pickup )
+    {
+        Info info;
+        info.goldPrice = world.getPrice( pickup );
+        info.healthPrice = pickup.healthPrice;
+
+        switch ( pickup.type ) {
+        case PickupType::ARTIFACT: {
+            const ItemInfo & item = getItem( pickup.itemId );
+            info.image = &getBigArtifact( pickup.itemId );
+            info.title = _( item.name );
+            info.text = _( item.description );
+            break;
+        }
+        case PickupType::CONSUMABLE:
+            info.image = &getConsumableImage( pickup.value );
+            info.title = getConsumableName( pickup.value );
+            info.text = getConsumableDescription( pickup.value );
+            break;
+        case PickupType::GOLD:
+            info.title = replaceNumber( _( "%{count} gold" ), "%{count}", pickup.value );
+            break;
+        case PickupType::HEART:
+            info.title = _( "Heart" );
+            info.text = replaceNumber( _( "Restores %{count} health." ), "%{count}", pickup.value );
+            break;
+        case PickupType::OIL:
+            info.title = _( "Oil" );
+            info.text = _( "Your torch burns longer." );
+            break;
+        case PickupType::KEY:
+            info.title = _( "Key" );
+            info.text = _( "Opens one locked door." );
+            break;
+        case PickupType::CHEST:
+            info.title = _( "Chest" );
+            info.text = _( "Walk into it to open." );
+            break;
+        default:
+            break;
+        }
+
+        return info;
+    }
+
+    Info getActorInfo( const Actor & actor )
+    {
+        Info info;
+        if ( actor.kind < 0 || !actor.isAlive() ) {
+            return info;
+        }
+
+        const EnemyInfo & enemy = getEnemy( actor.kind );
+        info.title = _( enemy.name );
+
+        if ( actor.isAlly || actor.has( Status::CHARM ) ) {
+            info.text = _( "Fights for you." );
+        }
+        else if ( !actor.isAwake ) {
+            info.text = _( "Asleep. It has not noticed you yet." );
+        }
+        else if ( enemy.description[0] != 0 ) {
+            info.text = _( enemy.description );
+        }
+        else if ( actor.isGhost ) {
+            info.text = _( "Goes through walls." );
+        }
+        else if ( actor.isFlying ) {
+            info.text = _( "Flies over chasms and traps." );
+        }
+        else if ( actor.isHeavy ) {
+            info.text = _( "Too heavy to be pushed." );
+        }
+
+        info.details = replaceNumber( replaceNumber( _( "Health %{hp}/%{max}" ), "%{hp}", actor.hp ), "%{max}", actor.maxHp );
+        info.details += "   ";
+        info.details += replaceNumber( _( "Hits for %{damage}" ), "%{damage}", std::max( actor.damage, actor.intent.damage ) );
+
+        for ( size_t i = 0; i < actor.statuses.size(); ++i ) {
+            const Status status = static_cast<Status>( i );
+            if ( actor.has( status ) ) {
+                info.details += "   ";
+                info.details += getStatusName( status );
+            }
+        }
+
+        return info;
+    }
+
+    Info getCellInfo( const World & world, const Pos & pos )
+    {
+        Info info;
+        const Cell & cell = world.floor.at( pos );
+
+        switch ( cell.type ) {
+        case TileType::CRACKED_WALL:
+            info.title = _( "Cracked wall" );
+            info.text = _( "There is something behind it. A bomb will break it." );
+            return info;
+        case TileType::LOCKED_DOOR:
+            info.title = _( "Locked door" );
+            info.text = world.keys > 0 ? _( "Walk into it to use a key." ) : _( "You need a key." );
+            return info;
+        case TileType::CLOSED_BARS:
+            info.title = _( "Bars" );
+            info.text = _( "They open when all enemies here are dead." );
+            return info;
+        case TileType::STAIRS:
+            info.title = _( "Stairs down" );
+            info.text = world.depth >= floorCount ? _( "The way out." ) : _( "They lead to the next floor. There is no way back." );
+            return info;
+        case TileType::CHASM:
+            info.title = _( "Chasm" );
+            info.text = _( "Push enemies into it. If you jump, you land on the next floor and get hurt." );
+            return info;
+        case TileType::SPIKES:
+            info.title = _( "Spikes" );
+            info.text = cell.variant == 0 ? _( "They hurt everyone who steps on them." ) : _( "They go up and down. Pass when they are down." );
+            return info;
+        default:
+            break;
+        }
+
+        if ( cell.torch == WallTorch::BURNING ) {
+            info.title = _( "Burning torch" );
+            info.text = _( "Walk into it to take the fire for your own torch." );
+            return info;
+        }
+
+        if ( cell.fire > 0 ) {
+            info.title = _( "Fire" );
+            info.text = _( "Burns everyone who stands in it." );
+        }
+        else if ( cell.poison > 0 ) {
+            info.title = _( "Poison cloud" );
+            info.text = _( "Poisons everyone who breathes it." );
+        }
+        else if ( cell.ice > 0 ) {
+            info.title = _( "Ice" );
+            info.text = _( "Slippery." );
+        }
+        else if ( cell.type == TileType::WATER ) {
+            info.title = _( "Water" );
+            info.text = _( "Puts out fire. Lightning spreads through it." );
+        }
+
+        return info;
+    }
+
+    // Everything that is visible there.
+    Info getTileInfo( const World & world, const Pos & pos )
+    {
+        const Cell & cell = world.floor.at( pos );
+        if ( !cell.isExplored ) {
+            return {};
+        }
+
+        if ( cell.isVisible ) {
+            for ( const Actor & enemy : world.enemies ) {
+                if ( enemy.pos == pos && enemy.isAlive() ) {
+                    return getActorInfo( enemy );
+                }
+            }
+        }
+
+        for ( const Pickup & pickup : world.floor.pickups ) {
+            if ( pickup.pos == pos ) {
+                return getPickupInfo( world, pickup );
+            }
+        }
+
+        return getCellInfo( world, pos );
+    }
+
+    // Only things that need a decision are described when the hero is next to them.
+    Info getNeighbourInfo( const World & world )
+    {
+        std::vector<Pos> positions{ world.hero.pos, world.hero.pos + world.hero.facing };
+        for ( const Pos & direction : directions4 ) {
+            positions.push_back( world.hero.pos + direction );
+        }
+
+        for ( const Pos & pos : positions ) {
+            for ( const Pickup & pickup : world.floor.pickups ) {
+                if ( pickup.pos == pos
+                     && ( pickup.type == PickupType::ARTIFACT || pickup.type == PickupType::CONSUMABLE || pickup.goldPrice > 0 || pickup.healthPrice > 0 ) ) {
+                    return getPickupInfo( world, pickup );
+                }
+            }
+        }
+
+        for ( const Pos & pos : positions ) {
+            for ( const Actor & enemy : world.enemies ) {
+                if ( enemy.pos == pos && enemy.isAlive() && !enemy.isBoss ) {
+                    return getActorInfo( enemy );
+                }
+            }
+        }
+
+        for ( const Pos & pos : positions ) {
+            const Cell & cell = world.floor.at( pos );
+            const bool isInteresting = cell.type == TileType::CRACKED_WALL || cell.type == TileType::LOCKED_DOOR || cell.type == TileType::STAIRS
+                                       || cell.type == TileType::CHASM || ( cell.torch == WallTorch::BURNING && world.torch < maxTorch * 3 / 4 );
+            if ( isInteresting && cell.isExplored ) {
+                return getCellInfo( world, pos );
+            }
+        }
+
+        return {};
+    }
+
+    int32_t getInfoWidth( const Image & canvas )
+    {
+        return std::clamp( canvas.width() - 2 * 184, 260, 380 );
+    }
+
+    void drawInfo( Image & canvas, const World & world, const Info & info, const int32_t bottom )
+    {
+        const int32_t width = getInfoWidth( canvas );
+        const int32_t imageWidth = info.image != nullptr ? 44 : 0;
+        const int32_t textWidth = width - 16 - imageWidth;
+
+        const FontType textFont = FontType::smallWhite();
+
+        std::string price;
+        if ( info.goldPrice > 0 ) {
+            price = std::to_string( info.goldPrice );
+        }
+        else if ( info.healthPrice > 0 ) {
+            price = replaceNumber( _( "-%{count} max health" ), "%{count}", info.healthPrice );
+        }
+
+        const int32_t priceWidth = price.empty() ? 0 : getTextWidth( price, FontType::normalWhite() ) + 20;
+
+        int32_t height = 8 + 17 + drawWrappedText( nullptr, info.text, textFont, 0, 0, textWidth );
+        if ( !info.details.empty() ) {
+            height += drawWrappedText( nullptr, info.details, FontType::smallYellow(), 0, 0, textWidth );
+        }
+        height = std::max( height + 4, info.image != nullptr ? 52 : 0 );
+
+        const Rect area{ ( canvas.width() - width ) / 2, bottom - height, width, height };
+        drawPanel( canvas, area, colorGoldDark, 13 );
+
+        if ( info.image != nullptr ) {
+            drawFittedImage( canvas, *info.image, { area.x + 5, area.y + ( area.height - 42 ) / 2, 42, 42 } );
+        }
+
+        const int32_t x = area.x + 8 + imageWidth;
+        int32_t y = area.y + 5;
+
+        fheroes2::Text title( info.title, FontType::normalYellow() );
+        title.fitToOneRow( textWidth - priceWidth );
+        title.draw( x, y, canvas );
+
+        if ( info.goldPrice > 0 ) {
+            const bool isEnough = world.gold >= info.goldPrice;
+            const int32_t right = area.x + area.width - 8;
+            drawText( canvas, price, isEnough ? FontType::normalWhite() : FontType{ FontSize::NORMAL, FontColor::GRAY }, right, y, Align::RIGHT );
+            drawCoin( canvas, right - priceWidth + 4, y + 2 );
+        }
+        else if ( info.healthPrice > 0 ) {
+            const int32_t right = area.x + area.width - 8;
+            drawText( canvas, price, FontType::normalWhite(), right, y, Align::RIGHT );
+            drawHeart( canvas, right - priceWidth + 2, y + 2 );
+        }
+
+        y += 18;
+        y += drawWrappedText( &canvas, info.text, textFont, x, y, textWidth );
+        drawWrappedText( &canvas, info.details, FontType::smallYellow(), x, y + 1, textWidth );
+    }
+
+    void drawHealth( Image & canvas, const HudState & hud, const World & world, const Rect & area )
+    {
+        const int32_t maxHp = std::max( world.stats.maxHp, 1 );
+        const int32_t hp = std::clamp( world.hero.hp, 0, maxHp );
+        const int32_t shield = std::max( world.shield, 0 );
+        const int32_t total = maxHp + shield;
+
+        const auto getX = [&area, total]( const double value ) { return area.x + 1 + static_cast<int32_t>( value * ( area.width - 2 ) / total ); };
+
+        fill( canvas, area.x, area.y, area.width, area.height, colorBlack );
+
+        // The lost health disappears slowly.
+        const bool isLow = hp * 4 <= maxHp || hp <= 2;
+        const bool isBlinking = isLow && std::fmod( hud.time, 700 ) < 350;
+        const int32_t inside = area.height - 2;
+
+        fill( canvas, getX( 0 ), area.y + 1, getX( maxHp ) - getX( 0 ), inside, 197 );
+        if ( hud.hp > hp ) {
+            fill( canvas, getX( hp ), area.y + 1, getX( std::min( hud.hp, static_cast<double>( maxHp ) ) ) - getX( hp ), inside, 176 );
+        }
+
+        const int32_t hpWidth = getX( hp ) - getX( 0 );
+        fill( canvas, getX( 0 ), area.y + 1, hpWidth, inside, isBlinking ? 184 : 188 );
+        fill( canvas, getX( 0 ), area.y + 1, hpWidth, 2, isBlinking ? 179 : 183 );
+        fill( canvas, getX( 0 ), area.y + area.height - 3, hpWidth, 2, 191 );
+
+        if ( shield > 0 ) {
+            fill( canvas, getX( maxHp ), area.y + 1, getX( total ) - getX( maxHp ), inside, 70 );
+            fill( canvas, getX( maxHp ), area.y + 1, getX( total ) - getX( maxHp ), 2, 65 );
+            fill( canvas, getX( maxHp ), area.y + area.height - 3, getX( total ) - getX( maxHp ), 2, 75 );
+        }
+
+        if ( total * 5 <= area.width ) {
+            for ( int32_t i = 1; i < total; ++i ) {
+                fill( canvas, getX( i ), area.y + 1, 1, inside, colorBlack );
+            }
+        }
+
+        std::string text = std::to_string( hp ) + " / " + std::to_string( maxHp );
+        if ( shield > 0 ) {
+            text += " +" + std::to_string( shield );
+        }
+
+        drawOutlinedText( canvas, text, FontType::smallWhite(), area.x + area.width / 2, area.y + ( area.height - 9 ) / 2, Align::CENTER );
+
+        if ( hud.hpFlash > 0 && std::fmod( hud.hpFlash, 120 ) > 60 ) {
+            applyTable( canvas, area, getWhiteTable() );
+        }
+    }
+
+    // The torch lies on its side: the fire eats the wood from right to left.
+    void drawTorch( Image & canvas, const HudState & hud, const World & world, const Rect & area )
+    {
+        const int32_t thickness = 7;
+        const int32_t y = area.y + area.height - thickness - 1;
+        const int32_t handle = 20;
+        const int32_t left = area.x + handle + 3;
+        const int32_t maxLength = area.width - handle - 10;
+        const bool isBurning = world.torch > 0;
+        const int32_t length = isBurning ? std::max( static_cast<int32_t>( hud.torch * maxLength / maxTorch ), 1 ) : 0;
+        const bool isLow = world.torch <= lowTorch;
+        const bool isBlinking = isLow && std::fmod( hud.time, 700 ) < 350;
+
+        // Handle with a metal ring.
+        fill( canvas, area.x, y, handle, thickness, colorBlack );
+        for ( int32_t i = 1; i < handle - 2; ++i ) {
+            const bool isDark = i % 4 == 0;
+            fill( canvas, area.x + i, y + 1, 1, 2, isDark ? 60 : 54 );
+            fill( canvas, area.x + i, y + 3, 1, thickness - 4, isDark ? 62 : 58 );
+        }
+        fill( canvas, area.x + handle - 2, y - 1, 5, thickness + 2, colorBlack );
+        fill( canvas, area.x + handle - 1, y, 3, thickness, colorGold );
+        fill( canvas, area.x + handle - 1, y, 3, 2, colorGoldBright );
+        fill( canvas, area.x + handle - 1, y + thickness - 2, 3, 2, colorGoldDark );
+
+        // The place which was already burnt.
+        fill( canvas, left, y + 1, maxLength + 1, thickness - 2, colorBlack );
+        fill( canvas, left, y + 2, maxLength, thickness - 4, isBlinking ? 191 : 33 );
+
+        for ( int32_t i = 0; i < length; ++i ) {
+            // The wood glows near the fire.
+            const int32_t distance = length - i;
+            std::array<uint8_t, 3> colors{ 45, 49, 54 };
+            if ( distance < 4 ) {
+                colors = { 108, 199, 202 };
+            }
+            else if ( distance < 9 ) {
+                colors = { 201, 205, 208 };
+            }
+            else if ( distance < 16 ) {
+                colors = { 206, 209, 212 };
+            }
+            else if ( i % 17 == 13 || i % 23 == 4 ) {
+                colors = { 49, 53, 58 };
+            }
+
+            fill( canvas, left + i, y, 1, thickness, colorBlack );
+            fill( canvas, left + i, y + 1, 1, 1, colors[0] );
+            fill( canvas, left + i, y + 2, 1, thickness - 5, colors[1] );
+            fill( canvas, left + i, y + thickness - 3, 1, 2, colors[2] );
+        }
+
+        if ( isBurning ) {
+            drawFlame( canvas, left + length - 1, y + thickness - 2, 17, 27, hud.time, 0.6 + 0.4 * world.torch / maxTorch );
+        }
+
+        if ( isLow && ( isBlinking || !isBurning ) ) {
+            drawOutlinedText( canvas, isBurning ? _( "Find fire!" ) : _( "Darkness!" ), FontType::smallYellow(), area.x + area.width - 2, y - 13, Align::RIGHT );
+        }
+    }
+
+    void drawSlot( Image & canvas, const Rect & area, const Image & picture, const bool isAvailable, const bool isHighlighted, const double flash )
+    {
+        applyTable( canvas, area, getDarkTable( 12 ) );
+        drawFittedImage( canvas, picture, { area.x + 4, area.y + 4, area.width - 8, area.height - 8 } );
+
+        if ( !isAvailable ) {
+            applyTable( canvas, area, getGrayTable() );
+            applyTable( canvas, area, getDarkTable( 9 ) );
+        }
+
+        if ( flash > 0 ) {
+            applyTable( canvas, area, getWhiteTable() );
+        }
+
+        drawFrame( canvas, area, colorBlack );
+        drawFrame( canvas, { area.x + 1, area.y + 1, area.width - 2, area.height - 2 },
+                   isHighlighted ? colorGoldBright : ( isAvailable ? colorGoldDark : colorStoneDark ) );
+        if ( isHighlighted ) {
+            drawFrame( canvas, { area.x + 2, area.y + 2, area.width - 4, area.height - 4 }, colorGold );
+        }
+    }
+
+    // The name of the key on a small plate.
+    void drawKeyName( Image & canvas, const std::string & name, const int32_t centerX, const int32_t y )
+    {
+        const int32_t width = std::max( getTextWidth( name, FontType::smallWhite() ) + 8, 14 );
+        const Rect area{ centerX - width / 2, y, width, 13 };
+        fill( canvas, area.x, area.y, area.width, area.height, colorBlack );
+        fill( canvas, area.x + 1, area.y + 1, area.width - 2, area.height - 2, 29 );
+        fill( canvas, area.x + 1, area.y + 1, area.width - 2, 1, 22 );
+        drawText( canvas, name, FontType::smallWhite(), centerX, y + 2, Align::CENTER );
+    }
+
+    struct MinimapColors
+    {
+        uint8_t floor;
+        uint8_t dark;
+    };
+
+    void drawMinimap( Image & canvas, const World & world, const Rect & area, const int32_t scale, const double time )
+    {
+        drawPanel( canvas, area, colorStone, 13 );
+
+        const Floor & floor = world.floor;
+        const int32_t columns = ( area.width - 6 ) / scale;
+        const int32_t rows = ( area.height - 6 ) / scale;
+
+        const auto getStart = []( const int32_t size, const int32_t visible, const int32_t hero ) {
+            return size <= visible ? ( size - visible ) / 2 : std::clamp( hero - visible / 2, 0, size - visible );
+        };
+
+        const int32_t startX = getStart( floor.width, columns, world.hero.pos.x );
+        const int32_t startY = getStart( floor.height, rows, world.hero.pos.y );
+
+        const auto drawPoint = [&canvas, &area, scale, columns, rows, startX, startY]( const Pos & pos, const uint8_t color, const int32_t extra = 0 ) {
+            const int32_t x = pos.x - startX;
+            const int32_t y = pos.y - startY;
+            if ( x >= 0 && y >= 0 && x < columns && y < rows ) {
+                fill( canvas, area.x + 3 + x * scale - extra, area.y + 3 + y * scale - extra, scale + 2 * extra, scale + 2 * extra, color );
+            }
+        };
+
+        for ( int32_t y = startY; y < startY + rows; ++y ) {
+            for ( int32_t x = startX; x < startX + columns; ++x ) {
+                const Pos pos{ x, y };
+                const Cell & cell = floor.at( pos );
+                if ( !cell.isExplored || cell.type == TileType::NOTHING ) {
+                    continue;
+                }
+
+                uint8_t color = cell.isVisible ? 20 : 25;
+                switch ( cell.type ) {
+                case TileType::WALL:
+                case TileType::CRACKED_WALL:
+                    color = 32;
+                    break;
+                case TileType::LOCKED_DOOR:
+                    color = 113;
+                    break;
+                case TileType::CLOSED_BARS:
+                    color = 187;
+                    break;
+                case TileType::CHASM:
+                    color = 35;
+                    break;
+                case TileType::WATER:
+                    color = 74;
+                    break;
+                default:
+                    if ( cell.room >= 0 && static_cast<size_t>( cell.room ) < floor.rooms.size() ) {
+                        switch ( floor.rooms[static_cast<size_t>( cell.room )].type ) {
+                        case RoomType::TREASURE:
+                        case RoomType::VAULT:
+                            color = cell.isVisible ? 120 : 124;
+                            break;
+                        case RoomType::SHOP:
+                            color = cell.isVisible ? 93 : 97;
+                            break;
+                        case RoomType::ALTAR:
+                            color = cell.isVisible ? 138 : 142;
+                            break;
+                        case RoomType::BOSS:
+                            color = cell.isVisible ? 190 : 193;
+                            break;
+                        default:
+                            break;
+                        }
+                    }
+                    break;
+                }
+
+                drawPoint( pos, color );
+                if ( cell.torch == WallTorch::BURNING ) {
+                    drawPoint( pos, 206 );
+                }
+            }
+        }
+
+        for ( const Pickup & pickup : floor.pickups ) {
+            if ( floor.at( pickup.pos ).isExplored ) {
+                const bool isImportant = pickup.type == PickupType::ARTIFACT || pickup.type == PickupType::CHEST || pickup.type == PickupType::KEY;
+                drawPoint( pickup.pos, isImportant ? 111 : ( pickup.type == PickupType::HEART ? 179 : 118 ) );
+            }
+        }
+
+        if ( floor.at( floor.stairs ).isExplored ) {
+            drawPoint( floor.stairs, colorBlack, 1 );
+            drawPoint( floor.stairs, 152 );
+        }
+
+        for ( const Actor & enemy : world.enemies ) {
+            if ( enemy.isAlive() && floor.at( enemy.pos ).isVisible ) {
+                drawPoint( enemy.pos, enemy.isAlly ? 90 : 184, enemy.isBoss ? 1 : 0 );
+            }
+        }
+
+        if ( std::fmod( time, 800 ) < 550 ) {
+            drawPoint( world.hero.pos, colorBlack, 1 );
+            drawPoint( world.hero.pos, colorWhite );
+        }
+    }
+
+    void drawBossHealth( Image & canvas, HudState & hud, const Actor & boss, const int32_t bottom, const double deltaTime )
+    {
+        auto [iter, isNew] = hud.bossHp.try_emplace( boss.id, 0.0 );
+        double & shownHp = iter->second;
+        approach( shownHp, boss.hp, deltaTime, isNew || shownHp < boss.hp ? 350 : 500 );
+
+        const int32_t width = std::clamp( canvas.width() - 2 * 184, 240, 480 );
+        const Rect area{ ( canvas.width() - width ) / 2, bottom - 15, width, 15 };
+        const int32_t maxHp = std::max( boss.maxHp, 1 );
+
+        drawOutlinedText( canvas, _( getEnemy( boss.kind ).name ), FontType::normalYellow(), canvas.width() / 2, area.y - 17, Align::CENTER );
+
+        fill( canvas, area.x, area.y, area.width, area.height, colorBlack );
+        drawFrame( canvas, { area.x + 1, area.y + 1, area.width - 2, area.height - 2 }, colorGoldDark );
+
+        const int32_t inside = area.width - 6;
+        const int32_t hpWidth = boss.hp * inside / maxHp;
+        const int32_t shownWidth = static_cast<int32_t>( shownHp * inside / maxHp );
+        const int32_t y = area.y + 3;
+        const int32_t height = area.height - 6;
+
+        fill( canvas, area.x + 3, y, inside, height, 197 );
+        fill( canvas, area.x + 3, y, std::max( shownWidth, 0 ), height, 176 );
+        const int32_t redWidth = std::min( hpWidth, shownWidth );
+        fill( canvas, area.x + 3, y, redWidth, height, 189 );
+        fill( canvas, area.x + 3, y, redWidth, 2, 184 );
+        fill( canvas, area.x + 3, y + height - 2, redWidth, 2, 193 );
+
+        const std::string text = std::to_string( std::max( boss.hp, 0 ) ) + " / " + std::to_string( maxHp );
+        drawOutlinedText( canvas, text, FontType::smallWhite(), canvas.width() / 2, area.y + 3, Align::CENTER );
+    }
+
+    // The edges of the screen become red. The strength is from 0 to 1.
+    void drawRedEdges( Image & canvas, const double strength )
+    {
+        const int32_t width = canvas.width();
+        const int32_t height = canvas.height();
+        const int32_t depth = std::min( width, height ) / 6;
+        const double factor = strength * ( redLevels * 16 ) / depth;
+
+        for ( int32_t y = 0; y < height; ++y ) {
+            uint8_t * line = canvas.image() + static_cast<ptrdiff_t>( y ) * width;
+            const int32_t distanceY = std::min( y, height - 1 - y );
+
+            const auto drawPart = [line, y, distanceY, depth, factor, width]( const int32_t from, const int32_t to ) {
+                for ( int32_t x = from; x < to; ++x ) {
+                    const int32_t distance = std::min( { x, width - 1 - x, distanceY } );
+                    if ( distance < depth ) {
+                        const int32_t level = ( static_cast<int32_t>( ( depth - distance ) * factor ) + getDither( x, y ) ) / 16;
+                        line[x] = getRedTable( level )[line[x]];
+                    }
+                }
+            };
+
+            if ( distanceY < depth ) {
+                drawPart( 0, width );
+            }
+            else {
+                drawPart( 0, depth );
+                drawPart( width - depth, width );
+            }
+        }
+    }
+
+    // A horizontal dark ribbon which dissolves to the left and to the right. Openness is from 0 to 1.
+    void drawRibbon( Image & canvas, const int32_t centerY, const int32_t fullHeight, const double openness, const uint8_t color )
+    {
+        const int32_t width = canvas.width();
+        const int32_t height = static_cast<int32_t>( fullHeight * openness );
+        const int32_t top = centerY - height / 2;
+        const int32_t fade = width / 4;
+
+        for ( int32_t y = std::max( top, 0 ); y < std::min( top + height, canvas.height() ); ++y ) {
+            uint8_t * line = canvas.image() + static_cast<ptrdiff_t>( y ) * width;
+            const bool isEdge = y == top + 1 || y == top + height - 2;
+            for ( int32_t x = 0; x < width; ++x ) {
+                const int32_t distance = std::min( { x, width - 1 - x, fade } );
+                if ( isEdge && distance * 16 / fade > getDither( x, y ) ) {
+                    line[x] = color;
+                    continue;
+                }
+
+                line[x] = getDarkTable( ( distance * 14 * 16 / fade + getDither( x, y ) ) / 16 )[line[x]];
+            }
+        }
+    }
+
+    double getRibbonOpenness( const double timeLeft, const double duration )
+    {
+        const double result = std::min( { ( duration - timeLeft ) / bannerFadeTime, timeLeft / bannerFadeTime, 1.0 } );
+        return std::clamp( result, 0.0, 1.0 );
+    }
+}
+
+struct Hud::Data
+{
+    explicit Data( const World & world_ )
+        : world( world_ )
+    {
+        // Do nothing.
+    }
+
+    const World & world;
+    HudState state;
+};
+
+Hud::Hud( World & world )
+    : _data( std::make_unique<Data>( world ) )
+{
+    HudState & hud = _data->state;
+    hud.hp = world.hero.hp;
+    hud.torch = world.torch;
+    hud.lastGold = world.gold;
+    hud.lastKeys = world.keys;
+    hud.lastCooldown = world.abilityCooldown;
+    hud.lastConsumables = world.consumables;
+
+    onNewFloor();
+}
+
+Hud::~Hud() = default;
+
+void Hud::onNewFloor()
+{
+    HudState & hud = _data->state;
+    const World & world = _data->world;
+
+    hud.bannerItemId = 0;
+    hud.bannerTitle = getThemeName( world.floor.theme );
+    hud.bannerText = replaceNumber( replaceNumber( _( "Floor %{floor} of %{count}" ), "%{floor}", world.depth ), "%{count}", floorCount );
+    hud.bannerTime = floorBannerTime;
+    hud.bannerDuration = floorBannerTime;
+    hud.isBannerRed = false;
+    hud.bossHp.clear();
+}
+
+void Hud::addEvents( const std::vector<Event> & events )
+{
+    HudState & hud = _data->state;
+    const World & world = _data->world;
+
+    for ( const Event & event : events ) {
+        switch ( event.type ) {
+        case EventType::MESSAGE:
+            if ( !event.text.empty() ) {
+                hud.log.push_back( { event.text, logTime } );
+            }
+            break;
+        case EventType::PICKUP:
+            if ( event.itemId > 0 ) {
+                const ItemInfo & item = getItem( event.itemId );
+                hud.bannerItemId = event.itemId;
+                hud.bannerTitle = _( item.name );
+                hud.bannerText = _( item.description );
+                hud.bannerTime = itemBannerTime;
+                hud.bannerDuration = itemBannerTime;
+                hud.isBannerRed = false;
+            }
+            break;
+        case EventType::ITEM_POWER: {
+            const auto iter = std::find_if( hud.itemFlashes.begin(), hud.itemFlashes.end(),
+                                            [&event]( const std::pair<int32_t, double> & flash ) { return flash.first == event.itemId; } );
+            if ( iter != hud.itemFlashes.end() ) {
+                iter->second = flashTime;
+            }
+            else {
+                hud.itemFlashes.emplace_back( event.itemId, flashTime );
+            }
+            break;
+        }
+        case EventType::HIT:
+            if ( event.actorId == heroId && event.value > 0 ) {
+                hud.hurtTime = hurtDuration;
+                hud.hpFlash = hurtDuration;
+            }
+            break;
+        case EventType::COMBO:
+            hud.comboTime = comboPopTime;
+            hud.combo = event.value;
+            hud.comboMaxTurns = std::max( world.comboTurns, 1 );
+            break;
+        case EventType::BOSS_APPEARED:
+            hud.bannerItemId = 0;
+            hud.bannerTitle = getEnemyName( world, event.actorId );
+            if ( hud.bannerTitle.empty() ) {
+                hud.bannerTitle = event.text;
+            }
+            hud.bannerText = _( "Kill it to go deeper!" );
+            hud.bannerTime = floorBannerTime;
+            hud.bannerDuration = floorBannerTime;
+            hud.isBannerRed = true;
+            break;
+        case EventType::NEW_FLOOR:
+            hud.combo = 0;
+            break;
+        default:
+            break;
+        }
+    }
+
+    constexpr size_t maxLines{ 5 };
+    if ( hud.log.size() > maxLines ) {
+        hud.log.erase( hud.log.begin(), hud.log.end() - maxLines );
+    }
+}
+
+void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & tileUnderCursor )
+{
+    HudState & hud = _data->state;
+    const World & world = _data->world;
+
+    hud.time += deltaTime;
+
+    const int32_t width = canvas.width();
+    const int32_t height = canvas.height();
+
+    // ---------------- Red edges
+    decrease( hud.hurtTime, deltaTime );
+    double edgeStrength = hud.hurtTime / hurtDuration;
+    if ( world.hero.isAlive() && ( world.hero.hp <= 2 || world.hero.hp * 5 <= world.stats.maxHp ) ) {
+        edgeStrength = std::max( edgeStrength, 0.35 + 0.15 * std::sin( hud.time / 220 ) );
+    }
+    if ( edgeStrength > 0 ) {
+        drawRedEdges( canvas, edgeStrength );
+    }
+
+    // ---------------- Health, torch, gold and keys
+    approach( hud.torch, world.torch, deltaTime, 200 );
+    if ( hud.hp < world.hero.hp ) {
+        hud.hp = world.hero.hp;
+    }
+    else {
+        approach( hud.hp, world.hero.hp, deltaTime, 260 );
+    }
+    decrease( hud.hpFlash, deltaTime );
+    decrease( hud.goldFlash, deltaTime );
+    decrease( hud.keyFlash, deltaTime );
+    decrease( hud.abilityFlash, deltaTime );
+
+    if ( world.gold > hud.lastGold ) {
+        hud.goldFlash = flashTime;
+    }
+    hud.lastGold = world.gold;
+    if ( world.keys > hud.lastKeys ) {
+        hud.keyFlash = flashTime;
+    }
+    hud.lastKeys = world.keys;
+
+    const int32_t barWidth = std::clamp( std::max( world.stats.maxHp + world.shield, 12 ) * 11, 132, width / 3 - 40 );
+    const Rect statusArea{ margin, margin, barWidth + 32, 71 };
+    drawPanel( canvas, statusArea );
+
+    const int32_t left = statusArea.x + 7;
+    drawHeart( canvas, left, statusArea.y + 7 );
+    drawHealth( canvas, hud, world, { left + 18, statusArea.y + 6, barWidth, 14 } );
+
+    drawTorch( canvas, hud, world, { left, statusArea.y + 24, barWidth + 18, 24 } );
+
+    drawCoin( canvas, left + 1, statusArea.y + 54 );
+    drawText( canvas, std::to_string( world.gold ), hud.goldFlash > 0 ? FontType::normalYellow() : FontType::normalWhite(), left + 18, statusArea.y + 52 );
+    if ( world.keys > 0 ) {
+        drawKey( canvas, left + 80, statusArea.y + 56 );
+        drawText( canvas, std::to_string( world.keys ), hud.keyFlash > 0 ? FontType::normalYellow() : FontType::normalWhite(), left + 100, statusArea.y + 52 );
+    }
+
+    // ---------------- Minimap
+    const int32_t mapScale = width >= 900 ? 3 : 2;
+    const int32_t mapWidth = std::min( world.floor.width, width / 5 / mapScale ) * mapScale + 6;
+    const int32_t mapHeight = std::min( world.floor.height, height / 5 / mapScale ) * mapScale + 6;
+    const Rect mapArea{ width - margin - mapWidth, margin, mapWidth, mapHeight };
+    drawMinimap( canvas, world, mapArea, mapScale, hud.time );
+
+    const std::string floorName = replaceNumber( _( "Floor %{floor}" ), "%{floor}", world.depth ) + ". " + getThemeName( world.floor.theme );
+    drawOutlinedText( canvas, floorName, FontType::smallWhite(), width - margin - 2, mapArea.y + mapArea.height + 3, Align::RIGHT );
+
+    // ---------------- Artifacts
+    const int32_t itemsTop = mapArea.y + mapArea.height + 17;
+    const int32_t itemStep = 34;
+    const int32_t itemsInColumn = std::max( ( height - margin - itemsTop ) / itemStep, 1 );
+    Info info;
+
+    const Point cursor = getCanvasCursor();
+    if ( cursor != hud.cursor ) {
+        hud.cursor = cursor;
+        hud.cursorTime = 0;
+    }
+    hud.cursorTime += deltaTime;
+    // The cursor of those who play with a keyboard lies somewhere and must not disturb them.
+    const bool isCursorUsed = hud.cursorTime < 4000;
+
+    for ( size_t i = 0; i < world.items.size(); ++i ) {
+        const int32_t itemId = world.items[i].itemId;
+        const int32_t column = static_cast<int32_t>( i ) / itemsInColumn;
+        const int32_t row = static_cast<int32_t>( i ) % itemsInColumn;
+        const Rect area{ width - margin - 32 - column * itemStep, itemsTop + row * itemStep, 32, 32 };
+
+        const auto flash
+            = std::find_if( hud.itemFlashes.begin(), hud.itemFlashes.end(), [itemId]( const std::pair<int32_t, double> & value ) { return value.first == itemId; } );
+        const double flashValue = flash == hud.itemFlashes.end() ? 0 : flash->second;
+        // The item jumps out of its place.
+        const int32_t shift = static_cast<int32_t>( 6 * flashValue / flashTime );
+
+        drawSprite( getSmallArtifact( itemId ), canvas, area.x - shift, area.y );
+        drawFrame( canvas, { area.x - shift, area.y, area.width, area.height }, flashValue > 0 ? colorWhite : colorBlack );
+        if ( flashValue > flashTime / 2 ) {
+            applyTable( canvas, { area.x - shift, area.y, area.width, area.height }, getWhiteTable() );
+        }
+
+        if ( isCursorUsed && ( area & cursor ) ) {
+            const ItemInfo & item = getItem( itemId );
+            info.image = &getBigArtifact( itemId );
+            info.title = _( item.name );
+            info.text = _( item.description );
+        }
+    }
+
+    for ( std::pair<int32_t, double> & flash : hud.itemFlashes ) {
+        flash.second -= deltaTime;
+    }
+    hud.itemFlashes.erase( std::remove_if( hud.itemFlashes.begin(), hud.itemFlashes.end(), []( const std::pair<int32_t, double> & flash ) { return flash.second <= 0; } ),
+                           hud.itemFlashes.end() );
+
+    // ---------------- Ability and consumables
+    const HeroInfo & hero = getHero( world.heroType );
+    const int32_t slotTop = height - margin - slotSize - 9;
+
+    if ( world.abilityCooldown == 0 && hud.lastCooldown > 0 ) {
+        hud.abilityFlash = 160;
+    }
+    hud.lastCooldown = world.abilityCooldown;
+
+    const Rect abilityArea{ margin, slotTop, slotSize, slotSize };
+    const bool isAbilityReady = world.abilityCooldown <= 0;
+    drawSlot( canvas, abilityArea, getAbilityImage( world.heroType ), isAbilityReady, isAbilityReady, hud.abilityFlash );
+    if ( !isAbilityReady ) {
+        const int32_t inside = abilityArea.height - 4;
+        const int32_t ready = inside - std::clamp( world.abilityCooldown * inside / std::max( world.stats.abilityCooldown, 1 ), 0, inside );
+        fill( canvas, abilityArea.x + 2, abilityArea.y + 2 + inside - ready, abilityArea.width - 4, 1, colorGoldDark );
+        applyTable( canvas, { abilityArea.x + 2, abilityArea.y + 3 + inside - ready, abilityArea.width - 4, ready - 1 }, getGlowTable() );
+        const Image number = scaleImage( makeTextImage( std::to_string( world.abilityCooldown ), FontType::normalWhite() ), 1.5 );
+        drawOutlinedImage( number, canvas, abilityArea.x + ( abilityArea.width - number.width() ) / 2 + 2, abilityArea.y + 9 );
+    }
+    drawKeyName( canvas, _( "Space" ), abilityArea.x + abilityArea.width / 2, abilityArea.y + abilityArea.height - 4 );
+    if ( isCursorUsed && ( abilityArea & cursor ) ) {
+        info.image = &getAbilityImage( world.heroType );
+        info.title = _( hero.abilityName );
+        info.text = _( hero.abilityDescription );
+    }
+
+    for ( int32_t i = 0; i < static_cast<int32_t>( world.consumables.size() ); ++i ) {
+        const size_t index = static_cast<size_t>( i );
+        const int32_t count = world.consumables[index];
+        if ( count > hud.lastConsumables[index] ) {
+            hud.consumableFlashes[index] = 160;
+        }
+        hud.lastConsumables[index] = count;
+        decrease( hud.consumableFlashes[index], deltaTime );
+
+        const int32_t size = 38;
+        const Rect area{ margin + slotSize + 6 + i * ( size + 3 ), slotTop + slotSize - size, size, size };
+        drawSlot( canvas, area, getConsumableImage( i ), count > 0, false, hud.consumableFlashes[index] );
+        if ( count > 0 ) {
+            drawOutlinedText( canvas, std::to_string( count ), FontType::normalWhite(), area.x + area.width - 4, area.y + 2, Align::RIGHT );
+        }
+        drawKeyName( canvas, std::to_string( i + 1 ), area.x + area.width / 2, area.y + area.height - 4 );
+
+        if ( isCursorUsed && ( area & cursor ) ) {
+            info.image = &getConsumableImage( i );
+            info.title = getConsumableName( i );
+            info.text = getConsumableDescription( i );
+        }
+    }
+
+    // ---------------- Log
+    const int32_t logWidth = std::max( ( width - getInfoWidth( canvas ) ) / 2 - margin - 8, 166 );
+    int32_t logBottom = slotTop - 6;
+    for ( auto line = hud.log.rbegin(); line != hud.log.rend(); ++line ) {
+        line->time -= deltaTime;
+        if ( line->time <= 0 ) {
+            continue;
+        }
+
+        const std::vector<std::string> parts = splitText( line->text, FontType::smallWhite(), logWidth );
+        logBottom -= static_cast<int32_t>( parts.size() ) * 11 + 2;
+        if ( logBottom < statusArea.y + statusArea.height + 70 ) {
+            break;
+        }
+
+        const uint8_t alpha = static_cast<uint8_t>( std::clamp( line->time * 255 / logFadeTime, 0.0, 255.0 ) );
+        for ( size_t i = 0; i < parts.size(); ++i ) {
+            const Image text = makeTextImage( parts[i], FontType::smallWhite() );
+            const int32_t y = logBottom + static_cast<int32_t>( i ) * 11;
+            applyTable( canvas, { margin, y, text.width() + 2, 11 }, getDarkTable( alpha * 11 / 255 ) );
+            fheroes2::AlphaBlit( text, canvas, margin + 1, y - 1, alpha );
+        }
+    }
+    hud.log.erase( std::remove_if( hud.log.begin(), hud.log.end(), []( const LogLine & line ) { return line.time <= 0; } ), hud.log.end() );
+
+    // ---------------- Combo
+    decrease( hud.comboTime, deltaTime );
+    decrease( hud.comboEnd, deltaTime );
+    if ( world.combo >= 2 ) {
+        hud.combo = world.combo;
+        hud.comboEnd = 250;
+    }
+    if ( hud.combo >= 2 && hud.comboEnd > 0 && world.combo >= 2 ) {
+        const double pop = hud.comboTime / comboPopTime;
+        const double scale = ( hud.combo >= 10 ? 2.0 : ( hud.combo >= 5 ? 1.6 : 1.2 ) ) + pop * 0.9;
+        const Image number = scaleImage( makeTextImage( "x" + std::to_string( hud.combo ), hud.combo >= 5 ? largeGold() : largeSilver() ), scale );
+
+        int32_t x = margin + 60 - number.width() / 2;
+        int32_t y = statusArea.y + statusArea.height + 32 - number.height() / 2;
+        if ( hud.combo >= 5 || pop > 0 ) {
+            const int32_t shake = std::min( 1 + hud.combo / 6 + static_cast<int32_t>( pop * 3 ), 5 );
+            x += static_cast<int32_t>( getNoise() % static_cast<uint32_t>( 2 * shake + 1 ) ) - shake;
+            y += static_cast<int32_t>( getNoise() % static_cast<uint32_t>( 2 * shake + 1 ) ) - shake;
+        }
+        drawOutlinedImage( number, canvas, std::max( x, 2 ), y );
+
+        const int32_t barY = statusArea.y + statusArea.height + 58;
+        const int32_t comboWidth = 80;
+        const int32_t turnsWidth = std::clamp( world.comboTurns * ( comboWidth - 2 ) / std::max( hud.comboMaxTurns, 1 ), 0, comboWidth - 2 );
+        fill( canvas, margin + 20, barY, comboWidth, 5, colorBlack );
+        fill( canvas, margin + 21, barY + 1, turnsWidth, 3, hud.combo >= 5 ? 204 : 14 );
+        drawOutlinedText( canvas, hud.combo >= 5 ? _( "RAMPAGE!" ) : _( "combo" ), hud.combo >= 5 ? FontType::smallYellow() : FontType::smallWhite(), margin + 60,
+                          barY + 7, Align::CENTER );
+    }
+
+    // ---------------- Bosses
+    int32_t bottom = height - margin;
+    for ( const Actor & enemy : world.enemies ) {
+        if ( enemy.isBoss && enemy.isAlive() && enemy.isAwake && enemy.kind >= 0 ) {
+            drawBossHealth( canvas, hud, enemy, bottom, deltaTime );
+            bottom -= 36;
+        }
+    }
+
+    // ---------------- Description
+    if ( info.isEmpty() && isCursorUsed ) {
+        info = getTileInfo( world, tileUnderCursor );
+    }
+    if ( info.isEmpty() ) {
+        info = getNeighbourInfo( world );
+    }
+    if ( !info.isEmpty() && hud.bannerItemId == 0 ) {
+        drawInfo( canvas, world, info, bottom );
+    }
+
+    // ---------------- Banner
+    decrease( hud.bannerTime, deltaTime );
+    if ( hud.bannerTime <= 0 ) {
+        hud.bannerItemId = 0;
+        return;
+    }
+
+    const double openness = getRibbonOpenness( hud.bannerTime, hud.bannerDuration );
+    const bool isItem = hud.bannerItemId > 0;
+    const int32_t ribbonHeight = isItem ? 96 : 66;
+    const int32_t centerY = std::max( height / 4, statusArea.y + statusArea.height + ribbonHeight / 2 + 4 );
+    drawRibbon( canvas, centerY, ribbonHeight, openness, hud.isBannerRed ? colorRed : colorGold );
+    if ( openness < 1 ) {
+        return;
+    }
+
+    if ( !isItem ) {
+        const Image title = makeTextImage( hud.bannerTitle, hud.isBannerRed ? largeSilver() : largeGold() );
+        drawSprite( title, canvas, ( width - title.width() ) / 2, centerY - 26 );
+        drawText( canvas, hud.bannerText, FontType::normalWhite(), width / 2, centerY + 9, Align::CENTER );
+        return;
+    }
+
+    const Image & picture = getBigArtifact( hud.bannerItemId );
+    const Image title = makeTextImage( hud.bannerTitle, largeGold() );
+    const int32_t textWidth = std::min( std::max( title.width(), getTextWidth( hud.bannerText, FontType::normalWhite() ) ), width - picture.width() - 100 );
+    const int32_t totalWidth = picture.width() + 16 + textWidth;
+    const int32_t x = ( width - totalWidth ) / 2;
+    drawSprite( picture, canvas, x, centerY - picture.height() / 2 );
+
+    const int32_t textX = x + picture.width() + 16;
+    const int32_t textHeight = 32 + drawWrappedText( nullptr, hud.bannerText, FontType::normalWhite(), 0, 0, textWidth );
+    drawSprite( title, canvas, textX, centerY - textHeight / 2 );
+    drawWrappedText( &canvas, hud.bannerText, FontType::normalWhite(), textX, centerY - textHeight / 2 + 34, textWidth );
+}
+
+// ---------------------------------------------------------------- Menus
+
+namespace
+{
+    using fheroes2::Key;
+
+    // Events of a single frame of a menu.
+    class MenuLoop
+    {
+    public:
+        MenuLoop()
+        {
+            // Forget the click or the key that opened this menu.
+            LocalEvent::Get().reset();
+            _cursor = getCanvasCursor();
+        }
+
+        // Waits for the next frame. Returns false if the application is going to be closed.
+        bool next()
+        {
+            LocalEvent & le = LocalEvent::Get();
+
+            _key = Key::NONE;
+            _isClicked = false;
+            _wheel = 0;
+
+            const Point oldCursor = _cursor;
+
+            while ( true ) {
+                if ( !le.HandleEvents( true, true ) ) {
+                    return false;
+                }
+
+                if ( le.isAnyKeyPressed() ) {
+                    _key = le.getPressedKeyValue();
+                }
+                if ( le.MouseClickLeft() ) {
+                    _isClicked = true;
+                }
+                if ( le.isMouseWheelUp() ) {
+                    --_wheel;
+                }
+                else if ( le.isMouseWheelDown() ) {
+                    ++_wheel;
+                }
+
+                if ( _key != Key::NONE || _isClicked || _wheel != 0 || _timer.getMs() >= 16 ) {
+                    break;
+                }
+            }
+
+            _cursor = getCanvasCursor();
+            _isMouseMoved = _cursor != oldCursor;
+
+            _deltaTime = std::min( _timer.getS() * 1000, 100.0 );
+            _timer.reset();
+            _time += _deltaTime;
+
+            return true;
+        }
+
+        bool isPressed( const std::initializer_list<Key> & keys ) const
+        {
+            return _key != Key::NONE && std::find( keys.begin(), keys.end(), _key ) != keys.end();
+        }
+
+        bool isClicked( const Rect & area ) const
+        {
+            return _isClicked && ( area & _cursor );
+        }
+
+        bool isHovered( const Rect & area ) const
+        {
+            return area & _cursor;
+        }
+
+        bool isMouseMoved() const
+        {
+            return _isMouseMoved;
+        }
+
+        int32_t getWheel() const
+        {
+            return _wheel;
+        }
+
+        // In milliseconds.
+        double getDeltaTime() const
+        {
+            return _deltaTime;
+        }
+
+        double getTime() const
+        {
+            return _time;
+        }
+
+    private:
+        fheroes2::Time _timer;
+        Key _key{ Key::NONE };
+        Point _cursor;
+        bool _isClicked{ false };
+        bool _isMouseMoved{ false };
+        int32_t _wheel{ 0 };
+        double _deltaTime{ 0 };
+        double _time{ 0 };
+    };
+
+    struct Button
+    {
+        Rect area;
+        std::string name;
+        std::string key;
+    };
+
+    void drawButton( Image & canvas, const Button & button, const bool isSelected )
+    {
+        const Image & stone = Assets::getImage( ICN::STONEBAK_EVIL, 0 );
+        const Rect & area = button.area;
+        fheroes2::Copy( stone, 20, 20, canvas, area.x, area.y, area.width, area.height );
+        applyTable( canvas, area, getDarkTable( isSelected ? 2 : 7 ) );
+        drawFrame( canvas, area, colorBlack );
+        drawFrame( canvas, { area.x + 1, area.y + 1, area.width - 2, area.height - 2 }, isSelected ? colorGoldBright : colorGoldDark );
+        if ( isSelected ) {
+            drawFrame( canvas, { area.x + 2, area.y + 2, area.width - 4, area.height - 4 }, colorGold );
+        }
+
+        const FontType font = isSelected ? FontType::normalYellow() : FontType::normalWhite();
+        const int32_t keyWidth = button.key.empty() ? 0 : getTextWidth( button.key, FontType::smallWhite() ) + 14;
+        const int32_t nameWidth = getTextWidth( button.name, font );
+        const int32_t x = area.x + ( area.width - keyWidth - nameWidth ) / 2;
+        drawText( canvas, button.name, font, x, area.y + ( area.height - 15 ) / 2 );
+        if ( keyWidth > 0 ) {
+            drawKeyName( canvas, button.key, x + nameWidth + 6 + ( keyWidth - 6 ) / 2, area.y + ( area.height - 13 ) / 2 );
+        }
+    }
+
+    // Buttons in one line in the middle of the canvas.
+    std::vector<Button> makeButtons( const Image & canvas, const int32_t y, const std::vector<std::pair<std::string, std::string>> & names )
+    {
+        const int32_t count = static_cast<int32_t>( names.size() );
+        const int32_t gap = 10;
+        const int32_t width = std::min( 180, ( canvas.width() - 20 - ( count - 1 ) * gap ) / std::max( count, 1 ) );
+        int32_t x = ( canvas.width() - width * count - gap * ( count - 1 ) ) / 2;
+
+        std::vector<Button> buttons;
+        for ( const std::pair<std::string, std::string> & name : names ) {
+            buttons.push_back( { { x, y, width, 28 }, name.first, name.second } );
+            x += width + gap;
+        }
+
+        return buttons;
+    }
+
+    // A stone wall with the light of torches on it.
+    class Background
+    {
+    public:
+        // Torches are given with their positions and radius of light.
+        Background( const Image & canvas, std::vector<std::pair<Point, int32_t>> torches, const int32_t fireScale )
+            : _torches( std::move( torches ) )
+            , _fireScale( fireScale )
+        {
+            const int32_t width = canvas.width();
+            const int32_t height = canvas.height();
+
+            _wall._disableTransformLayer();
+            _wall.resize( width, height );
+            const Image & stone = Assets::getImage( ICN::STONEBAK_EVIL, 0 );
+            for ( int32_t y = 0; y < height; y += stone.height() ) {
+                for ( int32_t x = 0; x < width; x += stone.width() ) {
+                    fheroes2::Copy( stone, 0, 0, _wall, x, y, stone.width(), stone.height() );
+                }
+            }
+
+            _light.resize( static_cast<size_t>( width ) * static_cast<size_t>( height ) );
+            for ( int32_t y = 0; y < height; ++y ) {
+                for ( int32_t x = 0; x < width; ++x ) {
+                    double light = 0;
+                    for ( const std::pair<Point, int32_t> & torch : _torches ) {
+                        const double distance = std::hypot( x - torch.first.x, y - torch.first.y ) / torch.second;
+                        light += std::max( 0.0, 1 - distance );
+                    }
+                    _light[static_cast<size_t>( y * width + x )] = static_cast<uint8_t>( std::min( light, 1.0 ) * 200 );
+                }
+            }
+        }
+
+        void draw( Image & canvas, const double deltaTime )
+        {
+            _time += deltaTime;
+            _flicker += ( static_cast<double>( getNoise() % 1000 ) / 1000 - _flicker ) * std::min( deltaTime / 160, 1.0 );
+            const int32_t strength = 235 + static_cast<int32_t>( _flicker * 50 );
+
+            const int32_t width = std::min( canvas.width(), _wall.width() );
+            const int32_t height = std::min( canvas.height(), _wall.height() );
+
+            for ( int32_t y = 0; y < height; ++y ) {
+                const uint8_t * in = _wall.image() + static_cast<ptrdiff_t>( y ) * _wall.width();
+                const uint8_t * light = _light.data() + static_cast<ptrdiff_t>( y ) * _wall.width();
+                uint8_t * out = canvas.image() + static_cast<ptrdiff_t>( y ) * canvas.width();
+
+                for ( int32_t x = 0; x < width; ++x ) {
+                    const int32_t value = light[x] * strength / 256;
+                    const int32_t level = darkLevels - 1 - ( value * 16 * ( darkLevels - 1 ) / 200 + getDither( x, y ) - 8 ) / 16;
+                    out[x] = getDarkTable( level )[in[x]];
+                }
+            }
+
+            const int32_t s = _fireScale;
+            for ( const std::pair<Point, int32_t> & torch : _torches ) {
+                const Point & pos = torch.first;
+                fill( canvas, pos.x - 4 * s, pos.y, 9 * s, 6 * s, colorBlack );
+                fill( canvas, pos.x - 3 * s, pos.y + s, 7 * s, 4 * s, 26 );
+                fill( canvas, pos.x - 3 * s, pos.y + s, 7 * s, s, 18 );
+                fill( canvas, pos.x - 3 * s, pos.y + 4 * s, 7 * s, s, 31 );
+                fill( canvas, pos.x - 2 * s, pos.y + 6 * s, 5 * s, 25 * s, colorBlack );
+                fill( canvas, pos.x - s, pos.y + 6 * s, 3 * s, 24 * s, 54 );
+                fill( canvas, pos.x - s, pos.y + 6 * s, s, 24 * s, 50 );
+                fill( canvas, pos.x - 3 * s, pos.y + 14 * s, 7 * s, 4 * s, colorBlack );
+                fill( canvas, pos.x - 2 * s, pos.y + 15 * s, 5 * s, 2 * s, 22 );
+                drawFlame( canvas, pos.x, pos.y, 19 * s, 34 * s, _time, 1 );
+            }
+        }
+
+    private:
+        Image _wall;
+        std::vector<uint8_t> _light;
+        std::vector<std::pair<Point, int32_t>> _torches;
+        int32_t _fireScale;
+        double _flicker{ 0.5 };
+        double _time{ 0 };
+    };
+
+    // The position is the middle of the feet.
+    void drawCreature( Image & canvas, const int icnId, const int32_t frame, const Point & feet, const int32_t scale, const ColorTable * table = nullptr )
+    {
+        const fheroes2::Sprite & sprite = Assets::getImage( icnId, static_cast<uint32_t>( std::max( frame, 0 ) ) );
+        if ( sprite.empty() ) {
+            return;
+        }
+
+        const Point position{ feet.x + sprite.x() * scale, feet.y + sprite.y() * scale };
+        if ( scale == 1 && table == nullptr ) {
+            drawSprite( sprite, canvas, position.x, position.y );
+            return;
+        }
+
+        Image image = scale == 1 ? Image( sprite ) : scaleImage( sprite, scale );
+        if ( table != nullptr ) {
+            fheroes2::ApplyPalette( image, std::vector<uint8_t>( table->begin(), table->end() ) );
+        }
+        drawSprite( image, canvas, position.x, position.y );
+    }
+
+    int32_t getStandingFrame( const int32_t monsterId )
+    {
+        const AnimationReference reference( monsterId );
+        const std::vector<int> & frames = reference.getAnimationVector( Monster_Info::STATIC );
+        return frames.empty() ? 0 : frames.front();
+    }
+
+    int32_t getDeadFrame( const int32_t monsterId )
+    {
+        const AnimationReference reference( monsterId );
+        const std::vector<int> & frames = reference.getAnimationVector( Monster_Info::KILL );
+        return frames.empty() ? 0 : frames.back();
+    }
+
+    int getMonsterIcn( const int32_t monsterId )
+    {
+        return fheroes2::getMonsterData( monsterId ).icnId;
+    }
+
+    // The last choice of the player.
+    size_t lastHeroIndex{ 0 };
+}
+
+std::optional<HeroType> Dungeon::showHeroSelection()
+{
+    const std::vector<HeroInfo> & heroes = getHeroes();
+    if ( heroes.empty() ) {
+        return {};
+    }
+
+    Cursor::Get().SetThemes( Cursor::POINTER );
+    AudioManager::PlayMusicAsync( MUS::NECROMANCER_CASTLE, Music::PlaybackMode::RESUME_AND_PLAY_INFINITE );
+
+    Image & canvas = getCanvas();
+    const int32_t width = canvas.width();
+    const int32_t height = canvas.height();
+    const int32_t count = static_cast<int32_t>( heroes.size() );
+    const bool isBig = height >= 700;
+
+    size_t selected = std::min( lastHeroIndex, heroes.size() - 1 );
+
+    // Cards of all heroes at the bottom.
+    const int32_t cardGap = 6;
+    const int32_t cardWidth = std::min( ( width - 20 - cardGap * ( count - 1 ) ) / count, 130 );
+    const int32_t cardHeight = std::clamp( height / 4, 104, 150 );
+    const int32_t cardsY = height - cardHeight - 30;
+    const int32_t cardsX = ( width - count * cardWidth - ( count - 1 ) * cardGap ) / 2;
+    std::vector<Rect> cards;
+    for ( int32_t i = 0; i < count; ++i ) {
+        cards.push_back( { cardsX + i * ( cardWidth + cardGap ), cardsY, cardWidth, cardHeight } );
+    }
+
+    const int32_t scale = cardsY >= 480 ? 3 : 2;
+    const int32_t infoWidth = std::min( 340, width / 2 - 20 );
+    const int32_t infoX = width / 2 + ( width - 640 ) / 16;
+    const Point stage{ width / 4 + ( width - 640 ) / 10, cardsY - 36 };
+    const Rect startArea{ stage.x - 140, 60, 280, cardsY - 70 };
+
+    // Torches are on both sides of the creature.
+    const int32_t torchX = std::min( { stage.x - 26, infoX - 26 - stage.x, 75 * scale } );
+    const int32_t torchY = stage.y - 75 * scale;
+    Background background( canvas, { { { stage.x - torchX, torchY }, width * 9 / 20 }, { { stage.x + torchX, torchY }, width * 9 / 20 } }, isBig ? 2 : 1 );
+
+    auto animation = std::make_unique<fheroes2::RandomMonsterAnimation>( Monster( heroes[selected].monsterIds.front() ), false );
+    double animationTime = 0;
+
+    MenuLoop loop;
+    while ( loop.next() ) {
+        const size_t previous = selected;
+
+        if ( loop.isPressed( { Key::KEY_ESCAPE } ) ) {
+            return {};
+        }
+        if ( loop.isPressed( { Key::KEY_A, Key::KEY_LEFT, Key::KEY_W, Key::KEY_UP } ) || loop.getWheel() < 0 ) {
+            selected = ( selected + heroes.size() - 1 ) % heroes.size();
+        }
+        if ( loop.isPressed( { Key::KEY_D, Key::KEY_RIGHT, Key::KEY_S, Key::KEY_DOWN } ) || loop.getWheel() > 0 ) {
+            selected = ( selected + 1 ) % heroes.size();
+        }
+
+        bool isStarted = loop.isPressed( { Key::KEY_ENTER, Key::KEY_KP_ENTER, Key::KEY_SPACE } ) || loop.isClicked( startArea );
+        for ( size_t i = 0; i < cards.size(); ++i ) {
+            if ( loop.isMouseMoved() && loop.isHovered( cards[i] ) ) {
+                selected = i;
+            }
+            if ( loop.isClicked( cards[i] ) ) {
+                selected = i;
+                isStarted = true;
+            }
+        }
+
+        const HeroInfo & hero = heroes[selected];
+        const int32_t monsterId = hero.monsterIds.front();
+
+        if ( selected != previous ) {
+            animation = std::make_unique<fheroes2::RandomMonsterAnimation>( Monster( monsterId ), false );
+            animationTime = 0;
+            AudioManager::PlaySound( fheroes2::getMonsterData( monsterId ).sounds.movement );
+        }
+
+        if ( isStarted ) {
+            lastHeroIndex = selected;
+            AudioManager::PlaySound( fheroes2::getMonsterData( monsterId ).sounds.meleeAttack );
+            return hero.type;
+        }
+
+        animationTime += loop.getDeltaTime();
+        if ( animationTime >= 110 ) {
+            animationTime = 0;
+            animation->increment();
+        }
+
+        background.draw( canvas, loop.getDeltaTime() );
+
+        const Image title = scaleImage( makeTextImage( _( "The Dungeon" ), largeGold() ), isBig ? 2 : 1 );
+        drawSprite( title, canvas, ( width - title.width() ) / 2, isBig ? 20 : 10 );
+        drawText( canvas, _( "Choose your creature" ), FontType::normalWhite(), width / 2, isBig ? 88 : 40, Align::CENTER );
+
+        // Shadow under the feet.
+        for ( int32_t y = -6; y <= 6; ++y ) {
+            const int32_t half = static_cast<int32_t>( 40 * scale * std::sqrt( 1 - y * y / 49.0 ) );
+            applyTable( canvas, { stage.x - half, stage.y + y * scale / 2, 2 * half, std::max( scale / 2, 1 ) }, getDarkTable( 9 ) );
+        }
+        drawCreature( canvas, animation->icnFile(), animation->frameId(), { stage.x - 20 * scale, stage.y }, scale );
+
+        // Description.
+        const int32_t textWidth = infoWidth - 24;
+        const FontType textFont = isBig ? FontType::normalWhite() : FontType::smallWhite();
+        const int32_t infoHeight = 8 + 36 + drawWrappedText( nullptr, _( hero.attackDescription ), textFont, 0, 0, textWidth ) + 12 + 8 + 20
+                                   + drawWrappedText( nullptr, _( hero.abilityDescription ), textFont, 0, 0, textWidth ) + 10;
+        const Rect infoArea{ infoX, std::max( 64, ( cardsY + 40 - infoHeight ) / 2 ), infoWidth, infoHeight };
+        drawPanel( canvas, infoArea, colorGoldDark, 11 );
+
+        const int32_t textX = infoArea.x + 12;
+        int32_t y = infoArea.y + 8;
+        drawSprite( makeTextImage( _( hero.name ), largeGold() ), canvas, textX - 2, y );
+        drawHeart( canvas, infoArea.x + infoArea.width - 48, y + 8 );
+        drawText( canvas, std::to_string( hero.stats.maxHp ), FontType::normalWhite(), infoArea.x + infoArea.width - 12, y + 6, Align::RIGHT );
+        y += 36;
+        y += drawWrappedText( &canvas, _( hero.attackDescription ), textFont, textX, y, textWidth ) + 12;
+
+        fill( canvas, textX, y, textWidth, 1, colorGoldDark );
+        y += 8;
+        drawText( canvas, _( hero.abilityName ), FontType::normalYellow(), textX, y );
+        drawKeyName( canvas, _( "Space" ), textX + textWidth - 20, y + 1 );
+        y += 20;
+        drawWrappedText( &canvas, _( hero.abilityDescription ), textFont, textX, y, textWidth );
+
+        for ( size_t i = 0; i < cards.size(); ++i ) {
+            const Rect & card = cards[i];
+            const bool isSelected = i == selected;
+            drawPanel( canvas, card, isSelected ? colorGoldBright : colorStone, isSelected ? 6 : 11 );
+            if ( isSelected ) {
+                drawFrame( canvas, { card.x + 2, card.y + 2, card.width - 4, card.height - 4 }, colorGold );
+            }
+
+            const int32_t cardMonster = heroes[i].monsterIds.front();
+            drawCreature( canvas, getMonsterIcn( cardMonster ), getStandingFrame( cardMonster ), { card.x + card.width / 2 - 20, card.y + card.height - 26 }, 1,
+                          isSelected ? nullptr : &getDarkTable( 5 ) );
+            drawText( canvas, _( heroes[i].name ), isSelected ? FontType::normalYellow() : FontType::normalWhite(), card.x + card.width / 2, card.y + card.height - 20,
+                      Align::CENTER );
+        }
+
+        drawText( canvas, _( "A / D or mouse: choose     Enter: start     Esc: back" ), FontType::smallWhite(), width / 2, height - 18, Align::CENTER );
+
+        showCanvas();
+    }
+
+    return {};
+}
+
+PauseResult Dungeon::showPause( const World & world )
+{
+    Cursor::Get().SetThemes( Cursor::POINTER );
+
+    Image & canvas = getCanvas();
+    const int32_t width = canvas.width();
+    const int32_t height = canvas.height();
+
+    Image back;
+    back._disableTransformLayer();
+    back.resize( width, height );
+    fheroes2::Copy( canvas, back );
+    applyTable( back, { 0, 0, width, height }, getDarkTable( 10 ) );
+
+    const std::vector<Button> buttons = makeButtons( canvas, height - 38, { { _( "Continue" ), "Esc" }, { _( "Restart" ), "R" }, { _( "Leave" ), "Q" } } );
+
+    const int32_t sideWidth = std::min( 220, width / 3 );
+    const Rect itemsArea{ 10, 42, width - sideWidth - 28, height - 42 - 50 };
+    const Rect sideArea{ itemsArea.x + itemsArea.width + 8, itemsArea.y, sideWidth, itemsArea.height };
+
+    const int32_t columns = itemsArea.width >= 560 ? 2 : 1;
+    const int32_t rowHeight = 42;
+    const int32_t rows = std::max( ( itemsArea.height - 16 ) / rowHeight, 1 );
+    const int32_t itemCount = static_cast<int32_t>( world.items.size() );
+    const int32_t maxStart = std::max( 0, ( itemCount + columns - 1 ) / columns - rows );
+    int32_t start = 0;
+    size_t selected = 0;
+
+    MenuLoop loop;
+    while ( loop.next() ) {
+        if ( loop.isPressed( { Key::KEY_ESCAPE, Key::KEY_SPACE, Key::KEY_P, Key::KEY_TAB } ) || loop.isClicked( buttons[0].area ) ) {
+            return PauseResult::CONTINUE;
+        }
+        if ( loop.isPressed( { Key::KEY_R } ) || loop.isClicked( buttons[1].area ) ) {
+            return PauseResult::RESTART;
+        }
+        if ( loop.isPressed( { Key::KEY_Q } ) || loop.isClicked( buttons[2].area ) ) {
+            return PauseResult::LEAVE;
+        }
+        if ( loop.isPressed( { Key::KEY_ENTER, Key::KEY_KP_ENTER } ) ) {
+            return static_cast<PauseResult>( selected );
+        }
+
+        if ( loop.isPressed( { Key::KEY_A, Key::KEY_LEFT } ) ) {
+            selected = ( selected + buttons.size() - 1 ) % buttons.size();
+        }
+        if ( loop.isPressed( { Key::KEY_D, Key::KEY_RIGHT } ) ) {
+            selected = ( selected + 1 ) % buttons.size();
+        }
+        if ( loop.isMouseMoved() ) {
+            for ( size_t i = 0; i < buttons.size(); ++i ) {
+                if ( loop.isHovered( buttons[i].area ) ) {
+                    selected = i;
+                }
+            }
+        }
+        if ( loop.isPressed( { Key::KEY_W, Key::KEY_UP } ) || loop.getWheel() < 0 ) {
+            start = std::max( start - 1, 0 );
+        }
+        if ( loop.isPressed( { Key::KEY_S, Key::KEY_DOWN } ) || loop.getWheel() > 0 ) {
+            start = std::min( start + 1, maxStart );
+        }
+
+        fheroes2::Copy( back, canvas );
+
+        const Image title = makeTextImage( _( "Pause" ), largeGold() );
+        drawSprite( title, canvas, ( width - title.width() ) / 2, 8 );
+
+        // ---------------- Items
+        drawPanel( canvas, itemsArea, colorGoldDark, 9 );
+        if ( itemCount == 0 ) {
+            drawWrappedText( &canvas, _( "No artifacts yet. Look for them in chests, treasure rooms and arenas." ), FontType::normalWhite(), itemsArea.x + 20,
+                             itemsArea.y + itemsArea.height / 2 - 20, itemsArea.width - 40, Align::CENTER );
+        }
+
+        const int32_t columnWidth = ( itemsArea.width - 20 ) / columns;
+        for ( int32_t i = 0; i < rows * columns; ++i ) {
+            const int32_t index = start * columns + i;
+            if ( index >= itemCount ) {
+                break;
+            }
+
+            const ItemInfo & item = getItem( world.items[static_cast<size_t>( index )].itemId );
+            const int32_t x = itemsArea.x + 10 + ( i % columns ) * columnWidth;
+            const int32_t y = itemsArea.y + 9 + ( i / columns ) * rowHeight;
+            drawSprite( getSmallArtifact( item.id ), canvas, x, y + 1 );
+            drawFrame( canvas, { x, y + 1, 32, 32 }, colorBlack );
+
+            const int32_t textWidth = columnWidth - 48;
+            fheroes2::Text name( _( item.name ), FontType::smallYellow() );
+            name.fitToOneRow( textWidth );
+            name.draw( x + 40, y, canvas );
+            drawWrappedText( &canvas, _( item.description ), FontType::smallWhite(), x + 40, y + 12, textWidth, Align::LEFT, 2 );
+        }
+
+        if ( maxStart > 0 ) {
+            const int32_t total = itemsArea.height - 12;
+            const int32_t size = total * rows / ( rows + maxStart );
+            const int32_t x = itemsArea.x + itemsArea.width - 7;
+            fill( canvas, x, itemsArea.y + 6, 3, total, colorBlack );
+            fill( canvas, x, itemsArea.y + 6 + ( total - size ) * start / maxStart, 3, size, colorGold );
+        }
+
+        // ---------------- Hero and controls
+        drawPanel( canvas, sideArea, colorGoldDark, 9 );
+        const HeroInfo & hero = getHero( world.heroType );
+        const int32_t x = sideArea.x + 10;
+        const int32_t textWidth = sideArea.width - 20;
+        int32_t y = sideArea.y + 8;
+        drawText( canvas, _( hero.name ), FontType::normalYellow(), x, y );
+        y += 19;
+        y += drawWrappedText( &canvas, _( hero.attackDescription ), FontType::smallWhite(), x, y, textWidth ) + 5;
+        drawText( canvas, _( hero.abilityName ), FontType::smallYellow(), x, y );
+        y += 12;
+        y += drawWrappedText( &canvas, _( hero.abilityDescription ), FontType::smallWhite(), x, y, textWidth ) + 8;
+
+        const std::array<std::pair<const char *, int32_t>, 3> stats{
+            { { _( "Damage" ), world.stats.damage }, { _( "Critical hits, %" ), world.stats.criticalChance }, { _( "Armor" ), world.stats.armor } } };
+        for ( const std::pair<const char *, int32_t> & stat : stats ) {
+            drawText( canvas, stat.first, FontType::smallWhite(), x, y );
+            drawText( canvas, std::to_string( stat.second ), FontType::smallYellow(), x + textWidth, y, Align::RIGHT );
+            y += 12;
+        }
+
+        const std::array<std::pair<const char *, const char *>, 6> controls{ { { "WASD", _( "move and attack" ) },
+                                                                               { _( "Space" ), _( "ability" ) },
+                                                                               { "1", _( "drink mercury" ) },
+                                                                               { "2", _( "drop a bomb" ) },
+                                                                               { "3", _( "freeze enemies" ) },
+                                                                               { "E", _( "wait one turn" ) } } };
+        y = std::max( y + 8, sideArea.y + sideArea.height - 6 - 17 * static_cast<int32_t>( controls.size() ) );
+        for ( const std::pair<const char *, const char *> & control : controls ) {
+            if ( y + 14 > sideArea.y + sideArea.height ) {
+                break;
+            }
+            drawKeyName( canvas, control.first, x + 20, y );
+            drawText( canvas, control.second, FontType::smallWhite(), x + 48, y + 2 );
+            y += 17;
+        }
+
+        for ( size_t i = 0; i < buttons.size(); ++i ) {
+            drawButton( canvas, buttons[i], i == selected );
+        }
+
+        showCanvas();
+    }
+
+    return PauseResult::LEAVE;
+}
+
+bool Dungeon::showResults( const World & world )
+{
+    const bool isVictory = world.state == RunState::VICTORY;
+
+    Cursor::Get().SetThemes( Cursor::POINTER );
+    AudioManager::PlayMusicAsync( isVictory ? MUS::VICTORY : MUS::LOSTGAME, Music::PlaybackMode::PLAY_ONCE );
+
+    Image & canvas = getCanvas();
+    const int32_t width = canvas.width();
+    const int32_t height = canvas.height();
+
+    const int32_t scale = height >= 700 ? 3 : 2;
+    const Point stage{ width / 4, height * 11 / 20 };
+    Background background( canvas, { { { width / 2 - 14, height / 5 + 20 }, width * 3 / 5 } }, scale - 1 );
+
+    const std::vector<Button> buttons = makeButtons( canvas, height - 40, { { _( "Play again" ), "R" }, { _( "Main menu" ), "Esc" } } );
+    size_t selected = 0;
+
+    const int icnId = getMonsterIcn( world.hero.monsterId );
+    const int32_t frame = isVictory ? getStandingFrame( world.hero.monsterId ) : getDeadFrame( world.hero.monsterId );
+
+    const std::array<std::pair<const char *, int32_t>, 6> stats{ { { _( "Floor" ), world.depth },
+                                                                   { _( "Turns" ), world.run.turns },
+                                                                   { _( "Kills" ), world.run.kills },
+                                                                   { _( "Best combo" ), world.run.bestCombo },
+                                                                   { _( "Gold" ), world.run.goldCollected },
+                                                                   { _( "Damage dealt" ), world.run.damageDealt } } };
+
+    MenuLoop loop;
+    while ( loop.next() ) {
+        // The player was probably pressing keys when the hero died.
+        const bool isReady = loop.getTime() > 450;
+
+        if ( loop.isPressed( { Key::KEY_R } ) || loop.isClicked( buttons[0].area ) ) {
+            return true;
+        }
+        if ( loop.isPressed( { Key::KEY_ESCAPE, Key::KEY_Q } ) || loop.isClicked( buttons[1].area ) ) {
+            return false;
+        }
+        if ( isReady && loop.isPressed( { Key::KEY_ENTER, Key::KEY_KP_ENTER, Key::KEY_SPACE } ) ) {
+            return selected == 0;
+        }
+        if ( isReady && loop.isPressed( { Key::KEY_A, Key::KEY_LEFT, Key::KEY_D, Key::KEY_RIGHT, Key::KEY_TAB } ) ) {
+            selected = 1 - selected;
+        }
+        if ( loop.isMouseMoved() ) {
+            for ( size_t i = 0; i < buttons.size(); ++i ) {
+                if ( loop.isHovered( buttons[i].area ) ) {
+                    selected = i;
+                }
+            }
+        }
+
+        background.draw( canvas, loop.getDeltaTime() );
+
+        const Image title = scaleImage( makeTextImage( isVictory ? _( "Victory!" ) : _( "You died" ), isVictory ? largeGold() : largeSilver() ), scale );
+        drawSprite( title, canvas, ( width - title.width() ) / 2, 8 );
+        const int32_t top = 16 + title.height();
+
+        drawCreature( canvas, icnId, frame, { stage.x - 20 * scale, stage.y }, scale, isVictory ? nullptr : &getGrayTable() );
+        drawText( canvas, _( getHero( world.heroType ).name ), FontType::normalYellow(), stage.x, stage.y + 14, Align::CENTER );
+        if ( !isVictory && !world.run.killer.empty() ) {
+            drawWrappedText( &canvas, replaceText( _( "Killed by: %{name}" ), "%{name}", world.run.killer ), FontType::normalWhite(), stage.x - width / 5, stage.y + 33,
+                             width * 2 / 5, Align::CENTER );
+        }
+
+        // Numbers grow from zero.
+        const double progress = std::min( loop.getTime() / 700, 1.0 );
+        const int32_t statsWidth = std::min( width / 2 - 30, 300 );
+        const Rect statsArea{ width / 2 + 10, top, statsWidth, 18 + 21 * static_cast<int32_t>( stats.size() ) };
+        drawPanel( canvas, statsArea, colorGoldDark, 11 );
+        for ( size_t i = 0; i < stats.size(); ++i ) {
+            const int32_t y = statsArea.y + 11 + static_cast<int32_t>( i ) * 21;
+            drawText( canvas, stats[i].first, FontType::normalWhite(), statsArea.x + 14, y );
+            drawText( canvas, std::to_string( static_cast<int32_t>( stats[i].second * progress ) ), FontType::normalYellow(), statsArea.x + statsArea.width - 14, y,
+                      Align::RIGHT );
+        }
+
+        const int32_t itemsY = statsArea.y + statsArea.height + 10;
+        const int32_t itemsInRow = std::max( statsWidth / 34, 1 );
+        const ItemInfo * hovered = nullptr;
+        for ( size_t i = 0; i < world.items.size(); ++i ) {
+            const Rect area{ statsArea.x + ( static_cast<int32_t>( i ) % itemsInRow ) * 34, itemsY + ( static_cast<int32_t>( i ) / itemsInRow ) * 34, 32, 32 };
+            if ( area.y + 34 > height - 60 ) {
+                break;
+            }
+
+            drawSprite( getSmallArtifact( world.items[i].itemId ), canvas, area.x, area.y );
+            drawFrame( canvas, area, loop.isHovered( area ) ? colorWhite : colorBlack );
+            if ( loop.isHovered( area ) ) {
+                hovered = &getItem( world.items[i].itemId );
+            }
+        }
+        if ( hovered != nullptr ) {
+            const std::string text = std::string( _( hovered->name ) ) + ": " + _( hovered->description );
+            drawText( canvas, text, FontType::smallWhite(), width / 2, height - 56, Align::CENTER );
+        }
+
+        for ( size_t i = 0; i < buttons.size(); ++i ) {
+            drawButton( canvas, buttons[i], i == selected );
+        }
+
+        showCanvas();
+    }
+
+    return false;
+}
+
+// ---------------------------------------------------------------- Sounds
+
+namespace
+{
+    // Many things happen at once in this game. The same sound is not repeated within a short time, otherwise it becomes just a loud noise.
+    void playSound( const int sound )
+    {
+        static const fheroes2::Time timer;
+        static std::map<int, uint64_t> lastTimes;
+
+        if ( sound == M82::UNKNOWN ) {
+            return;
+        }
+
+        const uint64_t now = timer.getMs() + 1000;
+        uint64_t & last = lastTimes[sound];
+        if ( now < last + 60 ) {
+            return;
+        }
+
+        last = now;
+        AudioManager::PlaySound( sound );
+    }
+
+    const fheroes2::MonsterSound * getSounds( const Event & event, const World & world )
+    {
+        int32_t monsterId = event.monsterId;
+        if ( monsterId <= 0 && event.actorId == heroId ) {
+            monsterId = world.hero.monsterId;
+        }
+        if ( monsterId <= 0 ) {
+            const auto iter = std::find_if( world.enemies.begin(), world.enemies.end(), [&event]( const Actor & actor ) { return actor.id == event.actorId; } );
+            if ( iter != world.enemies.end() ) {
+                monsterId = iter->monsterId;
+            }
+        }
+
+        if ( monsterId <= Monster::UNKNOWN || monsterId >= Monster::MONSTER_COUNT ) {
+            return nullptr;
+        }
+
+        return &fheroes2::getMonsterData( monsterId ).sounds;
+    }
+
+    int getExplosionSound( const Element element )
+    {
+        switch ( element ) {
+        case Element::FIRE:
+            return M82::FIREBALL;
+        case Element::ICE:
+            return M82::COLDRING;
+        case Element::LIGHTNING:
+            return M82::LIGHTBLT;
+        case Element::POISON:
+            return M82::LICHEXPL;
+        case Element::HOLY:
+            return M82::MASSBLES;
+        default:
+            break;
+        }
+
+        return M82::METEOR;
+    }
+
+    void playMusic( const World & world, const bool isBoss )
+    {
+        int track = MUS::UNKNOWN;
+
+        if ( isBoss ) {
+            track = world.floor.theme == Theme::CRYPT ? MUS::BATTLE1 : ( world.floor.theme == Theme::WARRENS ? MUS::BATTLE2 : MUS::BATTLE3 );
+        }
+        else {
+            switch ( world.floor.theme ) {
+            case Theme::CRYPT:
+                track = world.depth % 2 != 0 ? MUS::NECROMANCER_CASTLE : MUS::SWAMP;
+                break;
+            case Theme::WARRENS:
+                track = world.depth % 2 != 0 ? MUS::BARBARIAN_CASTLE : MUS::WASTELAND;
+                break;
+            default:
+                track = world.depth % 2 != 0 ? MUS::LAVA : MUS::WARLOCK_CASTLE;
+                break;
+            }
+        }
+
+        AudioManager::PlayMusicAsync( track, Music::PlaybackMode::RESUME_AND_PLAY_INFINITE );
+    }
+}
+
+void Dungeon::playEventSound( const Event & event, const World & world )
+{
+    const fheroes2::MonsterSound * sounds = getSounds( event, world );
+
+    switch ( event.type ) {
+    case EventType::MOVE:
+        if ( event.value == 3 ) {
+            playSound( M82::TELPTOUT );
+        }
+        else if ( event.value == 1 && sounds != nullptr ) {
+            playSound( sounds->movement );
+        }
+        break;
+    case EventType::ATTACK:
+        if ( sounds != nullptr ) {
+            playSound( sounds->meleeAttack );
+        }
+        break;
+    case EventType::PROJECTILE:
+        switch ( static_cast<Projectile>( event.value ) ) {
+        case Projectile::ARROW:
+            playSound( M82::ELF_SHOT );
+            break;
+        case Projectile::MAGIC:
+            playSound( M82::MAGESHOT );
+            break;
+        case Projectile::FIREBALL:
+            playSound( M82::DRGNATTK );
+            break;
+        case Projectile::ICE:
+            playSound( M82::COLDRAY );
+            break;
+        case Projectile::BONE:
+            playSound( M82::LICHSHOT );
+            break;
+        case Projectile::ROCK:
+            playSound( M82::HALFSHOT );
+            break;
+        case Projectile::LIGHTNING:
+            playSound( M82::TITNSHOT );
+            break;
+        default:
+            break;
+        }
+        break;
+    case EventType::HIT:
+        if ( event.value > 0 && sounds != nullptr ) {
+            playSound( sounds->wince );
+        }
+        break;
+    case EventType::DEATH:
+        if ( sounds != nullptr ) {
+            playSound( sounds->death );
+        }
+        break;
+    case EventType::HEAL:
+        if ( event.actorId == heroId ) {
+            playSound( M82::CURE );
+        }
+        break;
+    case EventType::EXPLOSION:
+        playSound( getExplosionSound( event.element ) );
+        break;
+    case EventType::LIGHTNING:
+        playSound( M82::CHAINLTE );
+        break;
+    case EventType::STATUS:
+        switch ( static_cast<Status>( event.value ) ) {
+        case Status::STUN:
+            playSound( M82::PARALIZE );
+            break;
+        case Status::FROZEN:
+            playSound( M82::COLDRAY );
+            break;
+        case Status::CHARM:
+            playSound( M82::HYPNOTIZ );
+            break;
+        case Status::FEAR:
+        case Status::MARK:
+            playSound( M82::CURSE );
+            break;
+        default:
+            break;
+        }
+        break;
+    case EventType::SPAWN:
+        playSound( M82::SUMNELM );
+        break;
+    case EventType::PICKUP:
+        switch ( static_cast<PickupType>( event.value ) ) {
+        case PickupType::GOLD:
+            playSound( M82::PICKUP02 );
+            break;
+        case PickupType::HEART:
+            playSound( M82::GOODMRLE );
+            break;
+        case PickupType::OIL:
+            playSound( M82::PICKUP05 );
+            break;
+        case PickupType::KEY:
+            playSound( M82::PICKUP04 );
+            break;
+        case PickupType::CHEST:
+            playSound( M82::TREASURE );
+            break;
+        case PickupType::ARTIFACT:
+            playSound( M82::EXPERNCE );
+            break;
+        case PickupType::CONSUMABLE:
+            playSound( M82::PICKUP01 );
+            break;
+        default:
+            break;
+        }
+        break;
+    case EventType::DOORS:
+        playSound( M82::DRAWBRG );
+        break;
+    case EventType::WALL_BROKEN:
+        playSound( M82::CATSND02 );
+        break;
+    case EventType::ROOM_CLEARED:
+        playSound( M82::GOODLUCK );
+        break;
+    case EventType::TORCH:
+        playSound( event.flag ? M82::FIREBALL : M82::BADLUCK );
+        break;
+    case EventType::BOSS_APPEARED:
+        playSound( M82::PREBATTL );
+        playMusic( world, true );
+        break;
+    case EventType::SHAKE:
+        playSound( M82::ERTHQUAK );
+        break;
+    case EventType::NEW_FLOOR:
+        playSound( M82::DIGSOUND );
+        break;
+    case EventType::HERO_DIED:
+        playSound( M82::BADMRLE );
+        break;
+    default:
+        break;
+    }
+}
+
+void Dungeon::playFloorMusic( const World & world )
+{
+    const bool isBoss = std::any_of( world.enemies.begin(), world.enemies.end(), []( const Actor & enemy ) { return enemy.isBoss && enemy.isAlive() && enemy.isAwake; } );
+    playMusic( world, isBoss );
+}

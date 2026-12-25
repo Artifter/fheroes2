@@ -30,7 +30,6 @@
 #include "audio_manager.h"
 #include "castle.h"
 #include "direction.h"
-#include "dungeon.h"
 #include "game.h"
 #include "game_delays.h"
 #include "game_interface.h"
@@ -237,10 +236,6 @@ bool Heroes::_moveStep( const bool jumpToNextTile )
         // It is possible that the hero in the new position will be attacked and lose the battle before he can perform the action
         if ( isActive() ) {
             Action( nextStepIndex );
-        }
-
-        if ( Dungeon::isActive() && isActive() ) {
-            Dungeon::onHeroMoved( *this );
         }
     };
 

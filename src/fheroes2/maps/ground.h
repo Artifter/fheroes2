@@ -43,8 +43,6 @@ namespace Maps
             DIRT = 0x0040,
             GRASS = 0x0080,
             WATER = 0x0100,
-            // Impassable dungeon wall. It is intentionally not a part of ALL.
-            STONE_WALL = 0x0200,
             ALL = DESERT | SNOW | SWAMP | WASTELAND | BEACH | LAVA | DIRT | GRASS
         };
 
@@ -60,10 +58,7 @@ namespace Maps
             DIRT_START_IMAGE_INDEX = 321U,
             WASTELAND_START_IMAGE_INDEX = 361U,
             BEACH_START_IMAGE_INDEX = 415U,
-            // These two do not exist in GROUND32.TIL. The wall image is chosen while rendering, see redrawStoneWall().
-            STONE_WALL_IMAGE_INDEX = 432U,
-            SECRET_WALL_IMAGE_INDEX = 433U,
-            MAX_IMAGE_INDEX = 434U
+            MAX_IMAGE_INDEX = 432U
         };
 
         // Returns index of first ground image in GROUND32.TIL

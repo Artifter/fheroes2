@@ -727,9 +727,6 @@ public:
 
     void resetHeroSprite();
 
-    // Forgets everything related to the adventure map and puts the hero to the given position. Call it when a hero is transferred to another map.
-    void resetMapState( const fheroes2::Point & position );
-
     // Update French language-specific characters to match CP1252.
     // Call this method only when loading maps made with original French editor.
     void fixFrenchCharactersInName();

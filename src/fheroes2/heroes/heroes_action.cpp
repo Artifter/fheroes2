@@ -34,7 +34,6 @@
 #include <string>
 #include <tuple>
 #include <utility>
-#include <map>
 #include <vector>
 
 #include "ai_hero_action.h"
@@ -48,7 +47,6 @@
 #include "color.h"
 #include "dialog.h"
 #include "direction.h"
-#include "dungeon.h"
 #include "game.h"
 #include "game_assets.h"
 #include "game_auto_playtest.h"
@@ -361,8 +359,7 @@ namespace
 
         bool destroy = false;
 
-        // Nobody joins or runs away in the dungeon.
-        const NeutralMonsterJoiningCondition join = Dungeon::isActive() ? NeutralMonsterJoiningCondition{} : Army::GetJoinSolution( hero, tile, troop );
+        const NeutralMonsterJoiningCondition join = Army::GetJoinSolution( hero, tile, troop );
 
         if ( join.reason == NeutralMonsterJoiningCondition::Reason::Alliance ) {
             if ( hero.GetArmy().CanJoinTroop( troop ) ) {
@@ -445,16 +442,10 @@ namespace
 
             Army army( tile );
 
-            const std::map<int32_t, uint32_t> creaturesBeforeBattle = Dungeon::countCreatures( hero.GetArmy() );
-
             const Battle::Result res = Battle::Loader( hero.GetArmy(), army, dst_index );
 
             // Hero' spell points and army could have changed. Update heroes icons and status area.
             I.renderWithFadeInOrPlanRender( Interface::REDRAW_HEROES | Interface::REDRAW_BUTTONS | Interface::REDRAW_STATUS );
-
-            if ( Dungeon::isActive() ) {
-                Dungeon::onBattleFinished( hero, creaturesBeforeBattle, troop.GetMultiName(), res.isAttackerWin() );
-            }
 
             if ( res.isAttackerWin() ) {
                 hero.IncreaseExperience( res.getAttackerExperience() );
@@ -1529,10 +1520,6 @@ namespace
             fheroes2::showStandardTextMessage( std::move( title ), std::move( msg ), Dialog::OK, elementUI );
 
             hero.IncreaseMovePoints( move );
-        }
-
-        if ( objectType == MP2::OBJ_TEMPLE && Dungeon::isActive() ) {
-            Dungeon::onTempleVisited( hero );
         }
     }
 
@@ -4473,12 +4460,6 @@ void Heroes::Action( const int tileIndex )
         break;
 
     case MP2::OBJ_ABANDONED_MINE:
-        if ( Dungeon::isActive() ) {
-            // These are the stairs to the next floor.
-            Dungeon::onStairsVisited( *this );
-            break;
-        }
-
         ActionToAbandonedMine( *this, objectType, tileIndex );
         break;
 
