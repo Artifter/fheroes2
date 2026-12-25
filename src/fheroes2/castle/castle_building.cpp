@@ -348,9 +348,8 @@ namespace
 
         // The original Wizard's castle "bay" is not actually a bay, but a river flowing through a gorge in the wastelands,
         // which must be animated, even if the castle itself is not located on the seashore.
-        // The Neutral castle uses the Wizard castle images as placeholders.
-        else if ( castleRace == Race::WZRD || castleRace == Race::NEUT ) {
-            const int32_t riverIcnId = ( castleRace == Race::WZRD ) ? ICN::TWNZEXT0 : ICN::NEUTRAL_CASTLE_RIVER;
+        else if ( castleRace == Race::WZRD ) {
+            const int32_t riverIcnId = ICN::TWNZEXT0;
             const uint32_t riverExtraIndex = 1 + animationIndex % 5;
 
             // The river is already present on the background so there is no need to draw its sprite (image index 0).
@@ -360,9 +359,10 @@ namespace
 
         const uint32_t fadingInBuildingId = fadeBuilding.getBuilding();
 
-        // Bay animation. We have a special case for the Barbarian's castle:
+        // Bay animation. We have a special case for the Barbarian's and Neutral castles:
         // the bay should always be drawn when the castle has sea access even if the Shipyard is built.
-        if ( fadingInBuildingId == BUILD_SHIPYARD || ( castle.HasSeaAccess() && ( castleRace == Race::BARB || !castle.isBuild( BUILD_SHIPYARD ) ) ) ) {
+        if ( fadingInBuildingId == BUILD_SHIPYARD
+             || ( castle.HasSeaAccess() && ( castleRace == Race::BARB || castleRace == Race::NEUT || !castle.isBuild( BUILD_SHIPYARD ) ) ) ) {
             int bayIcnId = 0;
             const uint32_t bayExtraIndex = 1 + animationIndex % 5;
 

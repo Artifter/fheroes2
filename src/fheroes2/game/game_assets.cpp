@@ -750,14 +750,10 @@ namespace
     int getNeutralCastlePlaceholderIcnId( const int id )
     {
         switch ( id ) {
-        case ICN::NEUTRAL_CASTLE_BACKGROUND:
-            return ICN::TOWNBKG4;
         case ICN::NEUTRAL_CASTLE_BATTLEFIELD_BACKGROUND:
             return ICN::CASTBKGZ;
         case ICN::NEUTRAL_CASTLE_BATTLEFIELD_WALLS:
             return ICN::CASTLEZ;
-        case ICN::NEUTRAL_CASTLE_BAY:
-            return ICN::WIZARD_CASTLE_BAY;
         case ICN::NEUTRAL_CASTLE_BOAT:
             return ICN::TWNZBOAT;
         case ICN::NEUTRAL_CASTLE_BUILDING_ICONS:
@@ -794,8 +790,6 @@ namespace
             return ICN::TWNZMOAT;
         case ICN::NEUTRAL_CASTLE_RIGHT_TURRET:
             return ICN::TWNZRTUR;
-        case ICN::NEUTRAL_CASTLE_RIVER:
-            return ICN::TWNZEXT0;
         case ICN::NEUTRAL_CASTLE_SHIPYARD:
             return ICN::TWNZDOCK;
         case ICN::NEUTRAL_CASTLE_SPECIAL_BUILDING:
@@ -5663,6 +5657,22 @@ namespace
             }
             break;
         }
+        case ICN::NEUTRAL_CASTLE_BACKGROUND:
+            _icnVsSprite[id].resize( 1 );
+            fheroes2::h2d::readImage( "neutral_castle_background.image", _icnVsSprite[id][0] );
+            break;
+        case ICN::NEUTRAL_CASTLE_BAY: {
+            auto & images = _icnVsSprite[id];
+            images.resize( 6 );
+
+            fheroes2::h2d::readImage( "neutral_castle_bay.image", images[0] );
+
+            // The rest of images contain only the water animation.
+            for ( size_t i = 1; i < images.size(); ++i ) {
+                fheroes2::h2d::readImage( "neutral_castle_bay_animation_" + std::to_string( i - 1 ) + ".image", images[i] );
+            }
+            break;
+        }
         case ICN::NEUTRAL_CASTLE_CASTLE: {
             const int originalIcnId = getNeutralCastlePlaceholderIcnId( id );
             CopyICNWithPalette( id, originalIcnId, PAL::PaletteType::GRAY );
@@ -5680,10 +5690,8 @@ namespace
             }
             break;
         }
-        case ICN::NEUTRAL_CASTLE_BACKGROUND:
         case ICN::NEUTRAL_CASTLE_BATTLEFIELD_BACKGROUND:
         case ICN::NEUTRAL_CASTLE_BATTLEFIELD_WALLS:
-        case ICN::NEUTRAL_CASTLE_BAY:
         case ICN::NEUTRAL_CASTLE_BOAT:
         case ICN::NEUTRAL_CASTLE_BUILDING_ICONS:
         case ICN::NEUTRAL_CASTLE_CAPTAIN_ICONS:
@@ -5701,7 +5709,6 @@ namespace
         case ICN::NEUTRAL_CASTLE_MARKETPLACE:
         case ICN::NEUTRAL_CASTLE_MOAT:
         case ICN::NEUTRAL_CASTLE_RIGHT_TURRET:
-        case ICN::NEUTRAL_CASTLE_RIVER:
         case ICN::NEUTRAL_CASTLE_SHIPYARD:
         case ICN::NEUTRAL_CASTLE_SPECIAL_BUILDING:
         case ICN::NEUTRAL_CASTLE_STATUE:

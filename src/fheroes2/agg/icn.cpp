@@ -276,7 +276,6 @@ uint32_t ICN::getAnimatedIcnIndex( const int icnId, const uint32_t startIndex, c
     case TWNSEXT0:
     case TWNWEXT0:
     case TWNZEXT0:
-    case NEUTRAL_CASTLE_RIVER:
     case TWNBCAPT:
     case TWNBDW_3:
     case TWNBDW_4:
