@@ -38,19 +38,35 @@ namespace Race
         NECR = 0x20,
         MULT = 0x40,
         RAND = 0x80,
-        ALL = KNGT | BARB | SORC | WRLK | WZRD | NECR
+        // The Neutral faction: a playable race with its own castle whose dwellings are populated by neutral creatures.
+        // Do not confuse it with NONE which means that there is no race at all.
+        NEUT = 0x100,
+
+        // The races which have their own hero class. The Neutral race has its own castle but it has to hire heroes of other races.
+        ALL_WITH_HEROES = KNGT | BARB | SORC | WRLK | WZRD | NECR,
+        ALL = ALL_WITH_HEROES | NEUT
     };
 
     const char * String( int race );
     const char * DoubleLinedString( int race );
-    int Rand();
 
-    uint8_t IndexToRace( const int index );
+    // Returns any of the playable races.
+    int Rand();
+    // Returns any of the races which have their own hero class.
+    int getRandomHeroRace();
+
+    bool hasOwnHeroes( const int race );
+
+    int IndexToRace( const int index );
 
     uint32_t getRaceIcnIndex( const int race, const bool isActivePlayer );
 
     int getNextRace( const int race );
     int getPreviousRace( const int race );
+
+    // These functions are similar to the functions above but they skip races which do not have their own hero class.
+    int getNextHeroRace( const int race );
+    int getPreviousHeroRace( const int race );
 
     bool isMagicalRace( const int race );
     bool isEvilRace( const int race );

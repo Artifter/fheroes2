@@ -183,6 +183,9 @@ namespace MUS
             return WIZARD_CASTLE;
         case Race::NECR:
             return NECROMANCER_CASTLE;
+        case Race::NEUT:
+            // TODO: the Neutral castle does not have its own music theme so the Wizard castle theme is used as a placeholder.
+            return WIZARD_CASTLE;
         default:
             // Did you add a new race? Add an appropriate music theme for it!
             assert( 0 );

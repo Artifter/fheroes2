@@ -591,7 +591,8 @@ bool World::LoadMapMP2( const std::string & filename, const bool isOriginalMp2Fi
                     const Kingdom & kingdom = GetKingdom( colorRace.first );
 
                     if ( colorRace.second == Race::RAND && colorRace.first != PlayerColor::NONE ) {
-                        colorRace.second = kingdom.GetRace();
+                        // Some races do not have their own heroes.
+                        colorRace.second = Race::hasOwnHeroes( kingdom.GetRace() ) ? kingdom.GetRace() : Race::getRandomHeroRace();
                     }
 
                     // Check if the kingdom has exceeded the limit on hired heroes
@@ -812,7 +813,7 @@ bool World::loadResurrectionMap( const std::string & filename )
                         const Kingdom & kingdom = GetKingdom( color );
                         assert( kingdom.GetColor() == color );
 
-                        race = static_cast<uint8_t>( kingdom.GetRace() );
+                        race = kingdom.GetRace();
                     }
                 }
 
@@ -864,7 +865,8 @@ bool World::loadResurrectionMap( const std::string & filename )
 
                 // Set race for random hero according to the kingdom's race.
                 if ( heroInfo.race == Race::RAND ) {
-                    heroInfo.race = static_cast<uint8_t>( kingdom.GetRace() );
+                    // Some races do not have their own heroes.
+                    heroInfo.race = static_cast<uint8_t>( Race::hasOwnHeroes( kingdom.GetRace() ) ? kingdom.GetRace() : Race::getRandomHeroRace() );
                 }
 
                 // Check if the kingdom has exceeded the limit on hired heroes
@@ -999,7 +1001,7 @@ bool World::loadResurrectionMap( const std::string & filename )
                     const PlayerColor color = PlayerColor::NONE;
 
                     if ( heroInfo.race == Race::RAND ) {
-                        heroInfo.race = static_cast<uint8_t>( Race::Rand() );
+                        heroInfo.race = static_cast<uint8_t>( Race::getRandomHeroRace() );
                     }
 
                     Heroes * hero = GetHeroForHire( heroInfo.race );

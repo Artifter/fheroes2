@@ -107,7 +107,7 @@ namespace
     constexpr uint16_t minimumSupportedVersion{ 2 };
 
     // Change the version when there is a need to expand map format functionality.
-    constexpr uint16_t currentSupportedVersion{ 14 };
+    constexpr uint16_t currentSupportedVersion{ 15 };
 
     void convertFromV2ToV3( Maps::Map_Format::MapFormat & map )
     {
@@ -475,8 +475,22 @@ namespace
             return false;
         }
 
-        stream >> map.isCampaign >> map.difficulty >> map.availablePlayerColors >> map.humanPlayerColors >> map.computerPlayerColors >> map.alliances >> map.playerRace
-            >> map.victoryConditionType >> map.isVictoryConditionApplicableForAI >> map.allowNormalVictory >> map.victoryConditionMetadata >> map.lossConditionType
+        stream >> map.isCampaign >> map.difficulty >> map.availablePlayerColors >> map.humanPlayerColors >> map.computerPlayerColors >> map.alliances;
+
+        static_assert( minimumSupportedVersion <= 14, "Remove this check." );
+        if ( map.version < 15 ) {
+            // Before version 15 the Neutral race did not exist so all races were able to fit into 1 byte.
+            std::array<uint8_t, 6> races{ 0 };
+            stream >> races;
+
+            static_assert( std::tuple_size_v<decltype( races )> == std::tuple_size_v<decltype( map.playerRace )> );
+            std::copy( races.begin(), races.end(), map.playerRace.begin() );
+        }
+        else {
+            stream >> map.playerRace;
+        }
+
+        stream >> map.victoryConditionType >> map.isVictoryConditionApplicableForAI >> map.allowNormalVictory >> map.victoryConditionMetadata >> map.lossConditionType
             >> map.lossConditionMetadata >> map.width;
 
         if ( map.width <= 0 ) {

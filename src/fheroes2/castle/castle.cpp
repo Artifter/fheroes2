@@ -447,6 +447,9 @@ void Castle::_postLoad()
     case Race::NECR:
         _constructedBuildings &= ~( DWELLING_UPGRADE6 | DWELLING_UPGRADE7 );
         break;
+    case Race::NEUT:
+        _constructedBuildings &= ~( DWELLING_UPGRADE2 | DWELLING_UPGRADE3 | DWELLING_UPGRADE4 | DWELLING_UPGRADE5 | DWELLING_UPGRADE6 | DWELLING_UPGRADE7 );
+        break;
     default:
         break;
     }
@@ -1190,23 +1193,23 @@ BuildingStatus Castle::CheckBuyBuilding( const uint32_t build ) const
 
     switch ( build ) {
     case DWELLING_UPGRADE2:
-        if ( ( Race::WRLK | Race::WZRD ) & _race )
+        if ( ( Race::WRLK | Race::WZRD | Race::NEUT ) & _race )
             return BuildingStatus::UNKNOWN_UPGRADE;
         break;
     case DWELLING_UPGRADE3:
-        if ( ( Race::BARB | Race::WRLK ) & _race )
+        if ( ( Race::BARB | Race::WRLK | Race::NEUT ) & _race )
             return BuildingStatus::UNKNOWN_UPGRADE;
         break;
     case DWELLING_UPGRADE4:
-        if ( Race::WZRD & _race )
+        if ( ( Race::WZRD | Race::NEUT ) & _race )
             return BuildingStatus::UNKNOWN_UPGRADE;
         break;
     case DWELLING_UPGRADE5:
-        if ( ( Race::SORC | Race::WRLK ) & _race )
+        if ( ( Race::SORC | Race::WRLK | Race::NEUT ) & _race )
             return BuildingStatus::UNKNOWN_UPGRADE;
         break;
     case DWELLING_UPGRADE6:
-        if ( ( Race::BARB | Race::SORC | Race::NECR ) & _race )
+        if ( ( Race::BARB | Race::SORC | Race::NECR | Race::NEUT ) & _race )
             return BuildingStatus::UNKNOWN_UPGRADE;
         break;
     case DWELLING_UPGRADE7:
@@ -1396,6 +1399,9 @@ void Castle::DrawImageCastle( const fheroes2::Point & pt ) const
     case Race::NECR:
         index = 160;
         break;
+    case Race::NEUT:
+        index = 192;
+        break;
     default:
         break;
     }
@@ -1440,6 +1446,8 @@ int Castle::GetICNBoat( const int race )
         return ICN::TWNWBOAT;
     case Race::WZRD:
         return ICN::TWNZBOAT;
+    case Race::NEUT:
+        return ICN::NEUTRAL_CASTLE_BOAT;
     default:
         break;
     }
@@ -1801,6 +1809,58 @@ int Castle::GetICNBuilding( const uint32_t buildingType, const int race )
             return ICN::TWNZDW_5;
         case DWELLING_UPGRADE6:
             return ICN::TWNZUP_5;
+        default:
+            break;
+        }
+    }
+    else if ( Race::NEUT == race ) {
+        switch ( buildingType ) {
+        case BUILD_CASTLE:
+            return ICN::NEUTRAL_CASTLE_CASTLE;
+        case BUILD_TENT:
+            return ICN::NEUTRAL_CASTLE_TENT;
+        case BUILD_SPEC:
+            return ICN::NEUTRAL_CASTLE_SPECIAL_BUILDING;
+        case BUILD_CAPTAIN:
+            return ICN::NEUTRAL_CASTLE_CAPTAIN_QUARTERS;
+        case BUILD_WEL2:
+            return ICN::NEUTRAL_CASTLE_HORDE_BUILDING;
+        case BUILD_LEFTTURRET:
+            return ICN::NEUTRAL_CASTLE_LEFT_TURRET;
+        case BUILD_RIGHTTURRET:
+            return ICN::NEUTRAL_CASTLE_RIGHT_TURRET;
+        case BUILD_MOAT:
+            return ICN::NEUTRAL_CASTLE_MOAT;
+        case BUILD_MARKETPLACE:
+            return ICN::NEUTRAL_CASTLE_MARKETPLACE;
+        case BUILD_THIEVESGUILD:
+            return ICN::NEUTRAL_CASTLE_THIEVES_GUILD;
+        case BUILD_TAVERN:
+            return ICN::NEUTRAL_CASTLE_TAVERN;
+        case BUILD_WELL:
+            return ICN::NEUTRAL_CASTLE_WELL;
+        case BUILD_STATUE:
+            return ICN::NEUTRAL_CASTLE_STATUE;
+        case BUILD_SHIPYARD:
+            return ICN::NEUTRAL_CASTLE_SHIPYARD;
+        case BUILD_MAGEGUILD1:
+        case BUILD_MAGEGUILD2:
+        case BUILD_MAGEGUILD3:
+        case BUILD_MAGEGUILD4:
+        case BUILD_MAGEGUILD5:
+            return ICN::NEUTRAL_CASTLE_MAGE_GUILD;
+        case DWELLING_MONSTER1:
+            return ICN::NEUTRAL_CASTLE_DWELLING_1;
+        case DWELLING_MONSTER2:
+            return ICN::NEUTRAL_CASTLE_DWELLING_2;
+        case DWELLING_MONSTER3:
+            return ICN::NEUTRAL_CASTLE_DWELLING_3;
+        case DWELLING_MONSTER4:
+            return ICN::NEUTRAL_CASTLE_DWELLING_4;
+        case DWELLING_MONSTER5:
+            return ICN::NEUTRAL_CASTLE_DWELLING_5;
+        case DWELLING_MONSTER6:
+            return ICN::NEUTRAL_CASTLE_DWELLING_6;
         default:
             break;
         }

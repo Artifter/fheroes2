@@ -56,6 +56,8 @@ namespace
             return ICN::PORT0094;
         case Race::NECR:
             return ICN::PORT0095;
+        case Race::NEUT:
+            return ICN::NEUTRAL_CAPTAIN_PORTRAIT;
         default:
             return -1;
         }
@@ -76,6 +78,8 @@ namespace
             return { 42, 10 };
         case Race::NECR:
             return { 42, 9 };
+        case Race::NEUT:
+            return { 42, 10 };
         default:
             return {};
         }
@@ -227,6 +231,8 @@ fheroes2::Sprite Captain::GetPortrait( const PortraitType type ) const
             return Assets::getImage( ICN::MINICAPT, 4 );
         case Race::NECR:
             return Assets::getImage( ICN::MINICAPT, 5 );
+        case Race::NEUT:
+            return Assets::getImage( ICN::MINICAPT, 6 );
         default:
             break;
         }

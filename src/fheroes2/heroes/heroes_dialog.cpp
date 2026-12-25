@@ -677,11 +677,11 @@ int Heroes::OpenDialog( const bool readonly, const bool fade, const bool disable
                 assert( !needRedraw );
                 message = _( "Click to change class." );
                 if ( le.MouseClickLeft() || le.isMouseWheelDown() ) {
-                    _race = Race::getNextRace( _race );
+                    _race = Race::getNextHeroRace( _race );
                     needRedraw = true;
                 }
                 else if ( le.MouseClickRight() || le.isMouseWheelUp() ) {
-                    _race = Race::getPreviousRace( _race );
+                    _race = Race::getPreviousHeroRace( _race );
                     needRedraw = true;
                 }
 

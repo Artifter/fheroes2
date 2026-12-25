@@ -648,6 +648,35 @@ namespace
         return nullptr;
     }
 
+    const char * getNeutralBuildingName( const BuildingType buildingId )
+    {
+        // Most of dwellings are named after the Adventure Map objects where these creatures live.
+        switch ( buildingId ) {
+        case BUILD_SPEC:
+            return _( "Bazaar" );
+        case BUILD_WEL2:
+            return _( "Hideout" );
+        case DWELLING_MONSTER1:
+            return _( "Wagon Camp" );
+        case DWELLING_MONSTER2:
+            return _( "Desert Tent" );
+        case DWELLING_MONSTER3:
+            return _( "Barrow Mounds" );
+        case DWELLING_MONSTER4:
+            return _( "Fire Altar" );
+        case DWELLING_MONSTER5:
+            return _( "Ruins" );
+        case DWELLING_MONSTER6:
+            return _( "Genie Lamp" );
+        default:
+            break;
+        }
+
+        // Did you add a new building?
+        assert( 0 );
+        return nullptr;
+    }
+
     const char * getRandomBuildingName( const BuildingType buildingId )
     {
         switch ( buildingId ) {
@@ -784,6 +813,22 @@ namespace
         return nullptr;
     }
 
+    const char * getNeutralBuildingDescription( const BuildingType buildingId )
+    {
+        switch ( buildingId ) {
+        case BUILD_SPEC:
+            return _( "The Bazaar increases the income of the town by %{count} gold per day." );
+        case BUILD_WEL2:
+            return _( "The Hideout increases production of Rogues by %{count} per week." );
+        default:
+            break;
+        }
+
+        // Did you add a new building?
+        assert( 0 );
+        return nullptr;
+    }
+
     const char * getRandomBuildingDescription( const BuildingType buildingId )
     {
         switch ( buildingId ) {
@@ -823,6 +868,9 @@ namespace fheroes2
             return getWizardBuildingArea( buildingId );
         case Race::NECR:
             return getNecromancerBuildingArea( buildingId );
+        case Race::NEUT:
+            // TODO: the Neutral castle uses the Wizard castle images as placeholders. Create its own areas once its own images are ready.
+            return getWizardBuildingArea( buildingId );
         default:
             break;
         }
@@ -893,6 +941,8 @@ namespace fheroes2
             return getWizardBuildingName( buildingId );
         case Race::NECR:
             return getNecromancerBuildingName( buildingId );
+        case Race::NEUT:
+            return getNeutralBuildingName( buildingId );
         case Race::RAND:
             return getRandomBuildingName( buildingId );
         default:
@@ -965,6 +1015,8 @@ namespace fheroes2
             return getWizardBuildingDescription( buildingId );
         case Race::NECR:
             return getNecromancerBuildingDescription( buildingId );
+        case Race::NEUT:
+            return getNeutralBuildingDescription( buildingId );
         case Race::RAND:
             return getRandomBuildingDescription( buildingId );
         default:
@@ -1072,6 +1124,10 @@ namespace fheroes2
                 break;
             }
         }
+        else if ( race == Race::NEUT ) {
+            // Neutral creatures do not have upgrades.
+            return buildingId;
+        }
         else if ( race == Race::RAND ) {
             switch ( buildingId ) {
             case DWELLING_MONSTER2:
@@ -1112,6 +1168,7 @@ namespace fheroes2
             case Race::WZRD:
             case Race::WRLK:
             case Race::NECR:
+            case Race::NEUT:
                 requirement |= DWELLING_MONSTER1;
                 break;
 
@@ -1137,6 +1194,7 @@ namespace fheroes2
             case Race::WZRD:
             case Race::WRLK:
             case Race::NECR:
+            case Race::NEUT:
                 requirement |= DWELLING_MONSTER1;
                 break;
 
@@ -1163,6 +1221,7 @@ namespace fheroes2
 
             case Race::WZRD:
             case Race::WRLK:
+            case Race::NEUT:
                 requirement |= DWELLING_MONSTER2;
                 break;
 
@@ -1190,6 +1249,7 @@ namespace fheroes2
                 break;
 
             case Race::WRLK:
+            case Race::NEUT:
                 requirement |= DWELLING_MONSTER3;
                 break;
 
@@ -1224,6 +1284,7 @@ namespace fheroes2
 
             case Race::WRLK:
             case Race::WZRD:
+            case Race::NEUT:
                 requirement |= DWELLING_MONSTER4;
                 requirement |= DWELLING_MONSTER5;
                 break;
@@ -1565,6 +1626,8 @@ namespace fheroes2
             priorities.emplace_back( DWELLING_UPGRADE7 );
             priorities.emplace_back( BUILD_WELL );
             break;
+        case Race::NEUT:
+            // TODO: the Neutral castle uses the Wizard castle images as placeholders. Create its own order once its own images are ready.
         case Race::WZRD:
             priorities.emplace_back( DWELLING_MONSTER6 );
             priorities.emplace_back( DWELLING_UPGRADE6 );

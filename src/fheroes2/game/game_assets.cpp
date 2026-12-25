@@ -746,6 +746,100 @@ namespace
         }
     }
 
+    // The Neutral castle does not have its own images. As placeholders we are using the Wizard castle images in gray color.
+    int getNeutralCastlePlaceholderIcnId( const int id )
+    {
+        switch ( id ) {
+        case ICN::NEUTRAL_CASTLE_BACKGROUND:
+            return ICN::TOWNBKG4;
+        case ICN::NEUTRAL_CASTLE_BATTLEFIELD_BACKGROUND:
+            return ICN::CASTBKGZ;
+        case ICN::NEUTRAL_CASTLE_BATTLEFIELD_WALLS:
+            return ICN::CASTLEZ;
+        case ICN::NEUTRAL_CASTLE_BAY:
+            return ICN::WIZARD_CASTLE_BAY;
+        case ICN::NEUTRAL_CASTLE_BOAT:
+            return ICN::TWNZBOAT;
+        case ICN::NEUTRAL_CASTLE_BUILDING_ICONS:
+            return ICN::CSTLWZRD;
+        case ICN::NEUTRAL_CASTLE_CAPTAIN_ICONS:
+            return ICN::CSTLCAPZ;
+        case ICN::NEUTRAL_CASTLE_CAPTAIN_QUARTERS:
+            return ICN::TWNZCAPT;
+        case ICN::NEUTRAL_CASTLE_CASTLE:
+            return ICN::TWNZCSTL;
+        case ICN::NEUTRAL_CASTLE_DWELLING_1:
+            return ICN::TWNZDW_0;
+        case ICN::NEUTRAL_CASTLE_DWELLING_2:
+            return ICN::TWNZDW_1;
+        case ICN::NEUTRAL_CASTLE_DWELLING_3:
+            return ICN::TWNZDW_2;
+        case ICN::NEUTRAL_CASTLE_DWELLING_4:
+            return ICN::TWNZDW_3;
+        case ICN::NEUTRAL_CASTLE_DWELLING_5:
+            return ICN::TWNZDW_4;
+        case ICN::NEUTRAL_CASTLE_DWELLING_6:
+            return ICN::TWNZDW_5;
+        case ICN::NEUTRAL_CASTLE_HORDE_BUILDING:
+            return ICN::TWNZWEL2;
+        case ICN::NEUTRAL_CASTLE_LEFT_TURRET:
+            return ICN::TWNZLTUR;
+        case ICN::NEUTRAL_CASTLE_MAGE_GUILD:
+            return ICN::TWNZMAGE;
+        case ICN::NEUTRAL_CASTLE_MAGE_GUILD_WINDOW:
+            return ICN::MAGEGLDZ;
+        case ICN::NEUTRAL_CASTLE_MARKETPLACE:
+            return ICN::TWNZMARK;
+        case ICN::NEUTRAL_CASTLE_MOAT:
+            return ICN::TWNZMOAT;
+        case ICN::NEUTRAL_CASTLE_RIGHT_TURRET:
+            return ICN::TWNZRTUR;
+        case ICN::NEUTRAL_CASTLE_RIVER:
+            return ICN::TWNZEXT0;
+        case ICN::NEUTRAL_CASTLE_SHIPYARD:
+            return ICN::TWNZDOCK;
+        case ICN::NEUTRAL_CASTLE_SPECIAL_BUILDING:
+            return ICN::TWNZSPEC;
+        case ICN::NEUTRAL_CASTLE_STATUE:
+            return ICN::TWNZSTAT;
+        case ICN::NEUTRAL_CASTLE_TAVERN:
+            return ICN::TWNZTVRN;
+        case ICN::NEUTRAL_CASTLE_TENT:
+            return ICN::TWNZTENT;
+        case ICN::NEUTRAL_CASTLE_THIEVES_GUILD:
+            return ICN::TWNZTHIE;
+        case ICN::NEUTRAL_CASTLE_WELL:
+            return ICN::TWNZWELL;
+        case ICN::NEUTRAL_CAPTAIN_BATTLE:
+            return ICN::CMBTCAPZ;
+        case ICN::NEUTRAL_CAPTAIN_PORTRAIT:
+            return ICN::PORT0094;
+        default:
+            break;
+        }
+
+        // Did you add a new Neutral castle image? Add the logic above!
+        assert( 0 );
+        return ICN::UNKNOWN;
+    }
+
+    // Add new images to the image set by making gray copies of the existing images of this set.
+    void addGrayImages( std::vector<fheroes2::Sprite> & images, const size_t startIndex, const size_t count )
+    {
+        assert( startIndex + count <= images.size() );
+
+        const std::vector<uint8_t> & palette = PAL::GetPalette( PAL::PaletteType::GRAY );
+
+        images.reserve( images.size() + count );
+
+        for ( size_t i = 0; i < count; ++i ) {
+            fheroes2::Sprite image = images[startIndex + i];
+            ApplyPalette( image, palette );
+
+            images.emplace_back( std::move( image ) );
+        }
+    }
+
     void generateDefaultImages( const int id )
     {
         switch ( id ) {
@@ -2882,6 +2976,18 @@ namespace
                 const fheroes2::Text text( "? ? ?", fheroes2::FontType::normalWhite() );
                 text.draw( ( _icnVsSprite[id][25].width() - text.width() ) / 2, 6, _icnVsSprite[id][25] );
                 text.draw( ( _icnVsSprite[id][26].width() - text.width() ) / 2, 6, _icnVsSprite[id][26] );
+
+                // Add placeholders for the Neutral castle and town icons.
+                addGrayImages( _icnVsSprite[id], 13, 1 );
+                addGrayImages( _icnVsSprite[id], 19, 1 );
+            }
+            break;
+        case ICN::OBJNTOWN:
+        case ICN::OBJNTWSH:
+            // These image sets contain 16 images for a castle and 16 images for a town for each of 6 original races.
+            if ( _icnVsSprite[id].size() == 6 * 32 ) {
+                // Add placeholders for the Neutral castle and town: gray Wizard castle and town.
+                addGrayImages( _icnVsSprite[id], 4 * 32, 32 );
             }
             break;
         case ICN::TOWNBKG2:
@@ -3544,6 +3650,10 @@ namespace
                     original.image()[82] = 244;
                 }
             }
+            if ( _icnVsSprite[id].size() == 6 ) {
+                // Add a placeholder for the Neutral captain.
+                addGrayImages( _icnVsSprite[id], 4, 1 );
+            }
             break;
         case ICN::PORT0013:
             // Jezebel has two bad pixels.
@@ -3987,6 +4097,10 @@ namespace
                 Copy( images[i + 3], 15, 8, humanOrAiImage, 27, 8, 31, 30 );
                 Blit( temp, humanOrAiImage, 4, 5 );
             }
+
+            // Add placeholders for the Neutral race icons: active and inactive.
+            addGrayImages( images, 55, 1 );
+            addGrayImages( images, 74, 1 );
 
             break;
         }
@@ -5549,6 +5663,56 @@ namespace
             }
             break;
         }
+        case ICN::NEUTRAL_CASTLE_CASTLE: {
+            const int originalIcnId = getNeutralCastlePlaceholderIcnId( id );
+            CopyICNWithPalette( id, originalIcnId, PAL::PaletteType::GRAY );
+
+            // Castle flags are painted in player's color during rendering. Restore the original flag colors to make it possible.
+            const auto & originalImages = _icnVsSprite[originalIcnId];
+            auto & images = _icnVsSprite[id];
+            if ( images.size() == 6 && images[0].width() == 205 && images[0].height() == 106 ) {
+                for ( const fheroes2::Rect & roi : { fheroes2::Rect( 76, 7, 3, 3 ), fheroes2::Rect( 96, 7, 3, 3 ), fheroes2::Rect( 178, 11, 3, 3 ) } ) {
+                    fheroes2::Copy( originalImages[0], roi.x, roi.y, images[0], roi.x, roi.y, roi.width, roi.height );
+                }
+
+                // The rest of images contain only flags.
+                std::copy( originalImages.begin() + 1, originalImages.end(), images.begin() + 1 );
+            }
+            break;
+        }
+        case ICN::NEUTRAL_CASTLE_BACKGROUND:
+        case ICN::NEUTRAL_CASTLE_BATTLEFIELD_BACKGROUND:
+        case ICN::NEUTRAL_CASTLE_BATTLEFIELD_WALLS:
+        case ICN::NEUTRAL_CASTLE_BAY:
+        case ICN::NEUTRAL_CASTLE_BOAT:
+        case ICN::NEUTRAL_CASTLE_BUILDING_ICONS:
+        case ICN::NEUTRAL_CASTLE_CAPTAIN_ICONS:
+        case ICN::NEUTRAL_CASTLE_CAPTAIN_QUARTERS:
+        case ICN::NEUTRAL_CASTLE_DWELLING_1:
+        case ICN::NEUTRAL_CASTLE_DWELLING_2:
+        case ICN::NEUTRAL_CASTLE_DWELLING_3:
+        case ICN::NEUTRAL_CASTLE_DWELLING_4:
+        case ICN::NEUTRAL_CASTLE_DWELLING_5:
+        case ICN::NEUTRAL_CASTLE_DWELLING_6:
+        case ICN::NEUTRAL_CASTLE_HORDE_BUILDING:
+        case ICN::NEUTRAL_CASTLE_LEFT_TURRET:
+        case ICN::NEUTRAL_CASTLE_MAGE_GUILD:
+        case ICN::NEUTRAL_CASTLE_MAGE_GUILD_WINDOW:
+        case ICN::NEUTRAL_CASTLE_MARKETPLACE:
+        case ICN::NEUTRAL_CASTLE_MOAT:
+        case ICN::NEUTRAL_CASTLE_RIGHT_TURRET:
+        case ICN::NEUTRAL_CASTLE_RIVER:
+        case ICN::NEUTRAL_CASTLE_SHIPYARD:
+        case ICN::NEUTRAL_CASTLE_SPECIAL_BUILDING:
+        case ICN::NEUTRAL_CASTLE_STATUE:
+        case ICN::NEUTRAL_CASTLE_TAVERN:
+        case ICN::NEUTRAL_CASTLE_TENT:
+        case ICN::NEUTRAL_CASTLE_THIEVES_GUILD:
+        case ICN::NEUTRAL_CASTLE_WELL:
+        case ICN::NEUTRAL_CAPTAIN_BATTLE:
+        case ICN::NEUTRAL_CAPTAIN_PORTRAIT:
+            CopyICNWithPalette( id, getNeutralCastlePlaceholderIcnId( id ), PAL::PaletteType::GRAY );
+            break;
         case ICN::BOOK: {
             if ( _icnVsSprite[id].size() == 7 ) {
                 // Add straight spell book corner to indicate first and last page.

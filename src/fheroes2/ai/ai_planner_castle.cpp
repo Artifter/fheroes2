@@ -65,9 +65,9 @@ namespace
     const std::vector<BuildOrder> & GetIncomeStructures( int type )
     {
         static const std::vector<BuildOrder> standard = { { BUILD_CASTLE, 1 }, { BUILD_STATUE, 1 }, { BUILD_MARKETPLACE, 1 } };
-        static const std::vector<BuildOrder> warlock = { { BUILD_CASTLE, 1 }, { BUILD_STATUE, 1 }, { BUILD_MARKETPLACE, 1 }, { BUILD_SPEC, 1 } };
+        static const std::vector<BuildOrder> withSpecialBuilding = { { BUILD_CASTLE, 1 }, { BUILD_STATUE, 1 }, { BUILD_MARKETPLACE, 1 }, { BUILD_SPEC, 1 } };
 
-        return ( type == Race::WRLK ) ? warlock : standard;
+        return ( type == Race::WRLK || type == Race::NEUT ) ? withSpecialBuilding : standard;
     }
 
     const std::vector<BuildOrder> & GetBuildOrder( int type )

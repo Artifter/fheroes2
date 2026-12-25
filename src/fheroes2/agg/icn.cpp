@@ -235,6 +235,7 @@ uint32_t ICN::getAnimatedIcnIndex( const int icnId, const uint32_t startIndex, c
     case TWNSBOAT:
     case TWNWBOAT:
     case TWNZBOAT:
+    case NEUTRAL_CASTLE_BOAT:
         return 1 + currentFrameNumber % 9;
     case CMBTCAPB:
     case CMBTCAPK:
@@ -242,6 +243,7 @@ uint32_t ICN::getAnimatedIcnIndex( const int icnId, const uint32_t startIndex, c
     case CMBTCAPS:
     case CMBTCAPW:
     case CMBTCAPZ:
+    case NEUTRAL_CAPTAIN_BATTLE:
         return 1 + currentFrameNumber % 10;
     case CMBTHROB:
         return 1 + currentFrameNumber % 18;
@@ -267,12 +269,14 @@ uint32_t ICN::getAnimatedIcnIndex( const int icnId, const uint32_t startIndex, c
     case TWNSDOCK:
     case TWNWDOCK:
     case TWNZDOCK:
+    case NEUTRAL_CASTLE_SHIPYARD:
     case TWNBEXT0:
     case TWNKEXT0:
     case TWNNEXT0:
     case TWNSEXT0:
     case TWNWEXT0:
     case TWNZEXT0:
+    case NEUTRAL_CASTLE_RIVER:
     case TWNBCAPT:
     case TWNBDW_3:
     case TWNBDW_4:
@@ -303,9 +307,13 @@ uint32_t ICN::getAnimatedIcnIndex( const int icnId, const uint32_t startIndex, c
     case TWNWCSTL:
     case TWNWMOAT:
     case TWNZCSTL:
+    case NEUTRAL_CASTLE_CASTLE:
     case TWNZDW_0:
+    case NEUTRAL_CASTLE_DWELLING_1:
     case TWNZDW_2:
+    case NEUTRAL_CASTLE_DWELLING_3:
     case TWNZTHIE:
+    case NEUTRAL_CASTLE_THIEVES_GUILD:
     case TWNZUP_2:
         return 1 + currentFrameNumber % 5;
     case TWNBCSTL:
@@ -316,6 +324,7 @@ uint32_t ICN::getAnimatedIcnIndex( const int icnId, const uint32_t startIndex, c
     case TWNWDW_0:
     case TWNWWEL2:
     case TWNZTVRN:
+    case NEUTRAL_CASTLE_TAVERN:
         return 1 + currentFrameNumber % 6;
     case TWNKDW_4:
     case TWNKUP_4:
@@ -896,6 +905,8 @@ int ICN::getCaptainIcnId( const int race )
         return CSTLCAPW;
     case Race::WZRD:
         return CSTLCAPZ;
+    case Race::NEUT:
+        return NEUTRAL_CASTLE_CAPTAIN_ICONS;
     default:
         break;
     }
@@ -918,6 +929,8 @@ int ICN::getBuildingIcnId( const int race )
         return CSTLWRLK;
     case Race::WZRD:
         return CSTLWZRD;
+    case Race::NEUT:
+        return NEUTRAL_CASTLE_BUILDING_ICONS;
     default:
         break;
     }
@@ -940,6 +953,8 @@ int ICN::getCastleIcnId( const int race )
         return CASTLEW;
     case Race::WZRD:
         return CASTLEZ;
+    case Race::NEUT:
+        return NEUTRAL_CASTLE_BATTLEFIELD_WALLS;
     default:
         break;
     }

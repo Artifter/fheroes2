@@ -1265,7 +1265,8 @@ int Army::GetMoraleModificator( std::string * strs ) const
             ++result;
             if ( strs ) {
                 std::string str = _( "All %{race} troops +1" );
-                StringReplace( str, "%{race}", *races.begin() == Race::NONE ? _( "NeutralRaceTroops|Neutral" ) : Race::String( *races.begin() ) );
+                const int race = *races.begin();
+                StringReplace( str, "%{race}", ( race == Race::NEUT || race == Race::NONE ) ? _( "NeutralRaceTroops|Neutral" ) : Race::String( race ) );
                 strs->append( str );
                 *strs += '\n';
             }

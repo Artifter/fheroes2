@@ -1010,6 +1010,11 @@ Battle::OpponentSprite::OpponentSprite( const fheroes2::Rect & area, HeroBase * 
     case Race::NECR:
         _heroIcnId = isCaptain ? ICN::CMBTCAPN : ICN::CMBTHRON;
         break;
+    case Race::NEUT:
+        // The Neutral race does not have its own heroes.
+        assert( isCaptain );
+        _heroIcnId = ICN::NEUTRAL_CAPTAIN_BATTLE;
+        break;
     default:
         // Did you add a new faction? Add the logic here.
         assert( 0 );
@@ -1081,6 +1086,12 @@ fheroes2::Point Battle::OpponentSprite::GetCastPosition() const
     case Race::NECR:
         offset.x = isCaptain ? 5 : 13;
         offset.y = isCaptain ? 6 : -7;
+        break;
+    case Race::NEUT:
+        // The Neutral race does not have its own heroes.
+        assert( isCaptain );
+        offset.x = 5;
+        offset.y = 8;
         break;
     default:
         break;
@@ -2522,6 +2533,9 @@ void Battle::Interface::_redrawBattleGround()
             break;
         case Race::WZRD:
             castleBackgroundIcnId = ICN::CASTBKGZ;
+            break;
+        case Race::NEUT:
+            castleBackgroundIcnId = ICN::NEUTRAL_CASTLE_BATTLEFIELD_BACKGROUND;
             break;
         default:
             // Did you add a new race? Add the appropriate logic for it.

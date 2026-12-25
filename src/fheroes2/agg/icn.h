@@ -1138,6 +1138,41 @@ namespace ICN
 
         SHIP_BATTLEFIELD_UNDERWATER_BUBBLES,
 
+        // The Neutral castle images. At the moment all of them are placeholders: grayed out images of the Wizard castle.
+        // To replace a placeholder add a separate logic for the corresponding ID while generating images in game_assets.cpp file.
+        NEUTRAL_CASTLE_BACKGROUND,
+        NEUTRAL_CASTLE_BATTLEFIELD_BACKGROUND,
+        NEUTRAL_CASTLE_BATTLEFIELD_WALLS,
+        NEUTRAL_CASTLE_BAY,
+        NEUTRAL_CASTLE_BOAT,
+        NEUTRAL_CASTLE_BUILDING_ICONS,
+        NEUTRAL_CASTLE_CAPTAIN_ICONS,
+        NEUTRAL_CASTLE_CAPTAIN_QUARTERS,
+        NEUTRAL_CASTLE_CASTLE,
+        NEUTRAL_CASTLE_DWELLING_1,
+        NEUTRAL_CASTLE_DWELLING_2,
+        NEUTRAL_CASTLE_DWELLING_3,
+        NEUTRAL_CASTLE_DWELLING_4,
+        NEUTRAL_CASTLE_DWELLING_5,
+        NEUTRAL_CASTLE_DWELLING_6,
+        NEUTRAL_CASTLE_HORDE_BUILDING,
+        NEUTRAL_CASTLE_LEFT_TURRET,
+        NEUTRAL_CASTLE_MAGE_GUILD,
+        NEUTRAL_CASTLE_MAGE_GUILD_WINDOW,
+        NEUTRAL_CASTLE_MARKETPLACE,
+        NEUTRAL_CASTLE_MOAT,
+        NEUTRAL_CASTLE_RIGHT_TURRET,
+        NEUTRAL_CASTLE_RIVER,
+        NEUTRAL_CASTLE_SHIPYARD,
+        NEUTRAL_CASTLE_SPECIAL_BUILDING,
+        NEUTRAL_CASTLE_STATUE,
+        NEUTRAL_CASTLE_TAVERN,
+        NEUTRAL_CASTLE_TENT,
+        NEUTRAL_CASTLE_THIEVES_GUILD,
+        NEUTRAL_CASTLE_WELL,
+        NEUTRAL_CAPTAIN_BATTLE,
+        NEUTRAL_CAPTAIN_PORTRAIT,
+
         // IMPORTANT! Put any new entry just above this one.
         LASTICN
     };

@@ -85,6 +85,7 @@ namespace
     std::vector<fheroes2::Rect> getColorEffectiveAreas( const int32_t icnId, const uint32_t icnIndex )
     {
         switch ( icnId ) {
+        case ICN::NEUTRAL_CASTLE_CASTLE:
         case ICN::TWNZCSTL: {
             if ( icnIndex == 0 ) {
                 return { fheroes2::Rect( 76, 7, 3, 3 ), fheroes2::Rect( 96, 7, 3, 3 ), fheroes2::Rect( 178, 11, 3, 3 ) };
@@ -150,6 +151,7 @@ namespace
     bool isImagePlayerColorDependent( const int32_t icnId )
     {
         switch ( icnId ) {
+        case ICN::NEUTRAL_CASTLE_CASTLE:
         case ICN::TWNZCSTL:
         case ICN::TWNKCSTL:
         case ICN::TWNKDW_4:
@@ -182,6 +184,9 @@ namespace fheroes2
             return isCastle ? 13 : 19;
         case Race::NECR:
             return isCastle ? 14 : 20;
+        case Race::NEUT:
+            // These 2 images do not exist in the original assets.
+            return isCastle ? 27 : 28;
         case Race::RAND:
             // It is used in Editor to select random castle as a victory/loss special condition.
             return isCastle ? 25 : 26;

@@ -46,6 +46,7 @@ const char * Race::String( int race )
         return _( "Multi" );
     case Race::RAND:
         return _( "race|Random" );
+    case Race::NEUT:
     case Race::NONE:
         return _( "race|Neutral" );
     default:
@@ -76,6 +77,7 @@ const char * Race::DoubleLinedString( int race )
         return _( "doubleLinedRace|Multi" );
     case Race::RAND:
         return _( "doubleLinedRace|Random" );
+    case Race::NEUT:
     case Race::NONE:
         return _( "doubleLinedRace|Neutral" );
     default:
@@ -88,6 +90,16 @@ const char * Race::DoubleLinedString( int race )
 }
 
 int Race::Rand()
+{
+    // There are 6 races with their own heroes and the Neutral race.
+    if ( Rand::Get( 1, 7 ) == 7 ) {
+        return Race::NEUT;
+    }
+
+    return getRandomHeroRace();
+}
+
+int Race::getRandomHeroRace()
 {
     switch ( Rand::Get( 1, 6 ) ) {
     case 1:
@@ -107,6 +119,11 @@ int Race::Rand()
     return Race::NECR;
 }
 
+bool Race::hasOwnHeroes( const int race )
+{
+    return ( race & Race::ALL_WITH_HEROES ) != 0;
+}
+
 bool Race::isMagicalRace( const int race )
 {
     switch ( race ) {
@@ -117,6 +134,7 @@ bool Race::isMagicalRace( const int race )
     case WRLK:
     case WZRD:
     case NECR:
+    case NEUT:
         return true;
     default:
         assert( 0 );
@@ -136,6 +154,7 @@ bool Race::isEvilRace( const int race )
     case KNGT:
     case SORC:
     case WZRD:
+    case NEUT:
     case MULT:
     case RAND:
         return false;
@@ -147,8 +166,10 @@ bool Race::isEvilRace( const int race )
     return false;
 }
 
-uint8_t Race::IndexToRace( const int index )
+int Race::IndexToRace( const int index )
 {
+    // !!! IMPORTANT !!!
+    // These indices are stored in maps so they must never be changed. New races must be added to the end of this list.
     switch ( index ) {
     case 0:
         return Race::KNGT;
@@ -166,6 +187,8 @@ uint8_t Race::IndexToRace( const int index )
         return Race::MULT;
     case 7:
         return Race::RAND;
+    case 8:
+        return Race::NEUT;
     default:
         break;
     }
@@ -192,6 +215,9 @@ uint32_t Race::getRaceIcnIndex( const int race, const bool isActivePlayer )
         return isActivePlayer ? 57 : 76;
     case Race::RAND:
         return 58;
+    case Race::NEUT:
+        // These 2 images do not exist in the original assets.
+        return isActivePlayer ? 88 : 89;
     default:
         // Did you add a new race? Add the logic above!
         assert( 0 );
@@ -215,6 +241,8 @@ int Race::getNextRace( const int race )
     case Race::WZRD:
         return Race::NECR;
     case Race::NECR:
+        return Race::NEUT;
+    case Race::NEUT:
         return Race::RAND;
     case Race::RAND:
         return Race::KNGT;
@@ -241,12 +269,36 @@ int Race::getPreviousRace( const int race )
         return Race::WRLK;
     case Race::NECR:
         return Race::WZRD;
-    case Race::RAND:
+    case Race::NEUT:
         return Race::NECR;
+    case Race::RAND:
+        return Race::NEUT;
     default:
         // Did you add a new race? Add the logic above
         assert( 0 );
         break;
     }
     return Race::NONE;
+}
+
+int Race::getNextHeroRace( const int race )
+{
+    int nextRace = getNextRace( race );
+
+    while ( nextRace != Race::RAND && nextRace != Race::NONE && !hasOwnHeroes( nextRace ) ) {
+        nextRace = getNextRace( nextRace );
+    }
+
+    return nextRace;
+}
+
+int Race::getPreviousHeroRace( const int race )
+{
+    int previousRace = getPreviousRace( race );
+
+    while ( previousRace != Race::RAND && previousRace != Race::NONE && !hasOwnHeroes( previousRace ) ) {
+        previousRace = getPreviousRace( previousRace );
+    }
+
+    return previousRace;
 }

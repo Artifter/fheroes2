@@ -56,6 +56,8 @@ namespace
             return ICN::TOWNBKG4;
         case Race::NECR:
             return ICN::TOWNBKG5;
+        case Race::NEUT:
+            return ICN::NEUTRAL_CASTLE_BACKGROUND;
         default:
             // Have you added a new race? Add the logic for it!
             assert( 0 );
@@ -346,8 +348,9 @@ namespace
 
         // The original Wizard's castle "bay" is not actually a bay, but a river flowing through a gorge in the wastelands,
         // which must be animated, even if the castle itself is not located on the seashore.
-        else if ( castleRace == Race::WZRD ) {
-            const int32_t riverIcnId = ICN::TWNZEXT0;
+        // The Neutral castle uses the Wizard castle images as placeholders.
+        else if ( castleRace == Race::WZRD || castleRace == Race::NEUT ) {
+            const int32_t riverIcnId = ( castleRace == Race::WZRD ) ? ICN::TWNZEXT0 : ICN::NEUTRAL_CASTLE_RIVER;
             const uint32_t riverExtraIndex = 1 + animationIndex % 5;
 
             // The river is already present on the background so there is no need to draw its sprite (image index 0).
@@ -381,6 +384,9 @@ namespace
                 break;
             case Race::WZRD:
                 bayIcnId = ICN::WIZARD_CASTLE_BAY;
+                break;
+            case Race::NEUT:
+                bayIcnId = ICN::NEUTRAL_CASTLE_BAY;
                 break;
             default:
                 // Did you add a new race? Add the logic for it!

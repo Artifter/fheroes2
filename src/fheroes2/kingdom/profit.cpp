@@ -39,7 +39,7 @@ Funds ProfitConditions::FromBuilding( uint32_t building, int race )
     case BUILD_STATUE:
         return Funds( Cost{ 250, 0, 0, 0, 0, 0, 0 } );
     case BUILD_SPEC:
-        if ( race == Race::WRLK )
+        if ( race == Race::WRLK || race == Race::NEUT )
             return Funds( Cost{ 500, 0, 0, 0, 0, 0, 0 } );
         break;
     default:

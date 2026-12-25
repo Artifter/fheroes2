@@ -5950,6 +5950,11 @@ namespace
         // Random castle/town
         addTown( MP2::OBJ_RANDOM_CASTLE, 7, 0, 32, MP2::OBJ_ICN_TYPE_OBJNTWRD, MP2::OBJ_ICN_TYPE_OBJNTWRD, true );
         addTown( MP2::OBJ_RANDOM_TOWN, 7, 16, 16 + 32, MP2::OBJ_ICN_TYPE_OBJNTWRD, MP2::OBJ_ICN_TYPE_OBJNTWRD, false );
+
+        // Neutral castle/town. They are placed at the end to keep compatibility with the maps created before the Neutral race was added.
+        // Their images follow the images of 6 original races.
+        addTown( MP2::OBJ_CASTLE, 8, 6 * 32, 6 * 32, MP2::OBJ_ICN_TYPE_OBJNTOWN, MP2::OBJ_ICN_TYPE_OBJNTWSH, true );
+        addTown( MP2::OBJ_CASTLE, 8, 6 * 32 + 16, 6 * 32 + 16, MP2::OBJ_ICN_TYPE_OBJNTOWN, MP2::OBJ_ICN_TYPE_OBJNTWSH, false );
     }
 
     void populateMonsters( std::vector<Maps::ObjectInfo> & objects )

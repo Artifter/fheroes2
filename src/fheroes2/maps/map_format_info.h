@@ -370,7 +370,7 @@ namespace Maps::Map_Format
         std::vector<PlayerColorsSet> alliances;
 
         // Only 6 players are allowed per map.
-        std::array<uint8_t, 6> playerRace{ 0 };
+        std::array<uint16_t, 6> playerRace{ 0 };
 
         uint8_t victoryConditionType{ 0 };
         bool isVictoryConditionApplicableForAI{ false };

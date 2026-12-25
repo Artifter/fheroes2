@@ -352,6 +352,8 @@ Monster Monster::FromDwelling( int race, uint32_t dwelling )
             return Monster( HALFLING );
         case Race::NECR:
             return Monster( SKELETON );
+        case Race::NEUT:
+            return Monster( ROGUE );
         default:
             break;
         }
@@ -371,6 +373,8 @@ Monster Monster::FromDwelling( int race, uint32_t dwelling )
             return Monster( BOAR );
         case Race::NECR:
             return Monster( ZOMBIE );
+        case Race::NEUT:
+            return Monster( NOMAD );
         default:
             break;
         }
@@ -390,6 +394,8 @@ Monster Monster::FromDwelling( int race, uint32_t dwelling )
             return Monster( BOAR );
         case Race::NECR:
             return Monster( MUTANT_ZOMBIE );
+        case Race::NEUT:
+            return Monster( NOMAD );
         default:
             break;
         }
@@ -409,6 +415,8 @@ Monster Monster::FromDwelling( int race, uint32_t dwelling )
             return Monster( IRON_GOLEM );
         case Race::NECR:
             return Monster( MUMMY );
+        case Race::NEUT:
+            return Monster( GHOST );
         default:
             break;
         }
@@ -428,6 +436,8 @@ Monster Monster::FromDwelling( int race, uint32_t dwelling )
             return Monster( STEEL_GOLEM );
         case Race::NECR:
             return Monster( ROYAL_MUMMY );
+        case Race::NEUT:
+            return Monster( GHOST );
         default:
             break;
         }
@@ -447,6 +457,8 @@ Monster Monster::FromDwelling( int race, uint32_t dwelling )
             return Monster( ROC );
         case Race::NECR:
             return Monster( VAMPIRE );
+        case Race::NEUT:
+            return Monster( FIRE_ELEMENT );
         default:
             break;
         }
@@ -466,6 +478,8 @@ Monster Monster::FromDwelling( int race, uint32_t dwelling )
             return Monster( ROC );
         case Race::NECR:
             return Monster( VAMPIRE_LORD );
+        case Race::NEUT:
+            return Monster( FIRE_ELEMENT );
         default:
             break;
         }
@@ -485,6 +499,8 @@ Monster Monster::FromDwelling( int race, uint32_t dwelling )
             return Monster( MAGE );
         case Race::NECR:
             return Monster( LICH );
+        case Race::NEUT:
+            return Monster( MEDUSA );
         default:
             break;
         }
@@ -504,6 +520,8 @@ Monster Monster::FromDwelling( int race, uint32_t dwelling )
             return Monster( ARCHMAGE );
         case Race::NECR:
             return Monster( POWER_LICH );
+        case Race::NEUT:
+            return Monster( MEDUSA );
         default:
             break;
         }
@@ -523,6 +541,8 @@ Monster Monster::FromDwelling( int race, uint32_t dwelling )
             return Monster( GIANT );
         case Race::NECR:
             return Monster( BONE_DRAGON );
+        case Race::NEUT:
+            return Monster( GENIE );
         default:
             break;
         }
@@ -542,6 +562,8 @@ Monster Monster::FromDwelling( int race, uint32_t dwelling )
             return Monster( TITAN );
         case Race::NECR:
             return Monster( BONE_DRAGON );
+        case Race::NEUT:
+            return Monster( GENIE );
         default:
             break;
         }
@@ -561,6 +583,8 @@ Monster Monster::FromDwelling( int race, uint32_t dwelling )
             return Monster( TITAN );
         case Race::NECR:
             return Monster( BONE_DRAGON );
+        case Race::NEUT:
+            return Monster( GENIE );
         default:
             break;
         }
@@ -697,6 +721,7 @@ uint32_t Monster::GetDwelling() const
     case CENTAUR:
     case HALFLING:
     case SKELETON:
+    case ROGUE:
         return DWELLING_MONSTER1;
 
     case ARCHER:
@@ -705,6 +730,7 @@ uint32_t Monster::GetDwelling() const
     case DWARF:
     case GARGOYLE:
     case BOAR:
+    case NOMAD:
         return DWELLING_MONSTER2;
 
     case RANGER:
@@ -719,6 +745,7 @@ uint32_t Monster::GetDwelling() const
     case IRON_GOLEM:
     case MUMMY:
     case GRIFFIN:
+    case GHOST:
         return DWELLING_MONSTER3;
 
     case VETERAN_PIKEMAN:
@@ -733,6 +760,7 @@ uint32_t Monster::GetDwelling() const
     case MINOTAUR:
     case ROC:
     case VAMPIRE:
+    case FIRE_ELEMENT:
         return DWELLING_MONSTER4;
 
     case MASTER_SWORDSMAN:
@@ -748,6 +776,7 @@ uint32_t Monster::GetDwelling() const
     case LICH:
     case UNICORN:
     case HYDRA:
+    case MEDUSA:
         return DWELLING_MONSTER5;
 
     case CHAMPION:
@@ -762,6 +791,7 @@ uint32_t Monster::GetDwelling() const
     case GREEN_DRAGON:
     case GIANT:
     case BONE_DRAGON:
+    case GENIE:
         return DWELLING_MONSTER6;
 
     case CRUSADER:

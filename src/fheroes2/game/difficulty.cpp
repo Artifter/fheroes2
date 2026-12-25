@@ -148,6 +148,11 @@ Funds Difficulty::getResourceIncomeBonusForAI( const int difficulty, const Kingd
                     result += ProfitConditions::FromBuilding( BUILD_STATUE, race );
                 }
                 break;
+            case Race::NEUT:
+                if ( doesKingdomHaveResourceSource( Resource::GEMS ) ) {
+                    result += ProfitConditions::FromMine( Resource::GEMS );
+                }
+                break;
             default:
                 assert( 0 );
                 break;

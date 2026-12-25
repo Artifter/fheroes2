@@ -62,6 +62,9 @@ namespace fheroes2
         case Race::NECR:
             guildIcn = ICN::MAGEGLDN;
             break;
+        case Race::NEUT:
+            guildIcn = ICN::NEUTRAL_CASTLE_MAGE_GUILD_WINDOW;
+            break;
         default:
             assert( 0 );
             break;

@@ -52,6 +52,7 @@
 #include "players.h"
 #include "race.h"
 #include "rand.h"
+#include "tools.h"
 #include "world.h"
 #include "world_object_uid.h"
 
@@ -1104,7 +1105,7 @@ namespace Maps
             const auto & objects = getObjectsByGroup( group );
             assert( index < objects.size() );
             // Set race according the object metadata.
-            heroMetadata->second.race = Race::IndexToRace( static_cast<int>( objects[index].metadata[1] ) );
+            heroMetadata->second.race = static_cast<uint8_t>( Race::IndexToRace( static_cast<int>( objects[index].metadata[1] ) ) );
         }
         else if ( group == ObjectGroup::KINGDOM_TOWNS ) {
             auto [metadata, isMetadataEmplaced] = map.castleMetadata.try_emplace( uid );
@@ -1321,7 +1322,7 @@ namespace Maps
             for ( const auto & object : map.tiles[tileId].objects ) {
                 if ( object.group == ObjectGroup::KINGDOM_TOWNS ) {
                     const PlayerColor color = Color::IndexToColor( getTownColorIndex( map, tileId, object.id ) );
-                    const uint8_t race = Race::IndexToRace( static_cast<int>( townObjects[object.index].metadata[0] ) );
+                    const int race = Race::IndexToRace( static_cast<int>( townObjects[object.index].metadata[0] ) );
 
                     world.addCastle( static_cast<int32_t>( tileId ), race, color );
                 }
@@ -1373,6 +1374,7 @@ namespace Maps
         static_assert( Race::NECR == 1 << 5, "The race values have changed. You are going to break map format!" );
         static_assert( Race::MULT == 1 << 6, "The race values have changed. You are going to break map format!" );
         static_assert( Race::RAND == 1 << 7, "The race values have changed. You are going to break map format!" );
+        static_assert( Race::NEUT == 1 << 8, "The race values have changed. You are going to break map format!" );
 
         constexpr size_t mainColors{ maxNumOfPlayers };
 
@@ -1386,8 +1388,8 @@ namespace Maps
         std::array<bool, mainColors> heroColorsPresent{ false };
         // Towns can be neutral so 1 more color for them.
         std::array<bool, mainColors + 1> townColorsPresent{ false };
-        std::array<uint8_t, mainColors> heroRacesPresent{ 0 };
-        std::array<uint8_t, mainColors + 1> townRacesPresent{ 0 };
+        std::array<uint16_t, mainColors> heroRacesPresent{ 0 };
+        std::array<uint16_t, mainColors + 1> townRacesPresent{ 0 };
 
         const auto & heroObjects = getObjectsByGroup( ObjectGroup::KINGDOM_HEROES );
         const auto & townObjects = getObjectsByGroup( ObjectGroup::KINGDOM_TOWNS );
@@ -1455,17 +1457,8 @@ namespace Maps
             if ( ( map.playerRace[i] & Race::MULT ) != 0 ) {
                 map.playerRace[i] = Race::MULT;
             }
-            else {
-                size_t raceCount = 0;
-                for ( uint8_t raceIdx = 0; raceIdx < 6; ++raceIdx ) {
-                    if ( ( map.playerRace[i] & ( 1 << raceIdx ) ) != 0 ) {
-                        ++raceCount;
-                    }
-                }
-
-                if ( raceCount > 1 ) {
-                    map.playerRace[i] = Race::MULT;
-                }
+            else if ( CountBits( map.playerRace[i] & Race::ALL ) > 1 ) {
+                map.playerRace[i] = Race::MULT;
             }
         }
 
