@@ -38,6 +38,7 @@
 #include "campaign_scenariodata.h"
 #include "castle.h"
 #include "dialog.h"
+#include "dungeon.h"
 #include "game.h"
 #include "game_auto_playtest.h"
 #include "game_io.h"
@@ -480,6 +481,10 @@ void GameOver::Result::Reset()
 
 fheroes2::GameMode GameOver::Result::checkGameOver()
 {
+    if ( Dungeon::isActive() ) {
+        return Dungeon::checkRunState();
+    }
+
     const Settings & conf = Settings::Get();
     const bool isAutoPlaytest{ conf.IsGameType( Game::TYPE_AUTO_PLAYTEST ) };
     const PlayerColorsSet humanColors = isAutoPlaytest ? conf.GetPlayers().GetColors() : Players::HumanColors();

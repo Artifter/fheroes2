@@ -194,6 +194,11 @@ IStreamBase & operator>>( IStreamBase & stream, EventDate & obj );
 
 using EventsDate = std::list<EventDate>;
 
+namespace Maps::Map_Format
+{
+    struct MapFormat;
+}
+
 class World final
 {
 public:
@@ -211,6 +216,9 @@ public:
     bool LoadMapMP2( const std::string & filename, const bool isOriginalMp2File );
 
     bool loadResurrectionMap( const std::string & filename );
+
+    // Creates the world from an already loaded map. If the hero with the given ID is available for hire he is used instead of a random one.
+    bool loadMapFormat( Maps::Map_Format::MapFormat & map, const int32_t preferredHeroId );
 
     // Generate 2x2 map for Battle Only mode.
     void generateBattleOnlyMap( const int32_t groundType );
@@ -532,6 +540,7 @@ private:
 
     bool ProcessNewMP2Map( const std::string & filename, const bool checkPoLObjects );
 
+    bool _loadMapFormat( Maps::Map_Format::MapFormat & map, const std::string & filename, const int32_t preferredHeroId );
     bool _processNewResurrectionMap( const std::string & filename );
 
     void PostLoad( const bool setTilePassabilities, const bool updateUidCounterToMaximum );

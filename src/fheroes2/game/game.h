@@ -46,6 +46,8 @@ namespace Game
         TYPE_BATTLEONLY = 0x10,
         // This is mode used for automatic map playtesting.
         TYPE_AUTO_PLAYTEST = 0x20,
+        // A run through randomly generated floors.
+        TYPE_DUNGEON = 0x40,
 
         // TYPE_LOADFILE used in the Settings::LoadedGameVersion, if you change that value,
         // change in that function as well.

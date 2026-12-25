@@ -36,6 +36,7 @@
 #include "audio_manager.h"
 #include "cursor.h"
 #include "dialog.h"
+#include "dungeon.h"
 #include "dialog_game_settings.h"
 #include "dialog_language_selection.h"
 #include "dialog_resolution.h"
@@ -213,6 +214,12 @@ void Game::runMainGameLoop()
             break;
         case fheroes2::GameMode::START_BATTLE_ONLY_MODE:
             result = Game::StartBattleOnly();
+            break;
+        case fheroes2::GameMode::NEW_DUNGEON:
+            result = Dungeon::startRun();
+            break;
+        case fheroes2::GameMode::DUNGEON_NEXT_FLOOR:
+            result = Dungeon::enterNextFloor();
             break;
         case fheroes2::GameMode::EDITOR_MAIN_MENU:
             result = Editor::menuMain( false );

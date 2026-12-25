@@ -31,6 +31,7 @@
 #include "castle.h"
 #include "color.h"
 #include "dialog.h"
+#include "dungeon.h"
 #include "game.h"
 #include "game_assets.h"
 #include "game_delays.h"
@@ -263,6 +264,15 @@ void Interface::StatusPanel::_drawKingdomInfo( const int32_t offsetY ) const
 void Interface::StatusPanel::_drawDayInfo( const int32_t offsetY ) const
 {
     const fheroes2::Rect & pos = GetArea();
+
+    if ( Dungeon::isActive() ) {
+        const fheroes2::Text floor( Dungeon::getFloorText(), fheroes2::FontType::normalWhite() );
+        floor.draw( pos.x + ( pos.width - floor.width() ) / 2, pos.y + 14 + offsetY, fheroes2::Display::instance() );
+
+        const fheroes2::Text torch( Dungeon::getTorchText(), fheroes2::FontType::normalYellow() );
+        torch.draw( pos.x + ( pos.width - torch.width() ) / 2, pos.y + 38 + offsetY, fheroes2::Display::instance() );
+        return;
+    }
 
     const uint32_t dayOfWeek = world.GetDay();
     const uint32_t weekOfMonth = world.GetWeek();

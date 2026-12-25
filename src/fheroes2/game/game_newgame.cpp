@@ -40,6 +40,7 @@
 #include "cursor.h"
 #include "dialog.h"
 #include "dialog_game_settings.h"
+#include "dungeon.h"
 #include "game_assets.h"
 #include "game_delays.h"
 #include "game_hotkeys.h"
@@ -437,12 +438,23 @@ fheroes2::GameMode Game::NewGame( const bool isProbablyDemoVersion )
     for ( int32_t i = 0; i < 5; ++i ) {
         mainModeButtons.createButton( 0, 0, menuButtonsIcnIndex, i * 2, i * 2 + 1, i );
     }
+    {
+        const bool isEvilInterface = Settings::Get().isEvilInterfaceEnabled();
+        const fheroes2::Rect & buttonArea = mainModeButtons.button( 0 ).area();
+
+        fheroes2::Sprite released;
+        fheroes2::Sprite pressed;
+        fheroes2::makeButtonSprites( released, pressed, fheroes2::getSupportedText( gettext_noop( "DUNGEON" ), fheroes2::FontType::buttonReleasedWhite() ),
+                                     { buttonArea.width - 10, buttonArea.height }, isEvilInterface, isEvilInterface ? ICN::STONEBAK_EVIL : ICN::STONEBAK );
+        mainModeButtons.addButton( fheroes2::ButtonSprite( 0, 0, released, pressed ), 5 );
+    }
 
     const fheroes2::ButtonBase & buttonStandardGame = mainModeButtons.button( 0 );
     fheroes2::ButtonBase & buttonCampaignGame = mainModeButtons.button( 1 );
     const fheroes2::ButtonBase & buttonMultiGame = mainModeButtons.button( 2 );
     const fheroes2::ButtonBase & buttonBattleGame = mainModeButtons.button( 3 );
     const fheroes2::ButtonBase & buttonSettings = mainModeButtons.button( 4 );
+    const fheroes2::ButtonBase & buttonDungeon = mainModeButtons.button( 5 );
 
     // Generate dialog background with extra space added for the cancel button.
     const int32_t spaceBetweenButtons = 10;
@@ -531,6 +543,9 @@ fheroes2::GameMode Game::NewGame( const bool isProbablyDemoVersion )
 
                 display.render( emptyDialog.rect() );
             }
+            if ( le.MouseClickLeft( buttonDungeon.area() ) ) {
+                return fheroes2::GameMode::NEW_DUNGEON;
+            }
             if ( HotKeyPressEvent( HotKeyEvent::MAIN_MENU_SETTINGS ) || le.MouseClickLeft( buttonSettings.area() ) ) {
                 fheroes2::openGameSettings();
                 return fheroes2::GameMode::MAIN_MENU;
@@ -552,6 +567,10 @@ fheroes2::GameMode Game::NewGame( const bool isProbablyDemoVersion )
             }
             else if ( buttonCampaignGame.isEnabled() && le.isMouseRightButtonPressedInArea( buttonCampaignGame.area() ) ) {
                 fheroes2::showStandardTextMessage( _( "Campaign Game" ), _( "A single player game playing through a series of maps." ), Dialog::ZERO );
+            }
+            else if ( le.isMouseRightButtonPressedInArea( buttonDungeon.area() ) ) {
+                fheroes2::showStandardTextMessage( _( "The Dungeon" ), _( "Lead one hero through randomly generated floors. If the hero dies, the run is over." ),
+                                                   Dialog::ZERO );
             }
             else if ( le.isMouseRightButtonPressedInArea( buttonMultiGame.area() ) ) {
                 fheroes2::showStandardTextMessage( _( "Multi-Player Game" ),

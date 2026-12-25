@@ -92,6 +92,7 @@ target_include_directories(
 	campaign
 	castle
 	dialog
+	dungeon
 	editor
 	game
 	gui
