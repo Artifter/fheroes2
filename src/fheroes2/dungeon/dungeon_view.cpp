@@ -629,6 +629,11 @@ namespace Dungeon
             // Up, sideways and down.
             std::array<std::vector<int32_t>, 3> melee;
             std::array<std::vector<int32_t>, 3> shooting;
+            // The number of frames before the weapon reaches the target or before the shot. The last of them is the blow itself.
+            std::array<int32_t, 3> meleeContact{ 1, 1, 1 };
+            std::array<int32_t, 3> shootingContact{ 1, 1, 1 };
+            // How far the weapon is from the center of the body at the moment of the blow aside.
+            int32_t weaponReach{ 30 };
             std::vector<int32_t> wince;
         };
 
@@ -823,12 +828,25 @@ namespace Dungeon
                                 join( Monster_Info::RANG_BOT, Monster_Info::RANG_BOT_END ) };
             images.wince = getFrames( Monster_Info::WNCE );
 
+            const std::array<int, 3> meleeStates{ Monster_Info::MELEE_TOP, Monster_Info::MELEE_FRONT, Monster_Info::MELEE_BOT };
+            const std::array<int, 3> shootingStates{ Monster_Info::RANG_TOP, Monster_Info::RANG_FRONT, Monster_Info::RANG_BOT };
+            for ( size_t i = 0; i < 3; ++i ) {
+                images.meleeContact[i] = std::max( static_cast<int32_t>( getFrames( meleeStates[i] ).size() ), 1 );
+                images.shootingContact[i] = std::max( static_cast<int32_t>( getFrames( shootingStates[i] ).size() ), 1 );
+            }
+
             const fheroes2::Sprite & sprite = Assets::getImage( images.icnId, static_cast<uint32_t>( images.idle.front() ) );
             if ( !sprite.empty() && !sprite.singleLayer() ) {
                 const fheroes2::Rect roi = fheroes2::GetActiveROI( sprite );
                 images.width = std::max( roi.width, 8 );
                 images.height = std::max( -( sprite.y() + roi.y ), 16 );
                 images.centerX = sprite.x() + roi.x + roi.width / 2;
+            }
+
+            if ( !images.melee[1].empty() ) {
+                const int32_t frame = images.melee[1][static_cast<size_t>( std::min( images.meleeContact[1], static_cast<int32_t>( images.melee[1].size() ) ) - 1 )];
+                const fheroes2::Sprite & blow = Assets::getImage( images.icnId, static_cast<uint32_t>( frame ) );
+                images.weaponReach = blow.x() + blow.width() - images.centerX;
             }
 
             images.isShapeshifter = monsterId == Monster::VAMPIRE || monsterId == Monster::VAMPIRE_LORD;
@@ -1219,13 +1237,24 @@ namespace Dungeon
             float turn{ 1 };
             bool isTurnReady{ false };
 
-            float lungeX{ 0 };
-            float lungeY{ 0 };
-            double lungeTime{ -1 };
+            // The attack: a short swing back, a fast blow and everything after it. The direction has the length of 1.
+            double strikeTime{ -1 };
+            // The moment of the blow.
+            double strikeImpact{ 60 };
+            float strikeX{ 0 };
+            float strikeY{ 0 };
+            // How far the body goes forward, in pixels. It is negative for shooters: the shot pushes them back.
+            float strikePower{ 0 };
+            int32_t strikeContact{ 1 };
 
-            float recoilX{ 0 };
-            float recoilY{ 0 };
-            double recoilTime{ -1 };
+            // The body is pushed out of its place and returns like on a spring. The speed is in pixels per second.
+            float shiftX{ 0 };
+            float shiftY{ 0 };
+            float shiftSpeedX{ 0 };
+            float shiftSpeedY{ 0 };
+            // Above 0: pressed from above, it is low and wide. Below 0: pressed from a side, it is narrow and tall.
+            float squash{ 0 };
+            float squashSpeed{ 0 };
 
             double flashTime{ 0 };
             Color flashColor{ makeColor( 255, 255, 255 ) };
@@ -1278,6 +1307,16 @@ namespace Dungeon
             // Shines and disappears.
             LIGHT
         };
+
+        // The time between the beginning of an attack and the blow. It must be short: the player has to feel that the creature obeys at once.
+        constexpr double strikeDuration{ 62 };
+        constexpr double flashDuration{ 60 };
+
+        // Long flights take almost the same time as short ones.
+        double getDashDuration( const Event & event )
+        {
+            return std::clamp( std::hypot( event.to.x - event.from.x, event.to.y - event.from.y ) * 48.0, 110.0, 200.0 );
+        }
 
         // In pixels per second per second.
         constexpr float grainGravity{ 560 };
@@ -1390,6 +1429,39 @@ namespace Dungeon
             Color color{ 0 };
             double time{ 0 };
             double duration{ 1 };
+        };
+
+        // The trace of a weapon in the air.
+        enum class SlashKind : uint8_t
+        {
+            // A line forward: pikes and horns.
+            THRUST,
+            // An arc in front of the attacker: swords and axes.
+            SWEEP,
+            // Three cuts across the target.
+            CLAWS,
+            // Two rows of teeth.
+            BITE,
+            // A short thin line and a star at its end: daggers.
+            STAB,
+            // A heavy blow: clubs and fists.
+            CRUSH
+        };
+
+        struct Slash
+        {
+            SlashKind kind{ SlashKind::SWEEP };
+            // The place of the attacker and of the target.
+            float fromX{ 0 };
+            float fromY{ 0 };
+            float toX{ 0 };
+            float toY{ 0 };
+            float size{ 24 };
+            Color color{ 0 };
+            // It starts from a negative value if the weapon is not there yet.
+            double time{ 0 };
+            double duration{ 150 };
+            bool isMirrored{ false };
         };
 
         struct Label
@@ -1888,6 +1960,112 @@ namespace Dungeon
             SpriteStyle style;
         };
 
+        // A picture of a fast creature which stays behind it for a moment.
+        struct Echo
+        {
+            Pose pose;
+            double time{ 0 };
+            double duration{ 200 };
+        };
+
+        SlashKind getSlashKind( const int32_t monsterId )
+        {
+            switch ( monsterId ) {
+            case Monster::PIKEMAN:
+            case Monster::VETERAN_PIKEMAN:
+            case Monster::CHAMPION:
+            case Monster::CAVALRY:
+            case Monster::UNICORN:
+            case Monster::GOBLIN:
+            case Monster::CENTAUR:
+                return SlashKind::THRUST;
+            case Monster::WOLF:
+            case Monster::BOAR:
+            case Monster::HYDRA:
+            case Monster::GREEN_DRAGON:
+            case Monster::RED_DRAGON:
+            case Monster::BLACK_DRAGON:
+            case Monster::BONE_DRAGON:
+                return SlashKind::BITE;
+            case Monster::ZOMBIE:
+            case Monster::MUTANT_ZOMBIE:
+            case Monster::MUMMY:
+            case Monster::ROYAL_MUMMY:
+            case Monster::VAMPIRE:
+            case Monster::VAMPIRE_LORD:
+            case Monster::GHOST:
+            case Monster::GRIFFIN:
+            case Monster::GARGOYLE:
+            case Monster::PHOENIX:
+            case Monster::ROC:
+                return SlashKind::CLAWS;
+            case Monster::ROGUE:
+            case Monster::SPRITE:
+            case Monster::ELF:
+            case Monster::GRAND_ELF:
+                return SlashKind::STAB;
+            case Monster::OGRE:
+            case Monster::OGRE_LORD:
+            case Monster::TROLL:
+            case Monster::WAR_TROLL:
+            case Monster::CYCLOPS:
+            case Monster::GIANT:
+            case Monster::TITAN:
+            case Monster::EARTH_ELEMENT:
+            case Monster::IRON_GOLEM:
+            case Monster::STEEL_GOLEM:
+                return SlashKind::CRUSH;
+            default:
+                return SlashKind::SWEEP;
+            }
+        }
+
+        // The index of the current frame in Visual::frames.
+        size_t getFrameIndex( const Visual & visual )
+        {
+            const size_t count = visual.frames->size();
+            size_t index = static_cast<size_t>( visual.frameTime / visual.frameDuration );
+
+            if ( visual.strikeTime >= 0 ) {
+                // Frames of the attack are not even in time: the swing is quick, the weapon stays in the target for a moment and returns slowly.
+                constexpr double contactDuration{ 75 };
+                constexpr double returnDuration{ 170 };
+                const int32_t contact = visual.strikeContact;
+                const int32_t rest = std::max( static_cast<int32_t>( count ) - contact, 1 );
+                if ( visual.strikeTime < visual.strikeImpact ) {
+                    // The weapon is already there when the target feels it.
+                    index = static_cast<size_t>( std::min( static_cast<int32_t>( visual.strikeTime / ( visual.strikeImpact * 0.92 ) * contact ), contact - 1 ) );
+                }
+                else if ( visual.strikeTime < visual.strikeImpact + contactDuration ) {
+                    index = static_cast<size_t>( contact - 1 );
+                }
+                else {
+                    index
+                        = static_cast<size_t>( contact + static_cast<int32_t>( ( visual.strikeTime - visual.strikeImpact - contactDuration ) / returnDuration * rest ) );
+                }
+            }
+
+            return std::min( index, count - 1 );
+        }
+
+        // The movement of the body before the blow: the shift along the direction of the attack (1 is the place of the blow), and how much the body is pressed down.
+        std::pair<float, float> getSwing( const Visual & visual )
+        {
+            if ( visual.strikeTime < 0 || visual.strikeTime >= visual.strikeImpact ) {
+                return { 0.0F, 0.0F };
+            }
+
+            constexpr float swingPart{ 0.45F };
+            constexpr float swingShift{ -0.30F };
+            const float progress = static_cast<float>( visual.strikeTime / visual.strikeImpact );
+            if ( progress < swingPart ) {
+                const float part = 1 - ( 1 - progress / swingPart ) * ( 1 - progress / swingPart );
+                return { swingShift * part, 0.10F * part };
+            }
+            const float part = ( progress - swingPart ) / ( 1 - swingPart );
+            return { swingShift + ( 1 - swingShift ) * part * part, 0.10F - 0.16F * part };
+        }
+
         enum class Icon : uint8_t
         {
             HEART,
@@ -1999,6 +2177,26 @@ namespace Dungeon
             }
         }
 
+        Color getProjectileColor( const Projectile kind )
+        {
+            switch ( kind ) {
+            case Projectile::FIREBALL:
+                return makeColor( 255, 190, 80 );
+            case Projectile::MAGIC:
+                return makeColor( 176, 176, 255 );
+            case Projectile::ICE:
+                return makeColor( 190, 245, 255 );
+            case Projectile::LIGHTNING:
+                return makeColor( 255, 240, 130 );
+            case Projectile::BONE:
+                return makeColor( 226, 216, 190 );
+            case Projectile::ROCK:
+                return makeColor( 150, 140, 128 );
+            default:
+                return makeColor( 220, 190, 140 );
+            }
+        }
+
         // The number of pixels of the background which are processed together.
         constexpr int32_t blockSize{ 16 };
 
@@ -2081,6 +2279,8 @@ namespace Dungeon
         std::vector<Puff> puffs;
         std::vector<Flash> flashes;
         std::vector<Wave> waves;
+        std::vector<Slash> slashes;
+        std::vector<Echo> echoes;
         std::vector<Label> labels;
 
         // ------------------------------------------------------------ Events
@@ -2133,6 +2333,13 @@ namespace Dungeon
         int32_t top{ 0 };
         double shakePower{ 0 };
         double slowTime{ 0 };
+        // The picture stops for a moment when a blow lands. The next action of the player always ends it.
+        double freezeTime{ 0 };
+        // Blows push the camera.
+        double kickX{ 0 };
+        double kickY{ 0 };
+        double kickSpeedX{ 0 };
+        double kickSpeedY{ 0 };
         // Light of the hero's torch: 0 - no fire, 1 - full.
         double torchRadius{ 0 };
         double torchPower{ 1 };
@@ -2216,6 +2423,10 @@ namespace Dungeon
         void updateQueue( const double deltaTime );
         void moveVisual( Visual & visual, const double deltaTime );
         void swingVisual( Visual & visual, const double deltaTime, const float speedX, const float speedY );
+        void updateStrike( Visual & visual, const double deltaTime );
+        void startStrike( Visual & visual, const Event & event );
+        void takeBlow( Visual & visual, const float directionX, const float directionY, const float power );
+        void freeze( const double duration );
         void makeFootstep( const Visual & visual );
         void land( const Visual & visual );
         void updateVisuals( const double deltaTime );
@@ -2287,7 +2498,10 @@ namespace Dungeon
         void drawObjects();
         void drawSigns();
         void drawFireOnScreen( const double x, const double y, const float flameHeight, const int32_t seed );
+        void startFlight( const Flight & flight );
+        void endFlight( const Flight & flight );
         void drawPuffs();
+        void drawSlashes();
         void drawEffects();
         void drawLabels();
         void drawPrices();
@@ -2332,7 +2546,10 @@ namespace Dungeon
         puffs.clear();
         flashes.clear();
         waves.clear();
+        slashes.clear();
+        echoes.clear();
         labels.clear();
+        freezeTime = 0;
 
         queue.clear();
         queuePosition = 0;
@@ -2943,28 +3160,7 @@ namespace Dungeon
                 break;
             }
 
-            const float dx = x - visual->toX;
-            const float dy = y - visual->toY;
-            const float length = std::max( std::hypot( dx, dy ), 1.0F );
-            const CreatureImages & images = getCreatureImages( visual->actor.monsterId );
-            const size_t direction = std::fabs( dy ) > std::fabs( dx ) * 1.2F ? ( dy < 0 ? 0 : 2 ) : 1;
-
-            if ( std::fabs( dx ) > 1 ) {
-                visual->isLookingLeft = dx < 0;
-            }
-
-            const bool isShooting = event.flag && !images.shooting[direction].empty();
-            const std::vector<int32_t> & frames = isShooting ? images.shooting[direction] : images.melee[direction];
-            if ( !frames.empty() ) {
-                visual->frames = &frames;
-                visual->frameTime = 0;
-                visual->frameDuration = std::clamp( 230.0 / static_cast<double>( frames.size() ), 18.0, 60.0 );
-            }
-
-            const float power = event.flag ? -5.0F : ( visual->actor.isBoss ? 26.0F : 20.0F );
-            visual->lungeX = dx / length * power;
-            visual->lungeY = dy / length * power;
-            visual->lungeTime = 0;
+            startStrike( *visual, event );
             break;
         }
         case EventType::PROJECTILE: {
@@ -2976,9 +3172,13 @@ namespace Dungeon
             Flight flight;
             flight.kind = static_cast<Projectile>( event.value );
             flight.fromX = getCenterX( event.from );
-            flight.fromY = getCenterY( event.from ) - 12;
+            flight.fromY = getCenterY( event.from ) - 18;
             flight.toX = x;
-            flight.toY = y - 12;
+            flight.toY = y - 16;
+            if ( visual != nullptr && visual->strikeTime >= 0 && visual->strikePower < 0 && !isSkipping ) {
+                // The bow must be drawn at first.
+                flight.time = visual->strikeTime - visual->strikeImpact;
+            }
             const double distance = static_cast<double>( std::hypot( flight.toX - flight.fromX, flight.toY - flight.fromY ) ) / tileSize;
             flight.duration = std::clamp( distance * 26.0, 60.0, 150.0 );
 
@@ -2987,6 +3187,7 @@ namespace Dungeon
                 bolt.points = { { static_cast<int32_t>( flight.fromX ), static_cast<int32_t>( flight.fromY ) },
                                 { static_cast<int32_t>( flight.toX ), static_cast<int32_t>( flight.toY ) } };
                 bolt.duration = 170;
+                bolt.time = std::min( flight.time, 0.0 );
                 bolt.color = getElementColor( Element::LIGHTNING );
                 bolts.push_back( std::move( bolt ) );
                 flashes.push_back( { x, y, 150, { 1.2F, 1.2F, 0.8F }, 0, 200 } );
@@ -3008,7 +3209,7 @@ namespace Dungeon
                 break;
             }
 
-            visual->flashTime = 110;
+            visual->flashTime = flashDuration;
             visual->flashColor = event.element == Element::PHYSICAL || event.element == Element::HOLY ? makeColor( 255, 255, 255 ) : color;
 
             // The event knows the direction only if there was a real blow.
@@ -3016,13 +3217,17 @@ namespace Dungeon
             const float dx = x - getCenterX( source );
             const float dy = y - getCenterY( source );
             const float length = std::hypot( dx, dy );
-            if ( length > 1 && length < static_cast<float>( tileSize ) * 9 ) {
-                visual->recoilX = dx / length * ( event.flag ? 14.0F : 9.0F );
-                visual->recoilY = dy / length * ( event.flag ? 14.0F : 9.0F );
-                visual->recoilTime = 0;
-            }
-
             const bool isBlow = event.from != event.to && length > 1;
+            const float power = std::min( 0.85F + 0.12F * static_cast<float>( event.value ), 1.7F ) + ( event.flag ? 0.5F : 0.0F );
+            if ( length > 1 && length < static_cast<float>( tileSize ) * 9 ) {
+                takeBlow( *visual, dx / length, dy / length, isBlow ? power : power * 0.6F );
+                if ( isBlow ) {
+                    const double kick = isHero ? 90 : ( event.flag ? 80 : 26 );
+                    kickSpeedX += static_cast<double>( dx / length ) * kick;
+                    kickSpeedY += static_cast<double>( dy / length ) * kick;
+                    freeze( isHero ? 45 : ( event.flag ? 52 : 26 + 3 * std::min( event.value, 6 ) ) );
+                }
+            }
             visual->blowX = isBlow ? dx / length : 0.0F;
             visual->blowY = isBlow ? dy / length : 0.0F;
             visual->blowElement = event.element;
@@ -3031,7 +3236,7 @@ namespace Dungeon
             }
 
             const CreatureImages & images = getCreatureImages( visual->actor.monsterId );
-            if ( !images.wince.empty() && visual->lungeTime < 0 && visual->hp > 0 ) {
+            if ( !images.wince.empty() && visual->strikeTime < 0 && visual->hp > 0 ) {
                 visual->frames = &images.wince;
                 visual->frameTime = 0;
                 visual->frameDuration = std::clamp( 200.0 / static_cast<double>( images.wince.size() ), 20.0, 70.0 );
@@ -3069,9 +3274,12 @@ namespace Dungeon
         }
         case EventType::DODGE:
             if ( visual != nullptr ) {
-                visual->recoilX = event.to.x >= blowFrom.x ? 12.0F : -12.0F;
-                visual->recoilY = -4;
-                visual->recoilTime = 0;
+                // A quick jump aside.
+                const Pos blow = event.to - blowFrom;
+                const bool isVertical = std::abs( blow.y ) > std::abs( blow.x );
+                visual->shiftSpeedX = isVertical ? 640.0F : ( blow.x >= 0 ? 520.0F : -520.0F );
+                visual->shiftSpeedY = isVertical ? 0.0F : -260.0F;
+                visual->leanSpeed += visual->shiftSpeedX * 0.008F;
                 addLabel( x, y - 50, _( "Miss" ), makeColor( 190, 200, 220 ), false );
             }
             break;
@@ -3094,6 +3302,9 @@ namespace Dungeon
 
             if ( !isSeen ) {
                 break;
+            }
+            if ( event.from != event.to && event.type == EventType::DEATH ) {
+                freeze( visual->actor.isElite || visual->actor.isBoss ? 70 : 52 );
             }
 
             addParticles( x, y + 8, 4, 8, 70, makeColor( 150, 142, 130 ), makeColor( 60, 56, 54 ), 0.5F, ParticleKind::DUST, 60, 2 );
@@ -3368,20 +3579,17 @@ namespace Dungeon
             switch ( event.type ) {
             case EventType::ATTACK:
                 playEvent( event );
-                impact = std::max( impact, 40.0 );
+                impact = std::max( impact, strikeDuration );
                 break;
-            case EventType::PROJECTILE: {
+            case EventType::PROJECTILE:
                 playEvent( event );
-
-                const int32_t distance = getRange( event.from, event.to );
-                if ( distance > 1 && !flights.empty() ) {
-                    impact = std::max( impact, flights.back().duration );
+                if ( !flights.empty() ) {
+                    impact = std::max( impact, ( flights.back().duration - flights.back().time ) / timeScale );
                 }
                 break;
-            }
             case EventType::MOVE:
                 playEvent( event );
-                tail = std::max( tail, event.value == 0 ? 30.0 : 60.0 );
+                tail = std::max( tail, event.value == 0 ? 30.0 : ( event.value == 1 ? getDashDuration( event ) - strikeDuration : 60.0 ) );
                 break;
             case EventType::HIT:
             case EventType::DODGE:
@@ -3585,6 +3793,13 @@ namespace Dungeon
             // A spring which makes about 3 swings per second.
             visual.leanSpeed += ( ( targetLean - visual.lean ) * 480.0F - visual.leanSpeed * 20.0F ) * part;
             visual.lean += visual.leanSpeed * part;
+            // The same for the consequences of blows.
+            visual.shiftSpeedX += ( -visual.shiftX * 480.0F - visual.shiftSpeedX * 26.0F ) * part;
+            visual.shiftX += visual.shiftSpeedX * part;
+            visual.shiftSpeedY += ( -visual.shiftY * 480.0F - visual.shiftSpeedY * 26.0F ) * part;
+            visual.shiftY += visual.shiftSpeedY * part;
+            visual.squashSpeed += ( -visual.squash * 800.0F - visual.squashSpeed * 24.0F ) * part;
+            visual.squash += visual.squashSpeed * part;
             visual.motion += ( targetMotion - visual.motion ) * std::min( part * ( targetMotion > visual.motion ? 30.0F : 11.0F ), 1.0F );
         }
 
@@ -3596,6 +3811,150 @@ namespace Dungeon
         }
         const float turnStep = static_cast<float>( deltaTime / 40 );
         visual.turn = direction > 0 ? std::min( visual.turn + turnStep, 1.0F ) : std::max( visual.turn - turnStep, -1.0F );
+    }
+
+    void View::Data::startStrike( Visual & visual, const Event & event )
+    {
+        const float dx = getCenterX( event.to ) - visual.toX;
+        const float dy = getCenterY( event.to ) - visual.toY;
+        const float length = std::max( std::hypot( dx, dy ), 1.0F );
+        const CreatureImages & images = getCreatureImages( visual.actor.monsterId );
+        const size_t direction = std::fabs( dy ) > std::fabs( dx ) * 1.2F ? ( dy < 0 ? 0 : 2 ) : 1;
+
+        if ( std::fabs( dx ) > 1 ) {
+            visual.isLookingLeft = dx < 0;
+        }
+
+        // Enemies do not tell that they are shooting, but there is always a projectile in the same step.
+        bool isShooting = event.flag;
+        for ( size_t i = queuePosition; event.actorId != heroId && i < queue.size() && queue[i].step == event.step; ++i ) {
+            isShooting = isShooting || ( queue[i].type == EventType::PROJECTILE && queue[i].actorId == event.actorId );
+        }
+
+        const bool hasShootingFrames = isShooting && !images.shooting[direction].empty();
+        const std::vector<int32_t> & frames = hasShootingFrames ? images.shooting[direction] : images.melee[direction];
+        if ( !frames.empty() ) {
+            visual.frames = &frames;
+            visual.frameTime = 0;
+            visual.strikeContact
+                = std::min( hasShootingFrames ? images.shootingContact[direction] : images.meleeContact[direction], static_cast<int32_t>( frames.size() ) );
+        }
+
+        visual.strikeX = dx / length;
+        visual.strikeY = dy / length;
+        visual.strikePower = -7.0F;
+        if ( !isShooting ) {
+            // Those who have long arms and weapons do not have to jump.
+            visual.strikePower = direction == 1 ? std::clamp( length * 0.96F - static_cast<float>( images.weaponReach ), 4.0F, 22.0F ) : 18.0F;
+        }
+        visual.strikeImpact = strikeDuration * timeScale;
+        visual.strikeTime = 0;
+
+        const Pos place{ static_cast<int32_t>( visual.toX ) / tileSize, static_cast<int32_t>( visual.toY ) / tileSize };
+        if ( isShooting || !isVisible( place ) ) {
+            return;
+        }
+
+        Slash slash;
+        slash.kind = getSlashKind( visual.actor.monsterId );
+        slash.fromX = visual.toX;
+        slash.fromY = visual.toY + 15 - std::clamp( static_cast<float>( images.height ) * 0.55F, 22.0F, 60.0F );
+        // The target is pushed back at the same moment.
+        const float distance = static_cast<float>( tileSize ) + 9;
+        slash.toX = visual.toX + dx / length * distance;
+        slash.toY = visual.toY + dy / length * distance - 16;
+        slash.size = std::clamp( 13.0F + static_cast<float>( images.height ) * 0.17F, 18.0F, 34.0F );
+        slash.color = event.element == Element::PHYSICAL ? makeColor( 214, 224, 240 ) : getElementColor( event.element );
+        if ( event.actorId == heroId ) {
+            switch ( world.heroType ) {
+            case HeroType::PIKEMAN:
+                slash.color = event.element == Element::PHYSICAL ? makeColor( 255, 224, 150 ) : slash.color;
+                break;
+            case HeroType::VAMPIRE:
+                slash.color = event.element == Element::PHYSICAL ? makeColor( 255, 60, 60 ) : slash.color;
+                break;
+            case HeroType::ROGUE:
+                slash.color = event.element == Element::PHYSICAL ? makeColor( 214, 170, 255 ) : slash.color;
+                break;
+            default:
+                break;
+            }
+            if ( slash.kind == SlashKind::THRUST ) {
+                // The long pike.
+                const float reach = static_cast<float>( tileSize ) * ( 0.62F + 0.75F * static_cast<float>( std::max( world.stats.reach, 1 ) - 1 ) );
+                slash.toX += dx / length * reach;
+                slash.toY += dy / length * reach;
+            }
+        }
+        else if ( event.element == Element::PHYSICAL ) {
+            slash.color = makeColor( 255, 190, 170 );
+        }
+        slash.time = isSkipping ? 0.0 : -visual.strikeImpact * 0.62;
+        slash.duration = visual.actor.isBoss ? 210 : ( slash.kind == SlashKind::BITE ? 125 : 150 );
+        slash.isMirrored = effectRandom.getInt( 0, 1 ) == 0;
+        slashes.push_back( slash );
+    }
+
+    void View::Data::updateStrike( Visual & visual, const double deltaTime )
+    {
+        if ( visual.strikeTime < 0 ) {
+            return;
+        }
+
+        const bool isBefore = visual.strikeTime < visual.strikeImpact;
+        visual.strikeTime += deltaTime;
+        if ( isBefore && visual.strikeTime >= visual.strikeImpact ) {
+            // The blow is over, the rest of the movement belongs to springs.
+            const CreatureImages & images = getCreatureImages( visual.actor.monsterId );
+            const float distance = std::fabs( visual.strikePower );
+            visual.shiftX += visual.strikeX * distance;
+            visual.shiftY += visual.strikeY * distance;
+            visual.shiftSpeedX += visual.strikeX * visual.strikePower * 13.0F;
+            visual.shiftSpeedY += visual.strikeY * visual.strikePower * 13.0F;
+            if ( visual.strikePower < 0 ) {
+                // The shot throws the shooter back.
+                visual.shiftX -= visual.strikeX * distance;
+                visual.shiftY -= visual.strikeY * distance;
+                visual.shiftSpeedX *= 2.2F;
+                visual.shiftSpeedY *= 2.2F;
+                visual.leanSpeed -= visual.strikeX * 3.4F;
+            }
+            visual.lean += visual.strikeX * ( images.isWide ? 0.05F : 0.17F );
+            visual.squash += -0.06F;
+        }
+
+        if ( visual.strikeTime > visual.strikeImpact + 245 ) {
+            visual.strikeTime = -1;
+            const std::vector<int32_t> * frames = visual.frames;
+            const CreatureImages & images = getCreatureImages( visual.actor.monsterId );
+            const auto isSame = [frames]( const std::vector<int32_t> & other ) { return &other == frames; };
+            if ( std::any_of( images.melee.begin(), images.melee.end(), isSame ) || std::any_of( images.shooting.begin(), images.shooting.end(), isSame ) ) {
+                visual.frames = nullptr;
+            }
+        }
+    }
+
+    // The direction has the length of 1. The usual power is also 1.
+    void View::Data::takeBlow( Visual & visual, const float directionX, const float directionY, const float power )
+    {
+        const CreatureImages & images = getCreatureImages( visual.actor.monsterId );
+        const float weight = ( visual.actor.isHeavy || visual.actor.isBoss ? 0.55F : 1.0F ) * power * ( images.isWide ? 0.8F : 1.0F );
+
+        visual.shiftSpeedX = std::clamp( visual.shiftSpeedX + directionX * weight * 500.0F, -1000.0F, 1000.0F );
+        visual.shiftSpeedY = std::clamp( visual.shiftSpeedY + directionY * weight * 420.0F, -900.0F, 900.0F );
+        visual.leanSpeed = std::clamp( visual.leanSpeed + directionX * weight * ( images.isWide ? 2.4F : 6.0F ), -11.0F, 11.0F );
+        // It is pressed in the direction of the blow at first and then swings back.
+        visual.squashSpeed = std::clamp( ( std::fabs( directionY ) - std::fabs( directionX ) ) * weight * 5.0F, -8.0F, 8.0F );
+    }
+
+    void View::Data::freeze( const double duration )
+    {
+        // Walking must always be smooth.
+        const Visual * hero = getVisual( heroId );
+        if ( isSkipping || nextStepTime >= 0 || ( hero != nullptr && !hero->path.empty() && hero->path.front().kind == 0 ) ) {
+            return;
+        }
+        freezeTime = std::max( freezeTime, duration * std::max( timeScale, 0.6 ) );
     }
 
     void View::Data::makeFootstep( const Visual & visual )
@@ -3637,18 +3996,7 @@ namespace Dungeon
 
             moveVisual( visual, deltaTime );
 
-            if ( visual.lungeTime >= 0 ) {
-                visual.lungeTime += deltaTime;
-                if ( visual.lungeTime > 190 ) {
-                    visual.lungeTime = -1;
-                }
-            }
-            if ( visual.recoilTime >= 0 ) {
-                visual.recoilTime += deltaTime;
-                if ( visual.recoilTime > 170 ) {
-                    visual.recoilTime = -1;
-                }
-            }
+            updateStrike( visual, deltaTime );
             if ( visual.spawnTime >= 0 ) {
                 visual.spawnTime += deltaTime;
                 if ( visual.spawnTime > 320 ) {
@@ -3669,7 +4017,7 @@ namespace Dungeon
 
             if ( visual.frames != nullptr ) {
                 visual.frameTime += deltaTime;
-                if ( visual.frameTime >= visual.frameDuration * static_cast<double>( visual.frames->size() ) ) {
+                if ( visual.strikeTime < 0 && visual.frameTime >= visual.frameDuration * static_cast<double>( visual.frames->size() ) ) {
                     visual.frames = nullptr;
                     visual.gestureDelay = static_cast<double>( effectRandom.get( 1500, 6000 ) );
                 }
@@ -3799,7 +4147,7 @@ namespace Dungeon
         // The last visible pose.
         visual.deathFrame = images.idle.front();
         if ( visual.frames != nullptr && !visual.frames->empty() && visual.frames != &images.wince ) {
-            visual.deathFrame = ( *visual.frames )[std::min( static_cast<size_t>( visual.frameTime / visual.frameDuration ), visual.frames->size() - 1 )];
+            visual.deathFrame = ( *visual.frames )[getFrameIndex( visual )];
         }
         else if ( !images.wince.empty() ) {
             visual.deathFrame = images.wince[images.wince.size() / 2];
@@ -3820,7 +4168,7 @@ namespace Dungeon
 
         visual.deathTime = 0;
         visual.deathDuration = visual.isBlasted ? 90 : ( visual.actor.isBoss || visual.actor.id == heroId ? 800 : 400 );
-        visual.flashTime = 70;
+        visual.flashTime = flashDuration;
         visual.flashColor = makeColor( 255, 255, 255 );
 
         // A light shadow makes the future heap visible.
@@ -4095,6 +4443,49 @@ namespace Dungeon
         }
     }
 
+    void View::Data::startFlight( const Flight & flight )
+    {
+        const Color color = getProjectileColor( flight.kind );
+        const float length = std::max( std::hypot( flight.toX - flight.fromX, flight.toY - flight.fromY ), 1.0F );
+        const float x = flight.fromX + ( flight.toX - flight.fromX ) / length * 17;
+        const float y = flight.fromY + ( flight.toY - flight.fromY ) / length * 17;
+        addParticles( x, y + 12, 12, 5, 70, color, darken( color, 90 ), 0.22F, ParticleKind::SPARK, 0, 2 );
+    }
+
+    void View::Data::endFlight( const Flight & flight )
+    {
+        const Color color = getProjectileColor( flight.kind );
+        const float length = std::max( std::hypot( flight.toX - flight.fromX, flight.toY - flight.fromY ), 1.0F );
+        const float dx = ( flight.toX - flight.fromX ) / length;
+        const float dy = ( flight.toY - flight.fromY ) / length;
+
+        // Splinters fly back and aside.
+        const bool isSolid = flight.kind == Projectile::ARROW || flight.kind == Projectile::BONE || flight.kind == Projectile::ROCK;
+        const int32_t count = isSolid ? 8 : 16;
+        for ( int32_t i = 0; i < count; ++i ) {
+            Particle particle;
+            particle.x = flight.toX - dx * 6;
+            particle.y = flight.toY + 12 - dy * 6;
+            particle.z = 12;
+            const float power = effectRandom.get( 30.0F, 150.0F );
+            particle.speedX = -dx * power + effectRandom.get( -80.0F, 80.0F );
+            particle.speedY = -dy * power + effectRandom.get( -60.0F, 60.0F );
+            particle.speedZ = effectRandom.get( 0.0F, 110.0F );
+            particle.gravity = isSolid ? 380.0F : 40.0F;
+            particle.drag = 2.5F;
+            particle.maxLife = effectRandom.get( 0.18F, 0.40F );
+            particle.life = particle.maxLife;
+            particle.start = color;
+            particle.end = darken( color, 80 );
+            particle.size = 2;
+            particle.kind = isSolid ? ParticleKind::DUST : ParticleKind::SPARK;
+            particles.push_back( particle );
+        }
+        if ( !isSolid ) {
+            waves.push_back( { flight.toX, flight.toY + 6, 30, color, 0, 170 } );
+        }
+    }
+
     void View::Data::updateEffects( const double deltaTime )
     {
         const float seconds = static_cast<float>( deltaTime / 1000 );
@@ -4125,7 +4516,17 @@ namespace Dungeon
         updateGrains( deltaTime );
 
         for ( Flight & flight : flights ) {
+            const bool isWaiting = flight.time < 0;
             flight.time += deltaTime;
+            if ( flight.time < 0 ) {
+                continue;
+            }
+            if ( isWaiting ) {
+                startFlight( flight );
+            }
+            if ( flight.time >= flight.duration ) {
+                endFlight( flight );
+            }
 
             // The trail.
             const float progress = static_cast<float>( std::min( flight.time / flight.duration, 1.0 ) );
@@ -4159,6 +4560,14 @@ namespace Dungeon
             wave.time += deltaTime;
         }
         clean( waves );
+        for ( Slash & slash : slashes ) {
+            slash.time += deltaTime;
+        }
+        clean( slashes );
+        for ( Echo & echo : echoes ) {
+            echo.time += deltaTime;
+        }
+        clean( echoes );
         for ( Label & label : labels ) {
             label.time += deltaTime;
         }
@@ -4275,6 +4684,19 @@ namespace Dungeon
             shakeX = std::sin( time * 0.071 ) * shakePower;
             shakeY = std::cos( time * 0.093 ) * shakePower * 0.8;
         }
+
+        // Blows push the camera and a spring returns it.
+        const auto swing = [deltaTime]( double & position, double & speed ) {
+            for ( double timeLeft = std::min( deltaTime, 100.0 ); timeLeft > 0; timeLeft -= 2 ) {
+                const double part = std::min( timeLeft, 2.0 ) / 1000;
+                speed += ( -position * 700 - speed * 36 ) * part;
+                position += speed * part;
+            }
+        };
+        swing( kickX, kickSpeedX );
+        swing( kickY, kickSpeedY );
+        shakeX += kickX;
+        shakeY += kickY;
 
         viewX = cameraX + shakeX - outputWidth / 2.0 / scale;
         viewY = cameraY + shakeY - outputHeight / 2.0 / scale - 6;
@@ -4433,7 +4855,7 @@ namespace Dungeon
 
         // Short effects are free of masks: they are so quick that nobody will notice.
         for ( const Flight & flight : flights ) {
-            const float progress = static_cast<float>( std::min( flight.time / flight.duration, 1.0 ) );
+            const float progress = static_cast<float>( std::clamp( flight.time / flight.duration, 0.0, 1.0 ) );
             Rgb color;
             switch ( flight.kind ) {
             case Projectile::FIREBALL:
@@ -5382,6 +5804,9 @@ namespace Dungeon
         }
 
         for ( const Flight & flight : flights ) {
+            if ( flight.time < 0 ) {
+                continue;
+            }
             const float progress = static_cast<float>( std::min( flight.time / flight.duration, 1.0 ) );
             const float x = flight.fromX + ( flight.toX - flight.fromX ) * progress;
             const float y = flight.fromY + ( flight.toY - flight.fromY ) * progress;
@@ -5402,6 +5827,9 @@ namespace Dungeon
         }
 
         for ( const Bolt & bolt : bolts ) {
+            if ( bolt.time < 0 ) {
+                continue;
+            }
             const float power = static_cast<float>( 1 - bolt.time / bolt.duration );
             for ( const fheroes2::Point & point : bolt.points ) {
                 drawGlow( static_cast<float>( point.x ), static_cast<float>( point.y ), 44, bolt.color, static_cast<uint32_t>( 160 * power ) );
@@ -5775,6 +6203,154 @@ namespace Dungeon
         }
     }
 
+    void View::Data::drawSlashes()
+    {
+        for ( const Slash & slash : slashes ) {
+            if ( slash.time < 0 ) {
+                continue;
+            }
+
+            const double progress = slash.time / slash.duration;
+            // The front edge is fast, the tail follows it.
+            const double head = 1 - ( 1 - std::min( progress * 2.6, 1.0 ) ) * ( 1 - std::min( progress * 2.6, 1.0 ) );
+            const double tail = std::max( progress - 0.18, 0.0 ) / 0.82;
+            const uint32_t alpha = static_cast<uint32_t>( std::min( ( 1 - progress ) * 1.7, 1.0 ) * 256 );
+
+            const double fullX = static_cast<double>( slash.toX - slash.fromX );
+            const double fullY = static_cast<double>( slash.toY - slash.fromY );
+            const double length = std::max( std::hypot( fullX, fullY ), 1.0 );
+            const double dx = fullX / length;
+            const double dy = fullY / length;
+            const double size = static_cast<double>( slash.size );
+            const Color core = blend( slash.color, makeColor( 255, 255, 255 ), 200 );
+
+            // A stroke is thick in the middle and has sharp ends. 'getPoint' returns a place for 0 .. 1 and a vector across the stroke.
+            const auto drawStroke = [this, &slash, core, alpha, head, tail]( const auto & getPoint, const double strokeLength, const double thickness ) {
+                const int32_t steps = std::max( static_cast<int32_t>( strokeLength * 1.3 ), 2 );
+                for ( int32_t i = 0; i <= steps; ++i ) {
+                    const double part = static_cast<double>( i ) / steps;
+                    if ( part > head || part < tail ) {
+                        continue;
+                    }
+                    const double place = ( part - tail ) / std::max( head - tail, 0.01 );
+                    // The end which moves is the thickest one.
+                    const double half = thickness * std::sin( std::min( place * 0.75 + 0.05, 1.0 ) * pi ) * std::min( place * 2.5, 1.0 );
+                    const std::array<double, 4> point = getPoint( part );
+                    for ( double side = -half; side <= half; side += 1.0 ) {
+                        const bool isCore = std::fabs( side ) < half * 0.5 && place > 0.25;
+                        drawBlock( point[0] + point[2] * side, point[1] + point[3] * side, 1, 1, isCore ? core : slash.color, isCore ? alpha : alpha * 3 / 4 );
+                    }
+                }
+            };
+
+            const double startX = static_cast<double>( slash.fromX );
+            const double startY = static_cast<double>( slash.fromY );
+            const double endX = static_cast<double>( slash.toX );
+            const double endY = static_cast<double>( slash.toY );
+            const double mirror = slash.isMirrored ? -1 : 1;
+
+            const auto drawStar = [this, core, &slash, progress, alpha]( const double x, const double y, const double radius ) {
+                const int32_t rayLength = static_cast<int32_t>( radius * ( 1 - progress * progress ) );
+                for ( int32_t i = -rayLength; i <= rayLength; ++i ) {
+                    const Color color = std::abs( i ) * 2 < rayLength ? core : slash.color;
+                    drawBlock( x + i, y, 1, 1, color, alpha );
+                    drawBlock( x, y + i, 1, 1, color, alpha );
+                    if ( std::abs( i ) * 5 < rayLength * 3 ) {
+                        drawBlock( x + i, y + i, 1, 1, color, alpha * 3 / 4 );
+                        drawBlock( x + i, y - i, 1, 1, color, alpha * 3 / 4 );
+                    }
+                }
+            };
+
+            switch ( slash.kind ) {
+            case SlashKind::THRUST:
+                for ( int32_t i = -1; i <= 1; ++i ) {
+                    // One long line and two short ones around it.
+                    const double from = i == 0 ? 0.30 : 0.46;
+                    const double to = i == 0 ? 1.0 : 0.80;
+                    drawStroke(
+                        [=]( const double part ) {
+                            const double place = from + ( to - from ) * part;
+                            return std::array<double, 4>{ startX + fullX * place - dy * i * 6, startY + fullY * place + dx * i * 6, -dy, dx };
+                        },
+                        length * ( to - from ), i == 0 ? 2.6 : 1.0 );
+                }
+                break;
+            case SlashKind::SWEEP: {
+                const double radius = size * 1.25;
+                const double middle = std::atan2( dy, dx );
+                const double centerX = startX + dx * 6;
+                const double centerY = startY + dy * 6;
+                drawStroke(
+                    [=]( const double part ) {
+                        const double angle = middle + mirror * ( part - 0.5 ) * 2.5;
+                        const double rayX = std::cos( angle );
+                        const double rayY = std::sin( angle );
+                        return std::array<double, 4>{ centerX + rayX * radius, centerY + rayY * radius * 0.86, rayX, rayY };
+                    },
+                    radius * 2.5, 4.2 );
+                break;
+            }
+            case SlashKind::CLAWS:
+                for ( int32_t i = -1; i <= 1; ++i ) {
+                    // Cuts go down across the target, the middle one is longer.
+                    const double cut = size * ( i == 0 ? 1.25 : 0.95 );
+                    const double shift = i * size * 0.30;
+                    drawStroke(
+                        [=]( const double part ) {
+                            const double along = ( part - 0.5 ) * cut;
+                            const double bend = std::sin( part * pi ) * 3.5;
+                            return std::array<double, 4>{ endX + mirror * ( along * 0.62 + bend ) + shift, endY + along * 0.85 - bend * 0.5, 0.80, -0.60 };
+                        },
+                        cut, 1.9 );
+                }
+                break;
+            case SlashKind::BITE: {
+                // Two jaws: arcs with sharp ends which meet in the middle.
+                const double gap = size * 0.55 * ( 1 - std::min( progress / 0.25, 1.0 ) );
+                for ( int32_t jaw = -1; jaw <= 1; jaw += 2 ) {
+                    drawStroke(
+                        [=]( const double part ) {
+                            const double angle = pi * ( 0.12 + 0.76 * part );
+                            return std::array<double, 4>{ endX - mirror * std::cos( angle ) * size * 0.72,
+                                                          endY + jaw * ( gap + size * 0.50 * std::sin( angle ) - size * 0.10 ), mirror * std::cos( angle ) * 0.5,
+                                                          jaw * std::sin( angle ) };
+                        },
+                        size * 2.0, 2.4 );
+                    for ( int32_t i = -1; i <= 1 && progress > 0.12; ++i ) {
+                        // Traces of the biggest teeth.
+                        for ( int32_t row = 0; row < 6; ++row ) {
+                            const int32_t toothWidth = row < 3 ? 2 : 1;
+                            drawBlock( endX + i * size * 0.34, endY + jaw * ( gap + size * 0.36 - row ), toothWidth, 1, core, alpha );
+                        }
+                    }
+                }
+                break;
+            }
+            case SlashKind::STAB:
+                drawStroke( [=]( const double
+                                     part ) { return std::array<double, 4>{ startX + fullX * ( 0.35 + part * 0.8 ), startY + fullY * ( 0.35 + part * 0.8 ), -dy, dx }; },
+                            length * 0.8, 1.6 );
+                drawStar( endX, endY, size * 0.55 );
+                break;
+            case SlashKind::CRUSH: {
+                const double middle = std::atan2( dy, dx );
+                drawStroke(
+                    [=]( const double part ) {
+                        const double angle = middle + mirror * ( part - 0.5 ) * 2.2;
+                        return std::array<double, 4>{ startX + std::cos( angle ) * size * 1.3, startY + std::sin( angle ) * size * 1.1, std::cos( angle ),
+                                                      std::sin( angle ) };
+                    },
+                    size * 2.6, 6.0 );
+                drawStar( endX, endY, size * 0.9 );
+                break;
+            }
+            default:
+                break;
+            }
+        }
+    }
+
     void View::Data::drawScreenLine( const double fromX, const double fromY, const double toX, const double toY, const Color color, const uint32_t alpha )
     {
         const int32_t steps = static_cast<int32_t>( std::max( { std::fabs( toX - fromX ), std::fabs( toY - fromY ), 1.0 } ) );
@@ -5835,8 +6411,7 @@ namespace Dungeon
             frame = images.move[static_cast<size_t>( moveIndex )];
         }
         else if ( visual.frames != nullptr && !visual.frames->empty() ) {
-            const size_t index = static_cast<size_t>( visual.frameTime / visual.frameDuration );
-            frame = ( *visual.frames )[std::min( index, visual.frames->size() - 1 )];
+            frame = ( *visual.frames )[getFrameIndex( visual )];
         }
         else if ( images.idle.size() > 1 ) {
             frame = images.idle[static_cast<size_t>( visual.age / 140 ) % images.idle.size()];
@@ -5906,18 +6481,29 @@ namespace Dungeon
             jump += 5.0F + 3.0F * std::sin( age * 0.0046F );
         }
 
-        if ( visual.lungeTime >= 0 ) {
-            const float progress = static_cast<float>( visual.lungeTime / 190 );
-            // Quickly forward, slowly back.
-            const float power = progress < 0.25F ? progress / 0.25F : 1 - ( progress - 0.25F ) / 0.75F;
-            x += visual.lungeX * power;
-            y += visual.lungeY * power;
+        if ( !isDead ) {
+            const auto [swing, press] = getSwing( visual );
+            const float distance = swing * std::fabs( visual.strikePower );
+            x += visual.strikeX * distance + visual.shiftX;
+            y += visual.strikeY * distance + visual.shiftY;
+            // Animals rise before the blow, others lean back.
+            if ( images.isWide ) {
+                style.pitch += ( visual.isLookingLeft ? 1.0F : -1.0F ) * swing * 0.10F;
+            }
+            style.lean += visual.strikeX * swing * ( images.isWide ? 0.05F : 0.17F );
+
+            const float squash = std::clamp( visual.squash + press, -0.30F, 0.30F );
+            style.scaleY *= 1.0F - squash;
+            style.scaleX *= 1.0F + squash * 0.75F;
+
+            if ( freezeTime > 0 && visual.flashTime > 0 ) {
+                // Everything stands still and only the victim trembles.
+                x += std::sin( static_cast<float>( time ) * 0.36F ) * 1.6F;
+            }
         }
-        if ( visual.recoilTime >= 0 ) {
-            const float progress = static_cast<float>( visual.recoilTime / 170 );
-            const float power = progress < 0.2F ? progress / 0.2F : 1 - ( progress - 0.2F ) / 0.8F;
-            x += visual.recoilX * power;
-            y += visual.recoilY * power;
+        else {
+            x += visual.shiftX;
+            y += visual.shiftY;
         }
 
         // Trembling before an attack.
@@ -5938,7 +6524,7 @@ namespace Dungeon
         }
         if ( visual.flashTime > 0 ) {
             style.flash = visual.flashColor;
-            style.flashPower = static_cast<uint32_t>( std::min( visual.flashTime / 110 * 1.6, 1.0 ) * 250 );
+            style.flashPower = static_cast<uint32_t>( std::min( visual.flashTime / flashDuration * 1.15, 1.0 ) * 230 );
         }
         if ( visual.actor.isGhost && !isDead ) {
             style.alpha = std::min( style.alpha, static_cast<uint32_t>( 160 + 34 * std::sin( age * 0.003F ) ) );
@@ -6263,8 +6849,12 @@ namespace Dungeon
         }
 
         drawPuffs();
+        drawSlashes();
 
         for ( const Flight & flight : flights ) {
+            if ( flight.time < 0 ) {
+                continue;
+            }
             const double progress = std::min( flight.time / flight.duration, 1.0 );
             const double dx = static_cast<double>( flight.toX - flight.fromX );
             const double dy = static_cast<double>( flight.toY - flight.fromY );
@@ -6312,6 +6902,9 @@ namespace Dungeon
         }
 
         for ( const Bolt & bolt : bolts ) {
+            if ( bolt.time < 0 ) {
+                continue;
+            }
             const double progress = bolt.time / bolt.duration;
             const uint32_t power = static_cast<uint32_t>( ( 1 - progress ) * 256 );
             // The shape changes several times.
@@ -6481,6 +7074,8 @@ namespace Dungeon
     {
         Data & data = *_data;
 
+        data.freezeTime = 0;
+
         // Nothing can be lost. The world has already changed, so it is too early to compare it with the picture: those who died in this turn must fall apart first.
         data.isSynchronized = true;
         data.playEverything();
@@ -6501,10 +7096,10 @@ namespace Dungeon
             double eventTime = 0;
             switch ( event.type ) {
             case EventType::ATTACK:
-                eventTime = 65;
+                eventTime = strikeDuration + 25;
                 break;
             case EventType::PROJECTILE:
-                eventTime = getRange( event.from, event.to ) > 1 ? 120 : 0;
+                eventTime = getRange( event.from, event.to ) > 1 ? 100 : 60;
                 break;
             case EventType::EXPLOSION:
             case EventType::LIGHTNING:
@@ -6534,6 +7129,8 @@ namespace Dungeon
 
     void View::skip()
     {
+        // The player never waits for the picture.
+        _data->freezeTime = 0;
         _data->playEverything();
     }
 
@@ -6570,10 +7167,22 @@ namespace Dungeon
         }
 
         data.time += time;
+
+        const double fullTime = time;
+        if ( data.freezeTime > 0 ) {
+            // The rest of the frame is not lost, otherwise the length of the pause would depend on the frame rate.
+            const double frozen = std::min( data.freezeTime, time );
+            data.freezeTime -= frozen;
+            time -= frozen;
+            for ( Visual & visual : data.visuals ) {
+                visual.flashTime = std::max( visual.flashTime - frozen * 0.5, 0.0 );
+            }
+        }
+
         data.updateQueue( time );
         data.updateVisuals( time );
         data.updateEffects( time );
-        data.updateCamera( time );
+        data.updateCamera( fullTime );
 
         // The background: everything that belongs to the floor.
         data.drawTiles();
