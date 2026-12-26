@@ -1024,6 +1024,9 @@ namespace Dungeon
             if ( obstacle != nullptr ) {
                 break;
             }
+            if ( std::any_of( _newEnemies.begin(), _newEnemies.end(), [&next]( const Actor & enemy ) { return enemy.pos == next; } ) ) {
+                break;
+            }
 
             target.pos = next;
 
