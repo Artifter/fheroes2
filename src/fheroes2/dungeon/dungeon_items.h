@@ -34,6 +34,21 @@ namespace Dungeon
         LEGENDARY
     };
 
+    // Artifacts of the same family transform the hero when he carries enough of them.
+    enum class Family : uint8_t
+    {
+        NONE,
+        FIRE,
+        STORM,
+        ICE,
+        DEATH,
+        GOLD,
+        DRAGON
+    };
+
+    // The number of artifacts of one family which is needed for a transformation.
+    inline constexpr int32_t transformationSize{ 3 };
+
     // An artifact with a power. All functions are optional.
     struct ItemInfo
     {
@@ -45,6 +60,11 @@ namespace Dungeon
         // One short sentence in plain words.
         const char * description{ "" };
         Rarity rarity{ Rarity::COMMON };
+        Family family{ Family::NONE };
+        // It cannot be found. The hero gets it for the artifacts of its family.
+        bool isTransformation{ false };
+        // A shadow of the hero stands at OwnedItem::pos.
+        bool hasShadow{ false };
 
         // Changes permanent parameters.
         void ( *updateStats )( HeroStats & stats, const World & world ){ nullptr };
@@ -66,6 +86,8 @@ namespace Dungeon
         // The hero is about to die. Return true to save him (his health must be restored by this function).
         bool ( *onDeath )( World & world, OwnedItem & item ){ nullptr };
         void ( *onAbility )( World & world, OwnedItem & item ){ nullptr };
+        // The hero wants to buy something but some gold is missing. Return true if the item has paid the rest.
+        bool ( *onPoor )( World & world, OwnedItem & item, const int32_t missingGold ){ nullptr };
         void ( *onRoomCleared )( World & world, OwnedItem & item ){ nullptr };
     };
 
@@ -76,4 +98,10 @@ namespace Dungeon
     int32_t getRandomItem( World & world, const Rarity minRarity = Rarity::COMMON );
 
     int32_t getItemPrice( const int32_t itemId );
+
+    const char * getFamilyName( const Family family );
+    // The number of artifacts of this family which the hero carries.
+    int32_t countFamily( const World & world, const Family family );
+    // Returns 0 if there is nothing for this family.
+    int32_t getTransformation( const Family family );
 }

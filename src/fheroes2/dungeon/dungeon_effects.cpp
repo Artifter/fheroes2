@@ -114,7 +114,7 @@ namespace Dungeon
             double duration;
         };
 
-        constexpr std::array<Appearance, 54> appearances{ {
+        constexpr std::array<Appearance, 70> appearances{ {
             { Artifact::SNAKE_RING, PowerLook::BITE, 420 },
             { Artifact::GIANT_FLAIL, PowerLook::IMPACT, 360 },
             { Artifact::ENDLESS_POUCH_GEMS, PowerLook::GEMS, 420 },
@@ -169,6 +169,23 @@ namespace Dungeon
             { Artifact::ENCHANTED_HOURGLASS, PowerLook::CLOCK, 780 },
             { Artifact::FOREMOST_SCROLL, PowerLook::SCROLL, 440 },
             { Artifact::POWER_RING, PowerLook::IMPACT, 300 },
+            { Artifact::RABBIT_FOOT, PowerLook::STAR, 620 },
+            { Artifact::ARMORED_GAUNTLETS, PowerLook::CHAIN, 420 },
+            { Artifact::DEFENDER_HELM, PowerLook::BUBBLE, 560 },
+            { Artifact::PENDANT_FREE_WILL, PowerLook::WHIRL, 420 },
+            { Artifact::SERENITY_PENDANT, PowerLook::PEARL, 620 },
+            { Artifact::ARCANE_NECKLACE, PowerLook::CURSE, 420 },
+            { Artifact::STATESMAN_QUILL, PowerLook::HEARTS, 760 },
+            { Artifact::EVIL_EYE, PowerLook::EYE, 420 },
+            { Artifact::WAND_NEGATION, PowerLook::ELEMENTS, 520 },
+            { Artifact::ULTIMATE_BOOK, PowerLook::HOLY, 620 },
+            // Transformations.
+            { Artifact::ELEMENTAL_RING, PowerLook::FIRE_RING, 1100 },
+            { Artifact::LIGHTNING_HELM, PowerLook::THUNDER, 420 },
+            { Artifact::ICE_CLOAK, PowerLook::FROST_NOVA, 760 },
+            { Artifact::SPIKED_HELM, PowerLook::RISE, 620 },
+            { Artifact::ENDLESS_BAG_GOLD, PowerLook::MONEY, 620 },
+            { Artifact::DIVINE_BREASTPLATE, PowerLook::BREATH, 620 },
         } };
 
         int32_t getArtifactId( const int32_t itemId )

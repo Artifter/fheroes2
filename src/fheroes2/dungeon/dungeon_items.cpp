@@ -28,6 +28,7 @@
 
 #include "artifact.h"
 #include "dungeon_enemies.h"
+#include "monster.h"
 #include "translations.h"
 
 namespace
@@ -175,6 +176,53 @@ namespace
         return std::any_of( world.items.begin(), world.items.end(), [artifactId]( const OwnedItem & item ) { return getItem( item.itemId ).artifactId == artifactId; } );
     }
 
+    // Several items need to remember one more place.
+    int32_t packPos( const Pos & pos )
+    {
+        return pos.y * 1024 + pos.x;
+    }
+
+    Pos unpackPos( const int32_t value )
+    {
+        return { value % 1024, value / 1024 };
+    }
+
+    void giveBombs( World & world, const OwnedItem & item, const int32_t count )
+    {
+        constexpr int32_t maxBombs{ 9 };
+
+        int32_t & bombs = world.consumables[static_cast<size_t>( Consumable::SULFUR )];
+        if ( bombs < maxBombs ) {
+            bombs = std::min( bombs + count, maxBombs );
+            reportPower( world, item, world.hero.pos );
+        }
+    }
+
+    // Returns false if somebody cannot stand at the new place.
+    bool swapPlaces( World & world, Actor & actor )
+    {
+        Actor & hero = world.hero;
+        const TileType type = world.floor.at( actor.pos ).type;
+        if ( actor.isBoss || actor.isHeavy || type == TileType::CHASM || type == TileType::STAIRS || !world.isPassable( actor.pos, hero )
+             || !world.isPassable( hero.pos, actor ) ) {
+            return false;
+        }
+
+        std::swap( hero.pos, actor.pos );
+
+        for ( const Actor * moved : { &hero, &actor } ) {
+            Event event;
+            event.type = EventType::MOVE;
+            event.actorId = moved->id;
+            event.from = moved == &hero ? actor.pos : hero.pos;
+            event.to = moved->pos;
+            event.value = 3;
+            world.addEvent( std::move( event ) );
+        }
+
+        return true;
+    }
+
     // Counts something and returns true every 'period' times.
     bool countUp( OwnedItem & item, const int32_t period )
     {
@@ -232,10 +280,18 @@ namespace
         reportPower( world, item, pos );
     }
 
+    ItemInfo & findArtifact( std::vector<ItemInfo> & items, const int32_t artifactId )
+    {
+        const auto iter = std::find_if( items.begin(), items.end(), [artifactId]( const ItemInfo & info ) { return info.artifactId == artifactId; } );
+        assert( iter != items.end() );
+        return *iter;
+    }
+
     std::vector<ItemInfo> createItems()
     {
         std::vector<ItemInfo> items;
-        items.reserve( 60 );
+        // References to items must stay valid.
+        items.reserve( 100 );
 
         const auto add = [&items]( const int32_t artifactId, const Rarity rarity, const char * name, const char * description ) -> ItemInfo & {
             ItemInfo info;
@@ -1048,12 +1104,439 @@ namespace
             };
         }
 
+        // ------------------------------------------------ Items which change the way to play
+
+        {
+            ItemInfo & info = add( Artifact::RABBIT_FOOT, Rarity::COMMON, gettext_noop( "Lucky Rabbit's Foot" ),
+                                   gettext_noop( "Step out of an attack and the attacker stumbles: it loses 2 turns and takes 1 more damage." ) );
+            info.onStep = []( World & world, OwnedItem & item, const Pos & from ) {
+                const auto isTarget = []( const Actor & enemy, const Pos & pos ) {
+                    return std::find( enemy.intent.tiles.begin(), enemy.intent.tiles.end(), pos ) != enemy.intent.tiles.end();
+                };
+
+                for ( Actor & enemy : world.enemies ) {
+                    if ( isEnemy( enemy ) && enemy.intent.type == IntentType::ATTACK && isTarget( enemy, from ) && !isTarget( enemy, world.hero.pos ) ) {
+                        reportPower( world, item, enemy.pos );
+                        world.addStatus( enemy, Status::STUN, 2 );
+                        world.addStatus( enemy, Status::MARK, 3 );
+                    }
+                }
+            };
+        }
+        {
+            ItemInfo & info
+                = add( Artifact::ARMORED_GAUNTLETS, Rarity::COMMON, gettext_noop( "Armored Gauntlets" ),
+                       gettext_noop( "Step towards an enemy within 5 tiles: a chain pulls it to you and stuns it. Big ones pull you. Ready again after 3 turns." ) );
+            info.onTurn = []( World & /* unused */, OwnedItem & item ) { item.counter = std::max( 0, item.counter - 1 ); };
+            info.onStep = []( World & world, OwnedItem & item, const Pos & from ) {
+                if ( item.counter > 0 ) {
+                    return;
+                }
+
+                const Pos direction = world.hero.pos - from;
+                Actor * target = world.findTarget( world.hero.pos, direction, 5, true );
+                if ( target == nullptr || !isEnemy( *target ) || getDistance( world.hero.pos, target->pos ) < 2 || !world.floor.at( target->pos ).isVisible ) {
+                    return;
+                }
+
+                // The current turn is also counted.
+                item.counter = 4;
+                const int32_t id = target->id;
+                reportPower( world, item, target->pos, direction );
+
+                if ( target->isHeavy || target->isBoss ) {
+                    const Pos place = target->pos - direction;
+                    const TileType type = world.floor.at( place ).type;
+                    if ( type != TileType::STAIRS && type != TileType::CHASM ) {
+                        world.moveActor( world.hero, place, 1 );
+                    }
+                }
+                else {
+                    world.push( *target, direction * -1, getDistance( world.hero.pos, target->pos ) - 1, 1 );
+                }
+
+                target = getEnemyById( world, id );
+                if ( target != nullptr ) {
+                    world.addStatus( *target, Status::STUN, 1 );
+                }
+            };
+        }
+        {
+            ItemInfo & info = add( Artifact::DEFENDER_HELM, Rarity::COMMON, gettext_noop( "Defender Helm" ),
+                                   gettext_noop( "A shot that would hit you flies back and deals double damage to the shooter. Ready again after 5 turns." ) );
+            info.onTurn = []( World & /* unused */, OwnedItem & item ) { item.counter = std::max( 0, item.counter - 1 ); };
+            info.onHurt = []( World & world, OwnedItem & item, Damage & damage ) {
+                Actor * enemy = getEnemyById( world, damage.sourceId );
+                if ( damage.amount <= 0 || enemy == nullptr || item.counter > 0 || isChainTooLong( damage ) || getRange( world.hero.pos, enemy->pos ) < 2 ) {
+                    return;
+                }
+
+                item.counter = 5;
+                const int32_t amount = damage.amount * 2;
+                damage.amount = 0;
+                reportPower( world, item, world.hero.pos );
+                reportProjectile( world, world.hero.pos, enemy->pos, Projectile::MAGIC );
+                world.hurt( *enemy, makeDamage( amount, damage.element, damage.depth, getDirection( world.hero.pos, enemy->pos ) ) );
+            };
+        }
+        {
+            ItemInfo & info = add( Artifact::PENDANT_FREE_WILL, Rarity::COMMON, gettext_noop( "Pendant of Free Will" ),
+                                   gettext_noop( "Whoever hurts you swaps places with you and loses a turn. The blows of its friends hit it instead of you." ) );
+            info.onHurt = []( World & world, OwnedItem & item, Damage & damage ) {
+                Actor * enemy = getEnemyById( world, damage.sourceId );
+                if ( damage.amount <= 0 || enemy == nullptr || !swapPlaces( world, *enemy ) ) {
+                    return;
+                }
+
+                reportPower( world, item, enemy->pos );
+                world.addStatus( *enemy, Status::STUN, 1 );
+            };
+        }
+        {
+            ItemInfo & info = add( Artifact::SERENITY_PENDANT, Rarity::RARE, gettext_noop( "Serenity Pendant" ),
+                                   gettext_noop( "Wait for a blow and it is stopped: the attacker takes 4 damage and loses a turn. Works once per turn." ) );
+
+            // The counter: 1 means that the hero did something in this turn, 2 means that he waits.
+            info.onStep = []( World & /* unused */, OwnedItem & item, const Pos & /* unused */ ) { item.counter = 1; };
+            info.onAttack = []( World & /* unused */, OwnedItem & item, Attack & /* unused */ ) { item.counter = 1; };
+            info.onAbility = []( World & /* unused */, OwnedItem & item ) { item.counter = 1; };
+            info.onTurn = []( World & /* unused */, OwnedItem & item ) { item.counter = item.counter == 1 ? 0 : 2; };
+            info.onHurt = []( World & world, OwnedItem & item, Damage & damage ) {
+                Actor * enemy = getEnemyById( world, damage.sourceId );
+                if ( damage.amount <= 0 || enemy == nullptr || item.counter != 2 || isChainTooLong( damage ) ) {
+                    return;
+                }
+
+                item.counter = 0;
+                damage.amount = 0;
+                reportPower( world, item, world.hero.pos );
+                world.addStatus( *enemy, Status::STUN, 1 );
+                world.hurt( *enemy, makeDamage( 4, Element::PHYSICAL, damage.depth, damage.direction * -1 ) );
+            };
+        }
+        {
+            ItemInfo & info = add( Artifact::ARCANE_NECKLACE, Rarity::RARE, gettext_noop( "Arcane Necklace" ),
+                                   gettext_noop( "Your shadow walks 2 steps behind you. It repeats every attack from its place, up to 4 tiles far." ) );
+            info.hasShadow = true;
+
+            // The place between the shadow and the hero is kept in the counter.
+            info.onPickup = []( World & world, OwnedItem & item ) { item.counter = packPos( world.hero.pos ); };
+            info.onNewFloor = []( World & world, OwnedItem & item ) {
+                item.pos = world.hero.pos;
+                item.counter = packPos( world.hero.pos );
+            };
+            info.onStep = []( World & /* unused */, OwnedItem & item, const Pos & from ) {
+                item.pos = unpackPos( item.counter );
+                item.counter = packPos( from );
+            };
+            info.onAttackReady = []( World & world, OwnedItem & item, Attack & attack ) {
+                const Actor * target = world.findTarget( item.pos, attack.direction, 4, true );
+                if ( target != nullptr && isEnemy( *target ) ) {
+                    reportPower( world, item, item.pos, attack.direction );
+                    shoot( world, item.pos, attack.direction, 4, Projectile::MAGIC, makeDamage( attack.damage, attack.element, attack.depth ) );
+                }
+            };
+        }
+        {
+            ItemInfo & info = add( Artifact::STATESMAN_QUILL, Rarity::RARE, gettext_noop( "Statesman's Quill" ),
+                                   gettext_noop( "Gold is blood: every 40 gold you find heals 1 health, and in shops 1 health pays for 40 missing gold." ) );
+            info.onPickup = []( World & world, OwnedItem & item ) { item.counter = world.run.goldCollected; };
+            info.onTurn = []( World & world, OwnedItem & item ) {
+                const int32_t healing = ( world.run.goldCollected - item.counter ) / 40;
+                if ( healing > 0 ) {
+                    item.counter += healing * 40;
+                    if ( world.hero.hp < world.hero.maxHp ) {
+                        reportPower( world, item, world.hero.pos );
+                        world.heal( world.hero, healing );
+                    }
+                }
+            };
+            info.onPoor = []( World & world, OwnedItem & item, const int32_t missingGold ) {
+                const int32_t price = ( missingGold + 39 ) / 40;
+                if ( price >= world.hero.hp ) {
+                    return false;
+                }
+
+                reportPower( world, item, world.hero.pos );
+                world.hero.hp -= price;
+                world.run.damageTaken += price;
+
+                Event event;
+                event.type = EventType::HIT;
+                event.actorId = heroId;
+                event.monsterId = world.hero.monsterId;
+                event.from = world.hero.pos;
+                event.to = world.hero.pos;
+                event.value = price;
+                world.addEvent( std::move( event ) );
+                return true;
+            };
+        }
+        {
+            ItemInfo & info = add( Artifact::EVIL_EYE, Rarity::RARE, gettext_noop( "Evil Eye" ),
+                                   gettext_noop( "All bombs run after the nearest enemy and spare you. You get 2 bombs, and 1 more for every cleared room." ) );
+            info.onPickup = []( World & world, OwnedItem & item ) { giveBombs( world, item, 2 ); };
+            info.onRoomCleared = []( World & world, OwnedItem & item ) { giveBombs( world, item, 1 ); };
+            info.onTurn = []( World & world, OwnedItem & item ) {
+                for ( size_t i = 0; i < world.bombs.size(); ) {
+                    Bomb & bomb = world.bombs[i];
+                    if ( bomb.isKeg ) {
+                        ++i;
+                        continue;
+                    }
+
+                    bomb.from = bomb.pos;
+
+                    // Bombs walk like any other creature.
+                    Actor walker;
+                    walker.pos = bomb.pos;
+
+                    const Actor * target = world.getNearestEnemy( bomb.pos, 9 );
+                    for ( int32_t step = 0; step < 3 && target != nullptr && getRange( walker.pos, target->pos ) > 1; ++step ) {
+                        const Pos next = walker.pos + world.getStepTowards( walker, target->pos );
+                        if ( !world.isFree( next, walker ) ) {
+                            break;
+                        }
+                        walker.pos = next;
+                    }
+                    bomb.pos = walker.pos;
+
+                    if ( target == nullptr || getRange( bomb.pos, target->pos ) > 1 ) {
+                        ++i;
+                        continue;
+                    }
+
+                    const Bomb exploded = bomb;
+                    world.bombs.erase( world.bombs.begin() + static_cast<std::ptrdiff_t>( i ) );
+                    reportPower( world, item, exploded.pos );
+                    world.explode( exploded.pos, exploded.radius, makeDamage( exploded.damage, Element::FIRE, 0 ), false );
+                }
+            };
+        }
+        {
+            ItemInfo & info
+                = add( Artifact::WAND_NEGATION, Rarity::RARE, gettext_noop( "Wand of Negation" ),
+                       gettext_noop( "Your attacks burn, poison or curse. Two different troubles of one enemy explode: 5 damage to it and everyone next to it." ) );
+            info.onHit = []( World & world, OwnedItem & /* unused */, Actor & target, const Damage & damage ) {
+                if ( damage.depth == 0 && isEnemy( target ) ) {
+                    constexpr std::array<Status, 3> troubles{ Status::BURNING, Status::POISON, Status::MARK };
+                    world.addStatus( target, troubles[static_cast<size_t>( world.random( 0, 2 ) )], 4 );
+                }
+            };
+            info.onTurn = []( World & world, OwnedItem & item ) {
+                constexpr std::array<Status, 4> troubles{ Status::BURNING, Status::POISON, Status::FROZEN, Status::MARK };
+
+                for ( const int32_t id : getIds( world.getVisibleEnemies() ) ) {
+                    Actor * enemy = getEnemyById( world, id );
+                    if ( enemy == nullptr || std::count_if( troubles.begin(), troubles.end(), [enemy]( const Status status ) { return enemy->has( status ); } ) < 2 ) {
+                        continue;
+                    }
+
+                    for ( const Status status : troubles ) {
+                        ( *enemy )[status] = 0;
+                    }
+
+                    reportPower( world, item, enemy->pos );
+                    world.explode( enemy->pos, 1, makeDamage( 5, Element::LIGHTNING, 0 ), false );
+                }
+            };
+        }
+        {
+            ItemInfo & info = add( Artifact::ULTIMATE_BOOK, Rarity::LEGENDARY, gettext_noop( "Ultimate Book" ),
+                                   gettext_noop( "Every 5th kill calls falling stars: each enemy you see is hit by an explosion of 6 damage." ) );
+            info.onKill = []( World & world, OwnedItem & item, const Actor & /* unused */, const Damage & damage ) {
+                if ( isChainTooLong( damage ) || !countUp( item, 5 ) ) {
+                    return;
+                }
+
+                for ( const int32_t id : getIds( world.getVisibleEnemies() ) ) {
+                    if ( const Actor * enemy = getEnemyById( world, id ); enemy != nullptr ) {
+                        reportPower( world, item, enemy->pos );
+                        world.explode( enemy->pos, 1, makeDamage( 6, Element::FIRE, damage.depth ), false );
+                    }
+                }
+            };
+        }
+
+        // ------------------------------------------------ Families
+
+        using FamilyMember = std::pair<int32_t, Family>;
+        for ( const auto & [artifactId, family] : { FamilyMember{ Artifact::ENDLESS_CORD_WOOD, Family::FIRE },
+                                                    { Artifact::EVERHOT_LAVA_ROCK, Family::FIRE },
+                                                    { Artifact::DRAGON_SWORD, Family::FIRE },
+                                                    { Artifact::ENDLESS_POUCH_SULFUR, Family::FIRE },
+                                                    { Artifact::FIRE_CLOAK, Family::FIRE },
+                                                    { Artifact::FOREMOST_SCROLL, Family::FIRE },
+                                                    { Artifact::EVIL_EYE, Family::FIRE },
+                                                    { Artifact::ULTIMATE_BOOK, Family::FIRE },
+                                                    { Artifact::KINETIC_PENDANT, Family::STORM },
+                                                    { Artifact::NOMAD_BOOTS_MOBILITY, Family::STORM },
+                                                    { Artifact::TRAVELER_BOOTS_MOBILITY, Family::STORM },
+                                                    { Artifact::THUNDER_MACE, Family::STORM },
+                                                    { Artifact::CASTER_BRACELET, Family::STORM },
+                                                    { Artifact::LIGHTNING_ROD, Family::STORM },
+                                                    { Artifact::ULTIMATE_STAFF, Family::STORM },
+                                                    { Artifact::BOOK_ELEMENTS, Family::STORM },
+                                                    { Artifact::WAND_NEGATION, Family::STORM },
+                                                    { Artifact::ENDLESS_POUCH_GEMS, Family::ICE },
+                                                    { Artifact::STEALTH_SHIELD, Family::ICE },
+                                                    { Artifact::ENDLESS_POUCH_CRYSTAL, Family::ICE },
+                                                    { Artifact::EVERCOLD_ICICLE, Family::ICE },
+                                                    { Artifact::WHITE_PEARL, Family::ICE },
+                                                    { Artifact::GOLD_WATCH, Family::ICE },
+                                                    { Artifact::ENCHANTED_HOURGLASS, Family::ICE },
+                                                    { Artifact::SERENITY_PENDANT, Family::ICE },
+                                                    { Artifact::PENDANT_FREE_WILL, Family::ICE },
+                                                    { Artifact::SNAKE_RING, Family::DEATH },
+                                                    { Artifact::WITCHES_BROACH, Family::DEATH },
+                                                    { Artifact::HIDEOUS_MASK, Family::DEATH },
+                                                    { Artifact::PENDANT_DEATH, Family::DEATH },
+                                                    { Artifact::SKULLCAP, Family::DEATH },
+                                                    { Artifact::FIZBIN_MISFORTUNE, Family::DEATH },
+                                                    { Artifact::BLACK_PEARL, Family::DEATH },
+                                                    { Artifact::ANKH, Family::DEATH },
+                                                    { Artifact::ARCANE_NECKLACE, Family::DEATH },
+                                                    { Artifact::GOLDEN_HORSESHOE, Family::GOLD },
+                                                    { Artifact::GAMBLER_LUCKY_COIN, Family::GOLD },
+                                                    { Artifact::FOUR_LEAF_CLOVER, Family::GOLD },
+                                                    { Artifact::ENDLESS_SACK_GOLD, Family::GOLD },
+                                                    { Artifact::TAX_LIEN, Family::GOLD },
+                                                    { Artifact::GOLDEN_GOOSE, Family::GOLD },
+                                                    { Artifact::RABBIT_FOOT, Family::GOLD },
+                                                    { Artifact::STATESMAN_QUILL, Family::GOLD },
+                                                    { Artifact::GIANT_FLAIL, Family::DRAGON },
+                                                    { Artifact::MEDAL_COURAGE, Family::DRAGON },
+                                                    { Artifact::SPIKED_SHIELD, Family::DRAGON },
+                                                    { Artifact::POWER_AXE, Family::DRAGON },
+                                                    { Artifact::ULTIMATE_SWORD, Family::DRAGON },
+                                                    { Artifact::ULTIMATE_CLOAK, Family::DRAGON },
+                                                    { Artifact::ARMORED_GAUNTLETS, Family::DRAGON },
+                                                    { Artifact::DEFENDER_HELM, Family::DRAGON },
+                                                    { Artifact::ULTIMATE_SHIELD, Family::DRAGON } } ) {
+            findArtifact( items, artifactId ).family = family;
+        }
+
+        // ------------------------------------------------ Transformations. They must be the last ones.
+
+        const auto addTransformation = [&add]( const int32_t artifactId, const Family family, const char * name, const char * description ) -> ItemInfo & {
+            ItemInfo & info = add( artifactId, Rarity::LEGENDARY, name, description );
+            info.family = family;
+            info.isTransformation = true;
+            info.onPickup = []( World & world, OwnedItem & item ) {
+                reportPower( world, item, world.hero.pos );
+                world.addFloatingText( world.hero.pos, _( "You transform!" ) );
+            };
+            return info;
+        };
+
+        {
+            ItemInfo & info = addTransformation(
+                Artifact::ELEMENTAL_RING, Family::FIRE, gettext_noop( "Phoenix" ),
+                gettext_noop( "You fly and cannot burn. Once on every floor you rise from the ashes with a quarter of your health, and the explosion deals 8 damage." ) );
+            info.updateStats = []( HeroStats & stats, const World & /* unused */ ) { stats.isFlying = true; };
+            info.onHurt = stopBurning;
+            info.onTurn = []( World & world, OwnedItem & /* unused */ ) { world.hero[Status::BURNING] = 0; };
+            info.onNewFloor = []( World & /* unused */, OwnedItem & item ) { item.counter = 0; };
+            info.onDeath = []( World & world, OwnedItem & item ) {
+                if ( item.counter != 0 ) {
+                    return false;
+                }
+
+                item.counter = 1;
+                world.hero.hp = ( world.hero.maxHp + 3 ) / 4;
+                reportPower( world, item, world.hero.pos );
+                world.explode( world.hero.pos, 3, makeDamage( 8, Element::FIRE, 0 ), false );
+                return true;
+            };
+        }
+        {
+            ItemInfo & info = addTransformation( Artifact::LIGHTNING_HELM, Family::STORM, gettext_noop( "Storm Lord" ),
+                                                 gettext_noop( "Every 3rd turn lightning jumps from you to 2 enemies within 4 tiles, 2 damage each." ) );
+            info.onTurn = []( World & world, OwnedItem & item ) {
+                // The lightning waits for somebody to hit.
+                item.counter = std::min( item.counter + 1, 3 );
+                if ( item.counter < 3 || getIds( world.getEnemiesAround( world.hero.pos, 4 ) ).empty() ) {
+                    return;
+                }
+
+                item.counter = 0;
+                reportPower( world, item, world.hero.pos );
+                world.chainLightning( world.hero.pos, 2, makeDamage( 2, Element::LIGHTNING, 0 ) );
+            };
+        }
+        {
+            ItemInfo & info = addTransformation( Artifact::ICE_CLOAK, Family::ICE, gettext_noop( "Frost King" ),
+                                                 gettext_noop( "Every 5th turn a wave of cold hurts everyone within 2 tiles for 2 damage and freezes them." ) );
+            info.onTurn = []( World & world, OwnedItem & item ) {
+                item.counter = std::min( item.counter + 1, 5 );
+
+                const std::vector<Actor *> enemies = world.getEnemiesAround( world.hero.pos, 2 );
+                if ( item.counter < 5 || getIds( enemies ).empty() ) {
+                    return;
+                }
+
+                item.counter = 0;
+                reportPower( world, item, world.hero.pos );
+                hurtAll( world, enemies, makeDamage( 2, Element::ICE, 0 ) );
+                addStatusToAll( world, enemies, Status::FROZEN, 2 );
+            };
+        }
+        {
+            ItemInfo & info = addTransformation( Artifact::SPIKED_HELM, Family::DEATH, gettext_noop( "Lich" ),
+                                                 gettext_noop( "The souls of the dead hunt the nearest enemy for 4 damage. Every 4th soul will stop 1 damage to you." ) );
+            info.onKill = []( World & world, OwnedItem & item, const Actor & target, const Damage & damage ) {
+                if ( countUp( item, 4 ) && world.shield < 3 ) {
+                    ++world.shield;
+                    reportPower( world, item, world.hero.pos );
+                }
+
+                const Actor * next = world.getNearestEnemy( target.pos, 6, target.id );
+                if ( isChainTooLong( damage ) || next == nullptr ) {
+                    return;
+                }
+
+                const Pos from = target.pos;
+                reportPower( world, item, from );
+                reportProjectile( world, from, next->pos, Projectile::MAGIC );
+                if ( Actor * enemy = getEnemyById( world, next->id ); enemy != nullptr ) {
+                    world.hurt( *enemy, makeDamage( 4, Element::HOLY, damage.depth, getDirection( from, enemy->pos ) ) );
+                }
+            };
+        }
+        {
+            ItemInfo & info = addTransformation( Artifact::ENDLESS_BAG_GOLD, Family::GOLD, gettext_noop( "King Midas" ),
+                                                 gettext_noop( "Every 6th hit turns the enemy into gold: it dies at once and leaves 10 gold. Bosses lose 10 health." ) );
+            info.onHit = []( World & world, OwnedItem & item, Actor & target, const Damage & damage ) {
+                if ( isChainTooLong( damage ) || !isEnemy( target ) || !countUp( item, 6 ) ) {
+                    return;
+                }
+
+                const Pos pos = target.pos;
+                reportPower( world, item, pos );
+                if ( !target.isBoss ) {
+                    world.addGold( 10, pos );
+                }
+                world.hurt( target, makeDamage( target.isBoss ? 10 : 999, Element::HOLY, damage.depth ) );
+            };
+        }
+        {
+            ItemInfo & info = addTransformation( Artifact::DIVINE_BREASTPLATE, Family::DRAGON, gettext_noop( "Dragon" ),
+                                                 gettext_noop( "You are a real dragon: you fly, and every attack breathes fire 5 tiles far for 4 damage." ) );
+            info.updateStats = []( HeroStats & stats, const World & /* unused */ ) {
+                stats.isFlying = true;
+                stats.monsterId = Monster::RED_DRAGON;
+            };
+            // The same fire as from the Dragon Sword but without waiting.
+            info.onAttack = []( World & /* unused */, OwnedItem & item, Attack & /* unused */ ) { item.counter = 2; };
+            info.onTurn = findArtifact( items, Artifact::DRAGON_SWORD ).onTurn;
+        }
+
         return items;
     }
 
     bool isAvailable( const World & world, const ItemInfo & info )
     {
-        if ( world.hasItem( info.id ) || std::find( world.lockedItems.begin(), world.lockedItems.end(), info.id ) != world.lockedItems.end() ) {
+        if ( info.isTransformation || world.hasItem( info.id ) || std::find( world.lockedItems.begin(), world.lockedItems.end(), info.id ) != world.lockedItems.end() ) {
             return false;
         }
 
@@ -1105,7 +1588,9 @@ namespace Dungeon
                 }
             }
 
-            return world.random( 1, static_cast<int32_t>( getItems().size() ) );
+            const int32_t count
+                = static_cast<int32_t>( std::count_if( getItems().begin(), getItems().end(), []( const ItemInfo & info ) { return !info.isTransformation; } ) );
+            return world.random( 1, count );
         }
 
         int32_t roll = world.random( 1, total );
@@ -1137,5 +1622,44 @@ namespace Dungeon
         }
 
         return 25;
+    }
+
+    const char * getFamilyName( const Family family )
+    {
+        switch ( family ) {
+        case Family::FIRE:
+            return gettext_noop( "Fire" );
+        case Family::STORM:
+            return gettext_noop( "Storm" );
+        case Family::ICE:
+            return gettext_noop( "Ice" );
+        case Family::DEATH:
+            return gettext_noop( "Death" );
+        case Family::GOLD:
+            return gettext_noop( "Gold" );
+        case Family::DRAGON:
+            return gettext_noop( "Dragon" );
+        default:
+            return "";
+        }
+    }
+
+    int32_t countFamily( const World & world, const Family family )
+    {
+        return static_cast<int32_t>( std::count_if( world.items.begin(), world.items.end(), [family]( const OwnedItem & item ) {
+            const ItemInfo & info = getItem( item.itemId );
+            return info.family == family && !info.isTransformation;
+        } ) );
+    }
+
+    int32_t getTransformation( const Family family )
+    {
+        for ( const ItemInfo & info : getItems() ) {
+            if ( info.isTransformation && info.family == family ) {
+                return info.id;
+            }
+        }
+
+        return 0;
     }
 }

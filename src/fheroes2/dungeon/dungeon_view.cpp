@@ -2463,6 +2463,25 @@ namespace Dungeon
             }
         }
 
+        // The aura of a transformed hero.
+        Color getFamilyColor( const Family family )
+        {
+            switch ( family ) {
+            case Family::FIRE:
+                return makeColor( 255, 130, 30 );
+            case Family::STORM:
+                return makeColor( 110, 150, 255 );
+            case Family::ICE:
+                return makeColor( 150, 235, 255 );
+            case Family::DEATH:
+                return makeColor( 120, 230, 110 );
+            case Family::GOLD:
+                return makeColor( 255, 220, 70 );
+            default:
+                return makeColor( 235, 50, 30 );
+            }
+        }
+
         Color getConsumableColor( const int32_t kind )
         {
             switch ( static_cast<Consumable>( kind ) ) {
@@ -2566,6 +2585,15 @@ namespace Dungeon
         std::vector<Pickup> pickups;
         std::vector<Fixture> fixtures;
         std::vector<Bomb> bombs;
+        // One color for every transformation of the hero.
+        std::vector<Color> auras;
+        // Bombs which move need time for it.
+        double bombTime{ 0 };
+        // The shadow which follows the hero, see ItemInfo::hasShadow.
+        bool hasShadow{ false };
+        Pos shadowPos;
+        float shadowX{ 0 };
+        float shadowY{ 0 };
 
         // They change smoothly: 0 .. 1.
         std::vector<float> visibility;
@@ -2841,6 +2869,7 @@ namespace Dungeon
         void drawGrains();
         void drawChunks();
         void drawCreature( const Visual & visual );
+        void drawShadowOfHero();
         void drawPickup( const Pickup & pickup );
         void drawFixture( const Fixture & fixture );
         void drawKeg( const Pos & pos, const bool isBurning );
@@ -2965,6 +2994,24 @@ namespace Dungeon
         pickups = world.floor.pickups;
         fixtures = world.floor.fixtures;
         bombs = world.bombs;
+
+        bombTime = 0;
+        auras.clear();
+        for ( const OwnedItem & item : world.items ) {
+            const ItemInfo & info = getItem( item.itemId );
+            if ( info.hasShadow ) {
+                shadowPos = item.pos;
+                if ( !hasShadow
+                     || std::fabs( getCenterX( shadowPos ) - shadowX ) + std::fabs( getCenterY( shadowPos ) - shadowY ) > static_cast<float>( tileSize ) * 3.5F ) {
+                    shadowX = getCenterX( shadowPos );
+                    shadowY = getCenterY( shadowPos );
+                }
+                hasShadow = true;
+            }
+            if ( info.isTransformation ) {
+                auras.push_back( getFamilyColor( info.family ) );
+            }
+        }
 
         std::vector<const Actor *> actors;
         actors.push_back( &world.hero );
@@ -4725,6 +4772,12 @@ namespace Dungeon
                     addParticles( visual.x + effectRandom.get( -12, 12 ), visual.y + 6, effectRandom.get( 4, creatureHeight * 0.8F ), 1, 14, makeColor( 160, 230, 90 ),
                                   makeColor( 40, 110, 30 ), 0.7F, ParticleKind::SPARK, -46, 2 );
                 }
+                if ( visual.actor.id == heroId && !auras.empty() && effectRandom.get( 0, 1 ) < seconds * 14 ) {
+                    // Transformed heroes shine with the colors of all their families.
+                    const Color aura = auras[static_cast<size_t>( effectRandom.get( 0, static_cast<float>( auras.size() ) - 0.01F ) )];
+                    addParticles( visual.x + effectRandom.get( -16, 16 ), visual.y + effectRandom.get( 4, 10 ), effectRandom.get( 0, creatureHeight * 0.5F ), 1, 12,
+                                  addLight( aura, makeColor( 60, 60, 60 ), 256 ), darken( aura, 110 ), 0.8F, ParticleKind::SPARK, -80, 2 );
+                }
                 // Those who are badly wounded leave a trail.
                 const float wounds = 1 - static_cast<float>( visual.hp ) / static_cast<float>( std::max( visual.maxHp, 1 ) );
                 if ( wounds > 0.45F && isLiquid( getMatter( visual.actor.monsterId ) ) && !visual.actor.has( Status::FROZEN )
@@ -5823,6 +5876,13 @@ namespace Dungeon
         }
 
         hurtPower = std::max( hurtPower - static_cast<float>( deltaTime / 420 ), 0.0F );
+
+        bombTime += deltaTime;
+        if ( hasShadow ) {
+            const float shadowSpeed = static_cast<float>( 1.0 - std::exp( -deltaTime / 90.0 ) );
+            shadowX += ( getCenterX( shadowPos ) - shadowX ) * shadowSpeed;
+            shadowY += ( getCenterY( shadowPos ) - shadowY ) * shadowSpeed;
+        }
 
         if ( hero != nullptr ) {
             const float shift = std::max( 21.0F, static_cast<float>( getCreatureImages( hero->actor.monsterId ).width ) * 0.5F + 5 );
@@ -7876,7 +7936,14 @@ namespace Dungeon
                 style.outline = darken( getTraitColor( visual.actor.trait ), pulse );
                 style.outlinePower = 256;
             }
-            else if ( visual.actor.id != heroId ) {
+            else if ( visual.actor.id == heroId ) {
+                if ( !auras.empty() ) {
+                    // The colors of several transformations take turns.
+                    style.outline = darken( auras[static_cast<size_t>( time / 1100 ) % auras.size()], pulse );
+                    style.outlinePower = 256;
+                }
+            }
+            else {
                 // A dark line separates creatures from the background.
                 style.outline = makeColor( 8, 4, 8 );
                 style.outlinePower = 130;
@@ -7912,6 +7979,32 @@ namespace Dungeon
             }
             drawSprite( *pose.sprite, pose.x, pose.y, pose.style );
         }
+    }
+
+    void View::Data::drawShadowOfHero()
+    {
+        const Visual * hero = getVisual( heroId );
+        if ( hero == nullptr || hero->deathTime >= 0 ) {
+            return;
+        }
+
+        Visual shadow = *hero;
+        shadow.x = shadowX;
+        shadow.y = shadowY;
+        shadow.body = nullptr;
+
+        Pose pose;
+        if ( !getPose( shadow, pose ) ) {
+            return;
+        }
+
+        pose.style.body = nullptr;
+        pose.style.flash = makeColor( 40, 14, 70 );
+        pose.style.flashPower = 225;
+        pose.style.alpha = static_cast<uint32_t>( 165 + 30 * std::sin( time * 0.004 ) );
+        pose.style.outline = makeColor( 150, 80, 230 );
+        pose.style.outlinePower = 170;
+        drawSprite( *pose.sprite, pose.x, pose.y, pose.style );
     }
 
     void View::Data::drawGrains()
@@ -8248,13 +8341,40 @@ namespace Dungeon
                     drawKeg( bomb.pos, true );
                 }
                 else if ( bomb.pos.y == y && isVisible( bomb.pos ) ) {
-                    drawIcon( Icon::BOMB, bomb.pos.x * tileSize + 17, bomb.pos.y * tileSize + 20 + std::sin( time * 0.02 ), 256 );
+                    // It hops from tile to tile.
+                    const double rest = isInside( bomb.from ) ? std::max( 1 - bombTime / 180, 0.0 ) : 0;
+                    drawIcon( Icon::BOMB, ( bomb.pos.x + ( bomb.from.x - bomb.pos.x ) * rest ) * tileSize + 17,
+                              ( bomb.pos.y + ( bomb.from.y - bomb.pos.y ) * rest ) * tileSize + 20 + std::sin( time * 0.02 ) - 14 * std::sin( rest * pi ), 256 );
                 }
+            }
+
+            if ( hasShadow && shadowPos.y == y && shadowPos != world.hero.pos && isVisible( shadowPos ) ) {
+                drawShadowOfHero();
             }
 
             const float limit = static_cast<float>( ( y + 1 ) * tileSize );
             while ( next < order.size() && ( order[next]->y < limit || y == lastRow ) ) {
                 const Visual & visual = *order[next];
+                if ( visual.actor.id == heroId && visual.deathTime < 0 ) {
+                    // Every transformation is a circle of sparks which turns around the feet.
+                    for ( size_t i = 0; i < auras.size(); ++i ) {
+                        const double radius = 24 + 6 * static_cast<double>( i );
+                        const double turn = time * ( i % 2 == 0 ? 0.0016 : -0.0016 );
+                        drawGlow( visual.x, visual.y + 8, 40, auras[i], 90 );
+                        for ( int32_t dot = 0; dot < 36; ++dot ) {
+                            // Three arcs with gaps, the head of every arc is the brightest.
+                            const int32_t place = dot % 12;
+                            if ( place > 8 ) {
+                                continue;
+                            }
+                            const double angle = turn + 2 * pi * dot / 36;
+                            const bool isHead = place == ( i % 2 == 0 ? 8 : 0 );
+                            drawBlock( static_cast<double>( visual.x ) + std::cos( angle ) * radius,
+                                       static_cast<double>( visual.y ) + 13 + std::sin( angle ) * radius * 0.45, isHead ? 3 : 2, isHead ? 3 : 2,
+                                       isHead ? addLight( auras[i], makeColor( 90, 90, 90 ), 256 ) : auras[i] );
+                        }
+                    }
+                }
                 drawCreature( visual );
                 ++next;
 

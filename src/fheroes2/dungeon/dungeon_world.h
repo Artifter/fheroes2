@@ -520,6 +520,8 @@ namespace Dungeon
         int32_t itemId{ 0 };
         // Free to use by the item, for example for counting hits.
         int32_t counter{ 0 };
+        // Also free to use: a place on the floor.
+        Pos pos;
     };
 
     // Everything that items can change permanently. It is calculated from scratch by World::updateStats() whenever the hero gets an item.
@@ -549,6 +551,8 @@ namespace Dungeon
         int32_t luck{ 0 };
         bool isFlying{ false };
         bool isFireproof{ false };
+        // Monster::MonsterType if the hero was turned into another creature, only for the image.
+        int32_t monsterId{ 0 };
     };
 
     inline constexpr int32_t maxTorch{ 100 };
@@ -560,6 +564,8 @@ namespace Dungeon
         int32_t radius{ 1 };
         int32_t damage{ 4 };
         bool isKeg{ false };
+        // The previous place of a bomb that moves, otherwise it is outside of the floor.
+        Pos from{ -1, -1 };
     };
 
     struct RunStats
