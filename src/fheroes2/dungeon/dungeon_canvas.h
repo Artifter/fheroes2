@@ -24,9 +24,28 @@
 
 #include "image.h"
 #include "math_base.h"
+#include "screen.h"
 
 namespace Dungeon
 {
+    // Chooses the resolution for the dungeon in the same way as The Binding of Isaac does it: the game is drawn in the real resolution of the window (or of the
+    // whole screen in the full screen mode), and the art is enlarged by the biggest whole number which still shows enough of the floor around the hero. So the
+    // visible part of the floor is almost the same on every screen, pixels stay sharp and everything can move by less than one pixel of the art.
+    //
+    // The previous resolution is restored when this object is destroyed.
+    class ScreenMode
+    {
+    public:
+        ScreenMode();
+        ~ScreenMode();
+
+        ScreenMode( const ScreenMode & ) = delete;
+        ScreenMode & operator=( const ScreenMode & ) = delete;
+
+    private:
+        fheroes2::ResolutionInfo _previous;
+    };
+
     // All menus and panels are drawn on a separate image which is shown with big pixels on big screens. The floor is drawn directly on the screen, because it has
     // to move smoothly: see View.
     // This is a single layer image: there is nothing transparent on it.

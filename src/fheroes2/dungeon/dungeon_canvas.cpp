@@ -22,22 +22,72 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
+#include "game_assets.h"
 #include "localevent.h"
 #include "screen.h"
 
 namespace
 {
-    // The canvas is never lower than this number of pixels, except for very small resolutions.
+    // The visible part of the floor is never smaller than this, except for very small resolutions. This is 9 tiles vertically.
+    constexpr int32_t minCanvasWidth{ 640 };
     constexpr int32_t minCanvasHeight{ 440 };
+
+    // Bigger resolutions do not make the picture better, but it takes much more time to draw them. The rest is done by the video card.
+    constexpr int32_t maxScreenHeight{ 1440 };
 
     fheroes2::Image canvas;
     int32_t canvasScale{ 1 };
 
     // The content of the canvas right after grabScreen().
     std::vector<uint8_t> grabbedPixels;
+}
+
+Dungeon::ScreenMode::ScreenMode()
+{
+    fheroes2::Display & display = fheroes2::Display::instance();
+    const fheroes2::BaseRenderEngine & engine = fheroes2::engine();
+
+    _previous = { display.width(), display.height(), display.screenSize().width, display.screenSize().height };
+
+    const fheroes2::Size area = engine.isFullScreen() ? engine.getCurrentScreenResolution() : display.screenSize();
+    if ( area.width <= 0 || area.height <= 0 ) {
+        return;
+    }
+
+    fheroes2::ResolutionInfo best;
+
+    for ( const fheroes2::ResolutionInfo & info : engine.getAvailableResolutions() ) {
+        if ( info.gameWidth != info.screenWidth || info.gameHeight != info.screenHeight || info.gameWidth > area.width || info.gameHeight > area.height
+             || info.gameHeight > maxScreenHeight || info.gameHeight <= best.gameHeight ) {
+            continue;
+        }
+
+        // The picture must fill the whole area. A difference of one or two percents is not visible.
+        const int64_t ratioDifference = std::abs( static_cast<int64_t>( info.gameWidth ) * area.height - static_cast<int64_t>( area.width ) * info.gameHeight );
+        if ( ratioDifference * 50 <= static_cast<int64_t>( area.width ) * info.gameHeight ) {
+            best = info;
+        }
+    }
+
+    // It makes no sense to recreate the window if the picture does not become sharper.
+    if ( best.gameHeight > display.height() ) {
+        display.setResolution( best );
+        Assets::resetScaledBackgroundImages();
+    }
+}
+
+Dungeon::ScreenMode::~ScreenMode()
+{
+    fheroes2::Display & display = fheroes2::Display::instance();
+
+    if ( display.width() != _previous.gameWidth || display.height() != _previous.gameHeight ) {
+        display.setResolution( _previous );
+        Assets::resetScaledBackgroundImages();
+    }
 }
 
 fheroes2::Image & Dungeon::getCanvas()
@@ -54,7 +104,7 @@ void Dungeon::resetCanvas()
 {
     const fheroes2::Display & display = fheroes2::Display::instance();
 
-    canvasScale = std::clamp( std::min( display.height() / minCanvasHeight, display.width() / 640 ), 1, 6 );
+    canvasScale = std::clamp( std::min( display.height() / minCanvasHeight, display.width() / minCanvasWidth ), 1, 6 );
 
     canvas._disableTransformLayer();
     canvas.resize( ( display.width() + canvasScale - 1 ) / canvasScale, ( display.height() + canvasScale - 1 ) / canvasScale );

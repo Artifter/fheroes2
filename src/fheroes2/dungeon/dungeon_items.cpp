@@ -328,7 +328,7 @@ namespace
         }
         {
             ItemInfo & info = add( Artifact::KINETIC_PENDANT, Rarity::COMMON, gettext_noop( "Kinetic Pendant" ),
-                                   gettext_noop( "Every 4th step releases a wave: 2 damage to everyone within 2 tiles, and they fly away." ) );
+                                   gettext_noop( "4 steps charge a wave: 2 damage to everyone within 2 tiles, and they fly away." ) );
             info.onStep = []( World & world, OwnedItem & item, const Pos & /* unused */ ) {
                 // The wave waits for somebody to hit.
                 if ( item.counter < 4 ) {
@@ -442,23 +442,24 @@ namespace
         }
         {
             ItemInfo & info = add( Artifact::PENDANT_LIFE, Rarity::COMMON, gettext_noop( "Pendant of Life" ),
-                                   gettext_noop( "+2 maximum health now and +1 after every cleared room, up to 10." ) );
+                                   gettext_noop( "+1 maximum health after every 2nd cleared room, up to 6." ) );
             info.updateStats = []( HeroStats & stats, const World & world ) {
                 for ( const OwnedItem & item : world.items ) {
                     if ( getItem( item.itemId ).artifactId == Artifact::PENDANT_LIFE ) {
-                        stats.maxHp += 2 + item.counter;
+                        stats.maxHp += item.counter / 2;
                     }
                 }
             };
-            info.onPickup = []( World & world, OwnedItem & /* unused */ ) { world.heal( world.hero, 2 ); };
             info.onRoomCleared = []( World & world, OwnedItem & item ) {
-                if ( item.counter < 8 ) {
-                    ++item.counter;
+                if ( item.counter >= 12 ) {
+                    return;
+                }
+
+                ++item.counter;
+                if ( item.counter % 2 == 0 ) {
                     reportPower( world, item, world.hero.pos );
                     world.updateStats();
                 }
-
-                world.heal( world.hero, 1 );
             };
         }
 
@@ -466,14 +467,16 @@ namespace
 
         {
             ItemInfo & info = add( Artifact::THUNDER_MACE, Rarity::RARE, gettext_noop( "Thunder Mace" ),
-                                   gettext_noop( "Every 3rd hit is a lightning that jumps through 3 enemies, 2 damage each." ) );
+                                   gettext_noop( "Every 3rd hit is struck by lightning: 2 more damage, also to 2 enemies nearby." ) );
             info.onHit = []( World & world, OwnedItem & item, Actor & target, const Damage & damage ) {
                 if ( damage.element == Element::LIGHTNING || isChainTooLong( damage ) || !countUp( item, 3 ) ) {
                     return;
                 }
 
                 reportPower( world, item, target.pos );
-                world.chainLightning( target.pos, 3, makeDamage( 2, Element::LIGHTNING, damage.depth ) );
+                const Pos center = target.pos;
+                world.hurt( target, makeDamage( 2, Element::LIGHTNING, damage.depth ) );
+                world.chainLightning( center, 2, makeDamage( 2, Element::LIGHTNING, damage.depth ) );
             };
         }
         {
@@ -634,21 +637,20 @@ namespace
         }
         {
             ItemInfo & info = add( Artifact::FIZBIN_MISFORTUNE, Rarity::RARE, gettext_noop( "Fizbin of Misfortune" ),
-                                   gettext_noop( "Cursed: you deal double damage, but you also take double damage." ) );
-            info.onAttack = []( World & /* unused */, OwnedItem & /* unused */, Attack & attack ) { attack.damage *= 2; };
+                                   gettext_noop( "Cursed: you deal triple damage, but every hit hurts you 1 more." ) );
+            info.onAttack = []( World & /* unused */, OwnedItem & /* unused */, Attack & attack ) { attack.damage *= 3; };
             info.onHurt = []( World & world, OwnedItem & item, Damage & damage ) {
                 if ( damage.amount > 0 ) {
-                    damage.amount *= 2;
+                    ++damage.amount;
                     reportPower( world, item, world.hero.pos );
                 }
             };
         }
         {
-            ItemInfo & info
-                = add( Artifact::BLACK_PEARL, Rarity::RARE, gettext_noop( "Black Pearl" ), gettext_noop( "Cursed: +3 damage, but your maximum health is halved." ) );
+            ItemInfo & info = add( Artifact::BLACK_PEARL, Rarity::RARE, gettext_noop( "Black Pearl" ), gettext_noop( "Cursed: +3 damage, but 3 less maximum health." ) );
             info.updateStats = []( HeroStats & stats, const World & /* unused */ ) {
                 stats.damage += 3;
-                stats.maxHp = std::max( 1, ( stats.maxHp + 1 ) / 2 );
+                stats.maxHp = std::max( 1, stats.maxHp - 3 );
             };
         }
         {
@@ -676,11 +678,11 @@ namespace
         }
         {
             ItemInfo & info = add( Artifact::TAX_LIEN, Rarity::RARE, gettext_noop( "Tax Lien" ),
-                                   gettext_noop( "You pay 8 gold for every point of damage instead of losing health." ) );
+                                   gettext_noop( "You pay 10 gold for every point of damage instead of losing health." ) );
             info.onHurt = []( World & world, OwnedItem & item, Damage & damage ) {
-                const int32_t paid = std::min( damage.amount, world.gold / 8 );
+                const int32_t paid = std::min( damage.amount, world.gold / 10 );
                 if ( paid > 0 ) {
-                    world.gold -= paid * 8;
+                    world.gold -= paid * 10;
                     damage.amount -= paid;
                     reportPower( world, item, world.hero.pos );
                 }

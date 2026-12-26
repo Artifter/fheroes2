@@ -713,7 +713,6 @@ namespace
 
         int32_t combo{ 0 };
         int32_t comboMaxTurns{ 1 };
-        double comboEnd{ 0 };
 
         // How long the banner is shown.
         double bannerDuration{ 0 };
@@ -1004,7 +1003,7 @@ namespace
         height = std::max( height + 4, info.image != nullptr ? 52 : 0 );
 
         const Rect area{ ( canvas.width() - width ) / 2, bottom - height, width, height };
-        drawPanel( canvas, area, colorGoldDark, 13 );
+        drawPanel( canvas, area, colorGoldDark, 14 );
 
         if ( info.image != nullptr ) {
             drawFittedImage( canvas, *info.image, { area.x + 5, area.y + ( area.height - 42 ) / 2, 42, 42 } );
@@ -1436,9 +1435,15 @@ void Hud::addEvents( const std::vector<Event> & events )
     for ( const Event & event : events ) {
         switch ( event.type ) {
         case EventType::MESSAGE:
-            if ( !event.text.empty() ) {
-                hud.log.push_back( { event.text, logTime } );
+            if ( event.text.empty() ) {
+                break;
             }
+            // The same line is not repeated.
+            if ( !hud.log.empty() && hud.log.back().text == event.text ) {
+                hud.log.back().time = logTime;
+                break;
+            }
+            hud.log.push_back( { event.text, logTime } );
             break;
         case EventType::PICKUP:
             if ( event.itemId > 0 ) {
@@ -1569,8 +1574,12 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
 
     // ---------------- Artifacts
     const int32_t itemsTop = mapArea.y + mapArea.height + 17;
-    const int32_t itemStep = 34;
-    const int32_t itemsInColumn = std::max( ( height - margin - itemsTop ) / itemStep, 1 );
+    const int32_t itemsHeight = height - margin - itemsTop;
+    const int32_t columnStep = 34;
+    // Many items cover each other a bit instead of covering the floor.
+    const int32_t itemRows = std::max( static_cast<int32_t>( world.items.size() + 1 ) / 2, 1 );
+    const int32_t itemStep = std::clamp( itemsHeight / itemRows, 14, 34 );
+    const int32_t itemsInColumn = std::max( itemsHeight / itemStep, 1 );
     Info info;
 
     const Point cursor = getCanvasCursor();
@@ -1586,7 +1595,7 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
         const int32_t itemId = world.items[i].itemId;
         const int32_t column = static_cast<int32_t>( i ) / itemsInColumn;
         const int32_t row = static_cast<int32_t>( i ) % itemsInColumn;
-        const Rect area{ width - margin - 32 - column * itemStep, itemsTop + row * itemStep, 32, 32 };
+        const Rect area{ width - margin - 32 - column * columnStep, itemsTop + row * itemStep, 32, 32 };
 
         const auto flash
             = std::find_if( hud.itemFlashes.begin(), hud.itemFlashes.end(), [itemId]( const std::pair<int32_t, double> & value ) { return value.first == itemId; } );
@@ -1692,12 +1701,9 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
 
     // ---------------- Combo
     decrease( hud.comboTime, deltaTime );
-    decrease( hud.comboEnd, deltaTime );
-    if ( world.combo >= 2 ) {
-        hud.combo = world.combo;
-        hud.comboEnd = 250;
-    }
-    if ( hud.combo >= 2 && hud.comboEnd > 0 && world.combo >= 2 ) {
+    hud.combo = world.combo;
+    // The banner is shown at the same place.
+    if ( world.combo >= 2 && hud.bannerTime <= 0 ) {
         const double pop = hud.comboTime / comboPopTime;
         const double scale = ( hud.combo >= 10 ? 2.0 : ( hud.combo >= 5 ? 1.6 : 1.2 ) ) + pop * 0.9;
         const Image number = scaleImage( makeTextImage( "x" + std::to_string( hud.combo ), hud.combo >= 5 ? largeGold() : largeSilver() ), scale );
@@ -1736,7 +1742,7 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
     if ( info.isEmpty() ) {
         info = getNeighbourInfo( world );
     }
-    if ( !info.isEmpty() && hud.bannerItemId == 0 ) {
+    if ( !info.isEmpty() ) {
         drawInfo( canvas, world, info, bottom );
     }
 
@@ -2414,7 +2420,16 @@ bool Dungeon::showResults( const World & world )
     const bool isVictory = world.state == RunState::VICTORY;
 
     Cursor::Get().SetThemes( Cursor::POINTER );
-    AudioManager::PlayMusicAsync( isVictory ? MUS::VICTORY : MUS::LOSTGAME, Music::PlaybackMode::PLAY_ONCE );
+    if ( isVictory ) {
+        AudioManager::PlayMusicAsync( MUS::VICTORY, Music::PlaybackMode::PLAY_ONCE );
+    }
+    else if ( AudioManager::isExternalMusicFileAvailable( MUS::LOSTGAME ) ) {
+        AudioManager::PlayMusicAsync( MUS::LOSTGAME, Music::PlaybackMode::PLAY_ONCE );
+    }
+    else {
+        // This melody exists only as an external file.
+        AudioManager::PlayMusicAsync( MUS::SWAMP, Music::PlaybackMode::RESUME_AND_PLAY_INFINITE );
+    }
 
     Image & canvas = getCanvas();
     const int32_t width = canvas.width();
@@ -2541,6 +2556,8 @@ namespace
     {
         static const fheroes2::Time timer;
         static std::map<int, uint64_t> lastTimes;
+        // The number of different sounds that can start together is also limited: nobody can distinguish more of them.
+        static std::array<uint64_t, 5> startTimes{};
 
         if ( sound == M82::UNKNOWN ) {
             return;
@@ -2552,6 +2569,12 @@ namespace
             return;
         }
 
+        const auto oldest = std::min_element( startTimes.begin(), startTimes.end() );
+        if ( now < *oldest + 120 ) {
+            return;
+        }
+
+        *oldest = now;
         last = now;
         AudioManager::PlaySound( sound );
     }
@@ -2609,7 +2632,7 @@ namespace
                 track = world.depth % 2 != 0 ? MUS::NECROMANCER_CASTLE : MUS::SWAMP;
                 break;
             case Theme::WARRENS:
-                track = world.depth % 2 != 0 ? MUS::BARBARIAN_CASTLE : MUS::WASTELAND;
+                track = world.depth % 2 != 0 ? MUS::BARBARIAN_CASTLE : MUS::DIRT;
                 break;
             default:
                 track = world.depth % 2 != 0 ? MUS::LAVA : MUS::WARLOCK_CASTLE;

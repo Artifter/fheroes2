@@ -282,6 +282,7 @@ namespace
 
 fheroes2::GameMode Dungeon::play()
 {
+    const ScreenMode screenMode;
     resetCanvas();
 
     Cursor::Get().SetThemes( Cursor::POINTER );
