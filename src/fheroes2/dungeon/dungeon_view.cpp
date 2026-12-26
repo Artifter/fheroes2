@@ -1236,6 +1236,8 @@ namespace Dungeon
             // 1 is looking right, -1 is looking left. Everything between them is turning around.
             float turn{ 1 };
             bool isTurnReady{ false };
+            // The way since the last picture which was left behind, see Echo.
+            float echoWay{ 0 };
 
             // The attack: a short swing back, a fast blow and everything after it. The direction has the length of 1.
             double strikeTime{ -1 };
@@ -1409,6 +1411,8 @@ namespace Dungeon
             double duration{ 300 };
             Element element{ Element::FIRE };
             int32_t seed{ 0 };
+            // Dark smoke instead of fire.
+            bool isSmoke{ false };
         };
 
         struct Flash
@@ -2217,6 +2221,9 @@ namespace Dungeon
             }
         }
 
+        constexpr std::array<Color, 5> smokeColors{ makeColor( 150, 122, 176 ), makeColor( 104, 78, 134 ), makeColor( 70, 50, 98 ), makeColor( 44, 32, 64 ),
+                                                    makeColor( 24, 18, 34 ) };
+
         // Ordered dithering: neighbouring pixels are rounded in different directions, so gradients of light are smooth.
         // This is for sprites, the values are 0 .. 8, 4 on the average.
         constexpr std::array<std::array<uint32_t, 4>, 4> ditherPattern{ { { 0, 4, 1, 5 }, { 6, 2, 7, 3 }, { 2, 6, 1, 5 }, { 8, 4, 7, 3 } } };
@@ -2298,6 +2305,8 @@ namespace Dungeon
         double busyTime{ 0 };
         bool isSynchronized{ true };
         Pos blowFrom;
+        // The hero uses his ability in this turn.
+        bool isAbilityShown{ false };
         // The last explosion: creatures which die there are thrown away from its center.
         float blastX{ 0 };
         float blastY{ 0 };
@@ -2427,6 +2436,11 @@ namespace Dungeon
         void startStrike( Visual & visual, const Event & event );
         void takeBlow( Visual & visual, const float directionX, const float directionY, const float power );
         void freeze( const double duration );
+        void addEcho( const Visual & visual, const Color color, const double duration );
+        void addSmoke( const float x, const float y, const int32_t count, const float power );
+        void showAbility( Visual & visual );
+        void showAbilityHit( const Visual & visual, const float directionX, const float directionY );
+        Color getEchoColor( const Visual & visual ) const;
         void makeFootstep( const Visual & visual );
         void land( const Visual & visual );
         void updateVisuals( const double deltaTime );
@@ -3137,11 +3151,48 @@ namespace Dungeon
                 break;
             }
 
+            const bool isHero = event.actorId == heroId;
             if ( event.value == 3 && isSeen ) {
-                addParticles( visual->x, visual->y, 20, 26, 90, makeColor( 220, 170, 255 ), makeColor( 80, 30, 160 ), 0.5F, ParticleKind::SPARK, -40, 2 );
-                addParticles( x, y, 20, 26, 90, makeColor( 220, 170, 255 ), makeColor( 80, 30, 160 ), 0.5F, ParticleKind::SPARK, -40, 2 );
-                flashes.push_back( { x, y, 130, { 0.9F, 0.5F, 1.3F }, 0, 260 } );
+                addEcho( *visual, getEchoColor( *visual ), 260 );
                 visual->spawnTime = 0;
+                if ( isHero && world.heroType == HeroType::ROGUE ) {
+                    // Disappears in a cloud and jumps out of another one.
+                    addSmoke( visual->x, visual->y, 9, 1.0F );
+                    addSmoke( x, y, 11, 1.2F );
+                    visual->spawnTime = 190;
+                }
+                else if ( isHero && world.heroType == HeroType::MAGE ) {
+                    // A line of embers shows the way.
+                    const float distance = std::max( std::hypot( x - visual->x, y - visual->y ), 1.0F );
+                    for ( float way = 0; way < distance; way += 5 ) {
+                        addParticles( visual->x + ( x - visual->x ) * way / distance, visual->y + ( y - visual->y ) * way / distance + 4, 16, 1, 34,
+                                      makeColor( 255, 226, 120 ), makeColor( 210, 50, 10 ), 0.30F + 0.35F * way / distance, ParticleKind::SPARK, -70, 3 );
+                    }
+                    addParticles( x, y + 6, 14, 24, 120, makeColor( 255, 220, 110 ), makeColor( 220, 60, 10 ), 0.45F, ParticleKind::SPARK, -90, 2 );
+                    flashes.push_back( { x, y, 170, { 1.4F, 0.8F, 0.3F }, 0, 300 } );
+                    visual->spawnTime = 160;
+                }
+                else {
+                    addParticles( visual->x, visual->y, 20, 26, 90, makeColor( 220, 170, 255 ), makeColor( 80, 30, 160 ), 0.5F, ParticleKind::SPARK, -40, 2 );
+                    addParticles( x, y, 20, 26, 90, makeColor( 220, 170, 255 ), makeColor( 80, 30, 160 ), 0.5F, ParticleKind::SPARK, -40, 2 );
+                    flashes.push_back( { x, y, 130, { 0.9F, 0.5F, 1.3F }, 0, 260 } );
+                }
+            }
+            else if ( event.value == 1 && isSeen ) {
+                // The first moment of a jump.
+                visual->squashSpeed = 4.0F;
+                visual->echoWay = 0;
+                const float distance = std::max( std::hypot( x - visual->x, y - visual->y ), 1.0F );
+                visual->leanSpeed += ( x - visual->x ) / distance * 4.0F;
+                if ( isHero && isAbilityShown && world.heroType == HeroType::VAMPIRE ) {
+                    addSmoke( visual->x, visual->y, 10, 1.0F );
+                }
+                else if ( !visual->actor.isFlying ) {
+                    for ( int32_t i = 0; i < 3; ++i ) {
+                        addParticles( visual->x, visual->y + 13, 0, 3, 40.0F + 25.0F * static_cast<float>( i ), makeColor( 160, 148, 134 ), makeColor( 74, 68, 62 ),
+                                      0.45F, ParticleKind::DUST, 30, 3 );
+                    }
+                }
             }
 
             startMove( *visual, event.from, event.to, event.value );
@@ -3225,8 +3276,11 @@ namespace Dungeon
                     const double kick = isHero ? 90 : ( event.flag ? 80 : 26 );
                     kickSpeedX += static_cast<double>( dx / length ) * kick;
                     kickSpeedY += static_cast<double>( dy / length ) * kick;
-                    freeze( isHero ? 45 : ( event.flag ? 52 : 26 + 3 * std::min( event.value, 6 ) ) );
+                    freeze( isHero ? 45 : ( event.flag || isAbilityShown ? 52 : 26 + 3 * std::min( event.value, 6 ) ) );
                 }
+            }
+            if ( isAbilityShown && !isHero && isBlow ) {
+                showAbilityHit( *visual, dx / length, dy / length );
             }
             visual->blowX = isBlow ? dx / length : 0.0F;
             visual->blowY = isBlow ? dy / length : 0.0F;
@@ -3511,10 +3565,9 @@ namespace Dungeon
             addLabel( x, y - 46, _( event.text ), makeColor( 255, 236, 170 ), false );
             break;
         case EventType::ABILITY:
+            isAbilityShown = true;
             if ( visual != nullptr ) {
-                waves.push_back( { visual->x, visual->y, 70, makeColor( 170, 210, 255 ), 0, 260 } );
-                flashes.push_back( { visual->x, visual->y, 170, { 0.6F, 0.8F, 1.2F }, 0, 300 } );
-                addParticles( visual->x, visual->y, 18, 18, 130, makeColor( 220, 240, 255 ), makeColor( 60, 90, 200 ), 0.4F, ParticleKind::SPARK, 0, 2 );
+                showAbility( *visual );
             }
             break;
         case EventType::ROOM_CLEARED: {
@@ -3589,6 +3642,10 @@ namespace Dungeon
                 break;
             case EventType::MOVE:
                 playEvent( event );
+                if ( event.value == 1 && isAbilityShown && event.actorId == heroId && world.heroType == HeroType::VAMPIRE ) {
+                    // The bat bites on its way.
+                    impact = std::max( impact, 55.0 );
+                }
                 tail = std::max( tail, event.value == 0 ? 30.0 : ( event.value == 1 ? getDashDuration( event ) - strikeDuration : 60.0 ) );
                 break;
             case EventType::HIT:
@@ -3763,6 +3820,15 @@ namespace Dungeon
                 visual.x += dx / distance * step;
                 visual.y += dy / distance * step;
                 visual.walked += point.kind == 0 && point.length > static_cast<float>( tileSize ) ? step * static_cast<float>( tileSize ) / point.length : step;
+
+                visual.echoWay += point.kind == 1 ? step : 0.0F;
+                if ( visual.echoWay > 24 ) {
+                    visual.echoWay -= 24;
+                    addEcho( visual, getEchoColor( visual ), 170 );
+                    if ( !visual.actor.isFlying && !getCreatureImages( visual.actor.monsterId ).isShapeshifter ) {
+                        addParticles( visual.x, visual.y + 13, 0, 3, 40, makeColor( 160, 148, 134 ), makeColor( 74, 68, 62 ), 0.40F, ParticleKind::DUST, 30, 3 );
+                    }
+                }
             }
         }
 
@@ -3945,6 +4011,174 @@ namespace Dungeon
         visual.leanSpeed = std::clamp( visual.leanSpeed + directionX * weight * ( images.isWide ? 2.4F : 6.0F ), -11.0F, 11.0F );
         // It is pressed in the direction of the blow at first and then swings back.
         visual.squashSpeed = std::clamp( ( std::fabs( directionY ) - std::fabs( directionX ) ) * weight * 5.0F, -8.0F, 8.0F );
+    }
+
+    Color View::Data::getEchoColor( const Visual & visual ) const
+    {
+        if ( visual.actor.id != heroId ) {
+            return makeColor( 150, 60, 50 );
+        }
+        switch ( world.heroType ) {
+        case HeroType::PIKEMAN:
+            return makeColor( 255, 206, 110 );
+        case HeroType::VAMPIRE:
+            return makeColor( 170, 20, 40 );
+        case HeroType::ROGUE:
+            return makeColor( 120, 84, 170 );
+        case HeroType::MAGE:
+            return makeColor( 255, 150, 50 );
+        case HeroType::ELF:
+            return makeColor( 140, 230, 120 );
+        default:
+            return makeColor( 170, 200, 255 );
+        }
+    }
+
+    void View::Data::addEcho( const Visual & visual, const Color color, const double duration )
+    {
+        const Pos place{ static_cast<int32_t>( visual.x ) / tileSize, static_cast<int32_t>( visual.y ) / tileSize };
+        Echo echo;
+        if ( echoes.size() > 40 || !isVisible( place ) || !getPose( visual, echo.pose ) ) {
+            return;
+        }
+
+        SpriteStyle & style = echo.pose.style;
+        style.body = nullptr;
+        style.tint = color;
+        style.tintPower = 200;
+        style.flashPower = 0;
+        style.outlinePower = 0;
+        style.lightY = -1;
+        echo.duration = duration;
+        echoes.push_back( std::move( echo ) );
+    }
+
+    void View::Data::addSmoke( const float x, const float y, const int32_t count, const float power )
+    {
+        for ( int32_t i = 0; i < count; ++i ) {
+            const float angle = effectRandom.get( 0.0F, 6.283F );
+            const float distance = effectRandom.get( 0.2F, 1.0F ) * 22 * power;
+
+            Puff puff;
+            puff.x = x + std::cos( angle ) * distance * 0.5F;
+            puff.y = y + 4 - effectRandom.get( 0.0F, 34.0F ) + std::sin( angle ) * distance * 0.3F;
+            puff.speedX = std::cos( angle ) * 90 * power;
+            puff.speedY = std::sin( angle ) * 50 * power - 30;
+            puff.radius = effectRandom.get( 7.0F, 15.0F ) * power;
+            puff.duration = static_cast<double>( effectRandom.get( 220.0F, 430.0F ) );
+            puff.seed = effectRandom.getInt( 0, 10000 );
+            puff.isSmoke = true;
+            puffs.push_back( puff );
+        }
+    }
+
+    // Every hero has his own ability and it has to be recognized at once.
+    void View::Data::showAbility( Visual & visual )
+    {
+        const float x = visual.x;
+        const float y = visual.y;
+
+        switch ( world.heroType ) {
+        case HeroType::PIKEMAN:
+            // He pushes off the floor.
+            waves.push_back( { x, y + 10, 46, makeColor( 255, 220, 150 ), 0, 200 } );
+            flashes.push_back( { x, y, 150, { 0.9F, 0.7F, 0.4F }, 0, 260 } );
+            addParticles( x, y + 12, 0, 12, 90, makeColor( 170, 156, 140 ), makeColor( 76, 70, 64 ), 0.5F, ParticleKind::DUST, 40, 3 );
+            break;
+        case HeroType::WOLF:
+            // The voice goes around in rings.
+            for ( int32_t i = 0; i < 4; ++i ) {
+                waves.push_back( { x, y - 10, 270, i % 2 == 0 ? makeColor( 190, 206, 255 ) : makeColor( 110, 120, 200 ), -90.0 * i, 520 } );
+            }
+            flashes.push_back( { x, y, 300, { 0.5F, 0.6F, 1.2F }, 0, 620 } );
+            visual.squashSpeed = -7.0F;
+            shakePower = std::max( shakePower, 4.0 );
+            break;
+        case HeroType::ELF:
+            waves.push_back( { x, y - 8, 64, makeColor( 150, 240, 130 ), 0, 260 } );
+            flashes.push_back( { x, y, 170, { 0.6F, 1.0F, 0.5F }, 0, 300 } );
+            addParticles( x, y + 4, 18, 26, 150, makeColor( 190, 255, 130 ), makeColor( 40, 120, 40 ), 0.55F, ParticleKind::SPARK, 90, 2 );
+            visual.squashSpeed = 5.0F;
+            break;
+        case HeroType::VAMPIRE:
+            flashes.push_back( { x, y, 160, { 1.0F, 0.2F, 0.3F }, 0, 320 } );
+            addParticles( x, y + 4, 20, 14, 110, makeColor( 200, 30, 40 ), makeColor( 60, 0, 14 ), 0.5F, ParticleKind::SPARK, 0, 2 );
+            break;
+        case HeroType::ROGUE:
+            flashes.push_back( { x, y, 140, { 0.6F, 0.3F, 0.9F }, 0, 240 } );
+            break;
+        case HeroType::MAGE:
+            waves.push_back( { x, y, 60, makeColor( 255, 170, 70 ), 0, 220 } );
+            flashes.push_back( { x, y, 180, { 1.3F, 0.7F, 0.3F }, 0, 300 } );
+            break;
+        default:
+            break;
+        }
+    }
+
+    // An enemy was hit by the ability.
+    void View::Data::showAbilityHit( const Visual & visual, const float directionX, const float directionY )
+    {
+        const Visual * hero = getVisual( heroId );
+        if ( hero == nullptr ) {
+            return;
+        }
+
+        const float x = visual.x;
+        const float y = visual.y;
+
+        Slash slash;
+        slash.fromX = x - directionX * static_cast<float>( tileSize );
+        slash.fromY = y - directionY * static_cast<float>( tileSize ) - 14;
+        slash.toX = x;
+        slash.toY = y - 14;
+        slash.size = 30;
+        slash.duration = 210;
+
+        switch ( world.heroType ) {
+        case HeroType::PIKEMAN:
+            waves.push_back( { x, y, 92, makeColor( 255, 226, 160 ), 0, 260 } );
+            flashes.push_back( { x, y, 190, { 1.3F, 1.0F, 0.6F }, 0, 260 } );
+            addParticles( x, y, 20, 26, 230, makeColor( 255, 246, 200 ), makeColor( 230, 130, 40 ), 0.35F, ParticleKind::SPARK, 160, 2 );
+            shakePower = std::max( shakePower, 7.0 );
+            break;
+        case HeroType::VAMPIRE: {
+            slash.kind = SlashKind::CLAWS;
+            slash.color = makeColor( 255, 40, 50 );
+            slashes.push_back( slash );
+            // The blood flies after the bat.
+            for ( int32_t i = 0; i < 16; ++i ) {
+                Particle particle;
+                particle.x = x + effectRandom.get( -9.0F, 9.0F );
+                particle.y = y + effectRandom.get( -5.0F, 5.0F );
+                particle.z = effectRandom.get( 8.0F, 36.0F );
+                particle.maxLife = effectRandom.get( 0.25F, 0.5F );
+                particle.life = particle.maxLife;
+                particle.speedX = ( hero->toX - particle.x ) / particle.maxLife;
+                particle.speedY = ( hero->toY - particle.y ) / particle.maxLife;
+                particle.speedZ = ( 26 - particle.z ) / particle.maxLife;
+                particle.start = makeColor( 255, 50, 50 );
+                particle.end = makeColor( 170, 0, 20 );
+                particle.size = effectRandom.getInt( 1, 3 );
+                particles.push_back( particle );
+            }
+            break;
+        }
+        case HeroType::ROGUE:
+            // A cross over the victim.
+            slash.kind = SlashKind::SWEEP;
+            slash.color = makeColor( 206, 150, 255 );
+            slash.size = 24;
+            slash.fromX = x - directionX * 16;
+            slash.fromY = y - directionY * 16 - 16;
+            slashes.push_back( slash );
+            slash.isMirrored = true;
+            slash.time = -40;
+            slashes.push_back( slash );
+            break;
+        default:
+            break;
+        }
     }
 
     void View::Data::freeze( const double duration )
@@ -5785,6 +6019,9 @@ namespace Dungeon
     void View::Data::drawGlowingEffects()
     {
         for ( const Wave & wave : waves ) {
+            if ( wave.time < 0 ) {
+                continue;
+            }
             const float progress = static_cast<float>( wave.time / wave.duration );
             const float radius = wave.radius * ( 1 - ( 1 - progress ) * ( 1 - progress ) );
             const float thickness = 5 + 9 * ( 1 - progress );
@@ -6183,7 +6420,7 @@ namespace Dungeon
                 continue;
             }
 
-            const std::array<Color, 5> colors = getExplosionColors( puff.element );
+            const std::array<Color, 5> colors = puff.isSmoke ? smokeColors : getExplosionColors( puff.element );
             const float progress = static_cast<float>( puff.time / puff.duration );
             const float radius = puff.radius * ( 0.45F + 0.55F * std::min( progress * 5, 1.0F ) ) * ( 1 - 0.25F * progress );
             const int32_t size = static_cast<int32_t>( std::ceil( radius ) );
@@ -6692,6 +6929,12 @@ namespace Dungeon
         }
         std::stable_sort( order.begin(), order.end(), []( const Visual * first, const Visual * second ) { return first->y < second->y; } );
 
+        for ( const Echo & echo : echoes ) {
+            SpriteStyle style = echo.pose.style;
+            style.alpha = static_cast<uint32_t>( ( 1 - echo.time / echo.duration ) * 140 );
+            drawSprite( *echo.pose.sprite, echo.pose.x, echo.pose.y, style );
+        }
+
         size_t next = 0;
 
         for ( int32_t y = firstRow; y <= lastRow; ++y ) {
@@ -7087,6 +7330,7 @@ namespace Dungeon
 
         data.queue = events;
         data.queuePosition = 0;
+        data.isAbilityShown = false;
         data.isSynchronized = false;
 
         // Long chains of events are played faster: the whole turn should not take more than 1/5 of a second.
@@ -7106,7 +7350,7 @@ namespace Dungeon
                 eventTime = 60;
                 break;
             case EventType::MOVE:
-                eventTime = 30;
+                eventTime = event.value == 1 ? getDashDuration( event ) - strikeDuration : 30;
                 break;
             default:
                 break;
