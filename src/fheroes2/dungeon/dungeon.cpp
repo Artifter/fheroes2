@@ -21,6 +21,8 @@
 #include "dungeon.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <iterator>
 #include <memory>
@@ -32,6 +34,7 @@
 #include "dungeon_canvas.h"
 #include "dungeon_feats.h"
 #include "dungeon_menu.h"
+#include "dungeon_motion.h"
 #include "dungeon_records.h"
 #include "dungeon_save.h"
 #include "dungeon_view.h"
@@ -48,16 +51,20 @@ namespace
 {
     using namespace Dungeon;
 
-    // The key which is being held repeats the step after this time. A short press must always make only one step.
-    constexpr double firstRepeatDelay{ 180 };
-    // The next steps follow without a pause, see stepDuration.
+    // While a key is held the hero attacks with this rhythm. The player can press keys faster than that.
+    constexpr double strikePeriod{ 260 };
+    constexpr double shortestStrikePeriod{ 120 };
 
-    // The same when enemies are near: the player needs time to see what they are going to do.
-    constexpr double firstCarefulRepeatDelay{ 330 };
-    constexpr double carefulStepDuration{ 270 };
+    // Even the shortest press moves the hero.
+    constexpr double shortestPress{ 45 };
+
+    // The hero enters dangerous places only if the key is pressed when he is not further than this from the border. It is a bit more than a half of a tile.
+    constexpr float shortDistance{ 27 };
 
     // The last moments of the hero must be visible before the results.
-    constexpr double endingDuration{ 1700 };
+    constexpr double endingDuration{ 2100 };
+    // The player can skip the rest of it with any key.
+    constexpr double shortestEnding{ 650 };
 
     // The screen limits the frame rate itself in most cases. This is the limit for all others.
     constexpr double minFrameDuration{ 1000.0 / 144 };
@@ -69,25 +76,45 @@ namespace
         QUIT
     };
 
-    std::optional<Action> getAction( const fheroes2::Key key, const Pos & facing )
+    Pos getWalkDirection( const fheroes2::Key key )
     {
         switch ( key ) {
         case fheroes2::Key::KEY_W:
-        case fheroes2::Key::KEY_UP:
         case fheroes2::Key::KEY_KP_8:
-            return Action{ ActionType::MOVE, { 0, -1 }, 0 };
+            return { 0, -1 };
         case fheroes2::Key::KEY_S:
-        case fheroes2::Key::KEY_DOWN:
         case fheroes2::Key::KEY_KP_2:
-            return Action{ ActionType::MOVE, { 0, 1 }, 0 };
+            return { 0, 1 };
         case fheroes2::Key::KEY_A:
-        case fheroes2::Key::KEY_LEFT:
         case fheroes2::Key::KEY_KP_4:
-            return Action{ ActionType::MOVE, { -1, 0 }, 0 };
+            return { -1, 0 };
         case fheroes2::Key::KEY_D:
-        case fheroes2::Key::KEY_RIGHT:
         case fheroes2::Key::KEY_KP_6:
-            return Action{ ActionType::MOVE, { 1, 0 }, 0 };
+            return { 1, 0 };
+        default:
+            return {};
+        }
+    }
+
+    Pos getStrikeDirection( const fheroes2::Key key )
+    {
+        switch ( key ) {
+        case fheroes2::Key::KEY_UP:
+            return { 0, -1 };
+        case fheroes2::Key::KEY_DOWN:
+            return { 0, 1 };
+        case fheroes2::Key::KEY_LEFT:
+            return { -1, 0 };
+        case fheroes2::Key::KEY_RIGHT:
+            return { 1, 0 };
+        default:
+            return {};
+        }
+    }
+
+    std::optional<Action> getAction( const fheroes2::Key key, const Pos & facing )
+    {
+        switch ( key ) {
         case fheroes2::Key::KEY_SPACE:
             return Action{ ActionType::ABILITY, facing, 0 };
         case fheroes2::Key::KEY_E:
@@ -129,6 +156,12 @@ namespace
                     return RunResult::QUIT;
                 }
 
+                if ( _world.state != RunState::PLAYING && _endingTime > shortestEnding
+                     && ( le.MouseClickLeft() || ( le.isAnyKeyPressed() && !le.isKeyPressRepeated() ) ) ) {
+                    _endingTime = endingDuration;
+                    continue;
+                }
+
                 // The operating system repeats key events with its own speed. They must be ignored, otherwise the hero would run too fast and without any control.
                 if ( le.isAnyKeyPressed() && !le.isKeyPressRepeated() ) {
                     const fheroes2::Key key = le.getPressedKeyValue();
@@ -149,7 +182,9 @@ namespace
                             return RunResult::CHOOSE_HERO;
                         }
 
-                        _heldKey = fheroes2::Key::NONE;
+                        _press = {};
+                        _tapTime = 0;
+                        _newStrike = {};
                         _queuedAction.reset();
                         frameTimer.reset();
                         continue;
@@ -161,15 +196,8 @@ namespace
                         continue;
                     }
 
-                    // Only one key press is remembered while the previous turn is shown, otherwise the hero would continue to move on his own.
-                    _queuedAction = getAction( key, _world.hero.facing );
-                    if ( _queuedAction && _queuedAction->type == ActionType::MOVE ) {
-                        _heldKey = key;
-                    }
-                    _repeatTime = _isEnemyNear() ? firstCarefulRepeatDelay : firstRepeatDelay;
+                    _pressKey( key );
                 }
-
-                _updateHeldKey();
 
                 if ( le.MouseClickLeft() ) {
                     _queuedAction = _getMouseAction();
@@ -181,7 +209,7 @@ namespace
                         _view.skip();
                     }
 
-                    _act( *_queuedAction );
+                    _act( *_queuedAction, _world.hero.pos );
                     _queuedAction.reset();
                 }
 
@@ -195,8 +223,7 @@ namespace
                 // A hidden or a frozen window must not make everything jump.
                 const double time = std::min( deltaTime, 100.0 );
 
-                _repeatStep( time );
-                _view.setNextStepTime( _canRepeatStep() && !_isEnemyNear() ? std::max( _repeatTime, 0.0 ) : -1.0 );
+                _updateHero( time );
                 _draw( time );
 
                 if ( _world.state != RunState::PLAYING ) {
@@ -219,13 +246,43 @@ namespace
         std::vector<const FeatInfo *> _unlocked;
 
         std::optional<Action> _queuedAction;
-        fheroes2::Key _heldKey{ fheroes2::Key::NONE };
-        double _repeatTime{ 0 };
         double _endingTime{ 0 };
 
-        void _act( const Action & action )
+        HeroMotion _motion;
+        // The hero is moved by the player, otherwise he is moved by events.
+        bool _isFree{ false };
+        // All tiles near the hero, he is in the middle.
+        static constexpr int32_t barrierDistance{ 2 };
+        std::array<HeroMotion::Barrier, 25> _barriers{};
+
+        // The direction where the hero looks. The world learns it only when there is an action.
+        Pos _facing;
+        // The last pressed key which has not done anything yet, and the tile where the hero was at this moment. It opens doors and allows to go to dangerous places.
+        // Keys that have been held before do not.
+        Pos _press;
+        Pos _pressTile;
+        bool _isPressedNear{ false };
+        // Short presses must not be lost.
+        Pos _tap;
+        double _tapTime{ 0 };
+        // The hero does not walk until keys are released or pressed again.
+        bool _isWaitingForKey{ false };
+
+        Pos _newStrike;
+        // Time until the next attack.
+        double _strikeTime{ 0 };
+
+        // The hero can get into the given tile, but if he gets into any other one then somebody else has moved him.
+        void _act( const Action & action, const Pos target )
         {
+            const Pos from = _world.hero.pos;
             _savedRun.act( action );
+
+            if ( _isFree && _world.hero.pos != from && _world.hero.pos != target ) {
+                _isFree = false;
+                _view.stopHeroMotion();
+            }
+
             if ( _world.state != RunState::PLAYING ) {
                 _report = registerRun( _savedRun.getSetup(), _world );
             }
@@ -251,8 +308,11 @@ namespace
                 _hud.onNewFloor();
                 playFloorMusic( _world );
 
+                _isFree = false;
+                _press = {};
+                _tapTime = 0;
                 // The player must look around first.
-                _heldKey = fheroes2::Key::NONE;
+                _isWaitingForKey = true;
             }
 
             _view.addEvents( events );
@@ -265,93 +325,273 @@ namespace
             return std::any_of( enemies.begin(), enemies.end(), []( const Actor * enemy ) { return enemy->isAwake; } );
         }
 
-        void _updateHeldKey()
+        void _pressKey( const fheroes2::Key key )
         {
-            if ( _heldKey == fheroes2::Key::NONE ) {
-                // Something interrupted the hero, so he waits until a key is pressed again.
+            const Pos walk = getWalkDirection( key );
+            if ( walk != Pos{} ) {
+                _press = walk;
+                _pressTile = _world.hero.pos;
+
+                const fheroes2::PointBase2D<float> place = _view.getHeroPlace();
+                const float shift = walk.x != 0 ? ( place.x / HeroMotion::tileSize - static_cast<float>( _pressTile.x ) ) * static_cast<float>( walk.x )
+                                                : ( place.y / HeroMotion::tileSize - static_cast<float>( _pressTile.y ) ) * static_cast<float>( walk.y );
+                const float border = walk.x + walk.y > 0 ? 1.0F : 0.0F;
+                _isPressedNear = ( border - shift ) * HeroMotion::tileSize <= shortDistance;
+
+                _tap = walk;
+                _tapTime = shortestPress;
+                _isWaitingForKey = false;
                 return;
             }
 
-            const std::vector<fheroes2::Key> & keys = LocalEvent::Get().getHeldKeys();
-            if ( std::find( keys.begin(), keys.end(), _heldKey ) != keys.end() ) {
+            const Pos strike = getStrikeDirection( key );
+            if ( strike != Pos{} ) {
+                _newStrike = strike;
                 return;
             }
 
-            // The key was released, but another direction could still be held.
-            const auto key = std::find_if( keys.rbegin(), keys.rend(), [this]( const fheroes2::Key heldKey ) {
-                const std::optional<Action> action = getAction( heldKey, _world.hero.facing );
-                return action && action->type == ActionType::MOVE;
-            } );
-
-            _heldKey = ( key != keys.rend() ) ? *key : fheroes2::Key::NONE;
+            // Only one key press is remembered while the previous turn is shown, otherwise the hero would continue to act on his own.
+            const std::optional<Action> action = getAction( key, _facing == Pos{} ? _world.hero.facing : _facing );
+            if ( action ) {
+                _queuedAction = action;
+            }
         }
 
-        // The hero keeps walking while the key is being held, but only when it is safe and has no price. Everything else, for example an attack, needs a separate
-        // key press.
-        bool _canRepeatStep()
+        // The last pressed key is more important if directions are opposite.
+        Pos _getWalk() const
         {
-            if ( _heldKey == fheroes2::Key::NONE || _world.state != RunState::PLAYING ) {
-                return false;
+            Pos result;
+            const auto add = [&result]( const Pos & direction ) {
+                result.x = direction.x != 0 ? direction.x : result.x;
+                result.y = direction.y != 0 ? direction.y : result.y;
+            };
+
+            for ( const fheroes2::Key key : LocalEvent::Get().getHeldKeys() ) {
+                add( getWalkDirection( key ) );
+            }
+            if ( _tapTime > 0 ) {
+                add( _tap );
+            }
+            return result;
+        }
+
+        static Pos _getHeldStrike()
+        {
+            Pos result;
+            for ( const fheroes2::Key key : LocalEvent::Get().getHeldKeys() ) {
+                const Pos direction = getStrikeDirection( key );
+                result = direction != Pos{} ? direction : result;
+            }
+            return result;
+        }
+
+        // Places that hurt or cost something. The hero does not go there just because the player is still holding a key.
+        bool _isDangerous( const Pos & tile ) const
+        {
+            const Cell & cell = _world.floor.at( tile );
+            if ( cell.type == TileType::CHASM || cell.type == TileType::SPIKES || cell.fire > 0 ) {
+                return true;
             }
 
-            const std::optional<Action> action = getAction( _heldKey, _world.hero.facing );
-            if ( !action || action->type != ActionType::MOVE ) {
-                return false;
-            }
-
-            const Pos target = _world.hero.pos + action->direction;
-            const Cell & cell = _world.floor.at( target );
-            if ( _world.isOpaque( target ) || cell.type == TileType::CHASM || cell.type == TileType::SPIKES || cell.type == TileType::CLOSED_BARS
-                 || cell.type == TileType::LOCKED_DOOR || cell.type == TileType::OBJECT || cell.fire > 0 || _world.getActorAt( target ) != nullptr ) {
-                return false;
-            }
-
-            // Long weapons and shots reach enemies that are far away.
-            const int32_t reach = std::max( { 1, _world.stats.reach, _world.stats.shootingRange } );
-            if ( _world.findTarget( _world.hero.pos, action->direction, reach, true ) != nullptr ) {
-                return false;
-            }
-
-            const std::vector<Actor *> enemies = _world.getVisibleEnemies();
-            if ( std::any_of( enemies.begin(), enemies.end(), [&target]( const Actor * enemy ) {
-                     return enemy->intent.type == IntentType::ATTACK
-                            && std::find( enemy->intent.tiles.begin(), enemy->intent.tiles.end(), target ) != enemy->intent.tiles.end();
-                 } ) ) {
-                return false;
-            }
-
-            return std::none_of( _world.floor.pickups.begin(), _world.floor.pickups.end(), [&target]( const Pickup & pickup ) {
-                return pickup.pos == target
+            return std::any_of( _world.floor.pickups.begin(), _world.floor.pickups.end(), [&tile]( const Pickup & pickup ) {
+                return pickup.pos == tile
                        && ( pickup.goldPrice > 0 || pickup.healthPrice > 0 || pickup.group != 0 || ( pickup.type == PickupType::CHEST && pickup.value == 2 ) );
             } );
         }
 
-        void _repeatStep( const double deltaTime )
+        void _updateBarriers()
         {
-            // The step begins during the next frame. It must be known already now, otherwise the hero would slow down for a moment.
-            _repeatTime -= deltaTime;
-            if ( _repeatTime >= deltaTime ) {
+            const Pos & center = _world.hero.pos;
+            const std::vector<Actor *> enemies = _world.getVisibleEnemies();
+            const auto isUnderAttack = [&enemies]( const Pos & tile ) {
+                return std::any_of( enemies.begin(), enemies.end(), [&tile]( const Actor * enemy ) {
+                    return enemy->intent.type == IntentType::ATTACK
+                           && std::find( enemy->intent.tiles.begin(), enemy->intent.tiles.end(), tile ) != enemy->intent.tiles.end();
+                } );
+            };
+            // Nothing must hold the hero who is already running away.
+            const bool isAttackImportant = !isUnderAttack( center );
+
+            size_t index = 0;
+            for ( int32_t y = -barrierDistance; y <= barrierDistance; ++y ) {
+                for ( int32_t x = -barrierDistance; x <= barrierDistance; ++x ) {
+                    HeroMotion::Barrier & barrier = _barriers[index];
+                    ++index;
+
+                    const Pos tile = center + Pos{ x, y };
+                    barrier = HeroMotion::Barrier::NONE;
+                    if ( tile == center ) {
+                        continue;
+                    }
+
+                    const Actor * actor = _world.getActorAt( tile );
+                    if ( actor != nullptr && World::isHostile( *actor ) ) {
+                        barrier = HeroMotion::Barrier::CREATURE;
+                    }
+                    else if ( _world.floor.at( tile ).type != TileType::CHASM && !_world.isPassable( tile, _world.hero ) ) {
+                        barrier = HeroMotion::Barrier::WALL;
+                    }
+                    else if ( _isDangerous( tile ) || ( isAttackImportant && isUnderAttack( tile ) ) ) {
+                        const bool isAllowed = _isPressedNear && _press != Pos{} && center == _pressTile && tile == center + _press;
+                        barrier = isAllowed ? HeroMotion::Barrier::NONE : HeroMotion::Barrier::LINE;
+                    }
+                }
+            }
+        }
+
+        HeroMotion::Barrier _getBarrier( const Pos & center, const Pos & tile ) const
+        {
+            const int32_t x = tile.x - center.x + barrierDistance;
+            const int32_t y = tile.y - center.y + barrierDistance;
+            constexpr int32_t size{ barrierDistance * 2 + 1 };
+            return x < 0 || y < 0 || x >= size || y >= size ? HeroMotion::Barrier::WALL : _barriers[static_cast<size_t>( y * size + x )];
+        }
+
+        // Shots and long weapons reach enemies that are far away.
+        void _strike( const Pos & direction )
+        {
+            _strikeTime = strikePeriod;
+            _facing = direction;
+
+            const int32_t reach = std::max( { 1, _world.stats.reach, _world.stats.shootingRange } );
+            const Actor * enemy = _world.findTarget( _world.hero.pos, direction, reach, true );
+            if ( enemy != nullptr && ( enemy->pos == _world.hero.pos + direction || _world.floor.at( enemy->pos ).isVisible ) ) {
+                _act( { ActionType::MOVE, direction, 0 }, _world.hero.pos );
+            }
+            else {
+                // It is not a turn, so nothing happens to the hero while he is waving his weapon.
+                _view.waveWeapon( direction );
+            }
+        }
+
+        // The hero is standing next to something and the player is still pressing the key.
+        void _push( const Pos & direction )
+        {
+            const Pos tile = _world.hero.pos + direction;
+            const Actor * actor = _world.getActorAt( tile );
+            if ( actor != nullptr && World::isHostile( *actor ) ) {
+                if ( _strikeTime <= 0 ) {
+                    _strike( direction );
+                }
                 return;
             }
 
-            if ( !_canRepeatStep() ) {
-                // Otherwise the hero would make several steps at once later.
-                _repeatTime = 0;
+            // Doors, altars, torches and everything else that needs a new press.
+            if ( direction != _press || _pressTile != _world.hero.pos || _getBarrier( _world.hero.pos, tile ) != HeroMotion::Barrier::WALL ) {
                 return;
+            }
+            _press = {};
+            _act( { ActionType::MOVE, direction, onlyWalk }, _world.hero.pos );
+        }
+
+        void _updateHero( const double time )
+        {
+            Pos walk = _getWalk();
+            _tapTime = std::max( _tapTime - time, 0.0 );
+            _strikeTime = std::max( _strikeTime - time, 0.0 );
+
+            if ( _world.state != RunState::PLAYING ) {
+                if ( _isFree ) {
+                    _view.setHeroMotion( _motion.getX(), _motion.getY(), 0, 0 );
+                }
+                return;
+            }
+
+            if ( _isWaitingForKey ) {
+                _isWaitingForKey = walk != Pos{};
+                walk = {};
+            }
+
+            const bool isNewStrike = _newStrike != Pos{};
+            const Pos strike = isNewStrike ? _newStrike : _getHeldStrike();
+
+            if ( _world.hero.has( Status::STUN ) || _world.hero.has( Status::FROZEN ) ) {
+                // He tries to do something but the turn is lost.
+                const Pos direction = strike != Pos{} ? strike : ( walk.x != 0 ? Pos{ walk.x, 0 } : walk );
+                _newStrike = {};
+                if ( direction != Pos{} && _strikeTime <= 0 ) {
+                    _strikeTime = strikePeriod;
+                    _act( { ActionType::MOVE, direction, onlyWalk }, _world.hero.pos );
+                }
+                walk = {};
+            }
+            else if ( strike != Pos{} && _strikeTime <= ( isNewStrike ? strikePeriod - shortestStrikePeriod : 0.0 ) ) {
+                _newStrike = {};
+                _strike( strike );
+            }
+
+            _walk( time, walk );
+        }
+
+        void _walk( const double time, const Pos & direction )
+        {
+            if ( _world.state != RunState::PLAYING ) {
+                return;
+            }
+
+            if ( _view.isHeroMoving() ) {
+                // He jumps or somebody pushes him.
+                if ( _isFree ) {
+                    _isFree = false;
+                    _view.stopHeroMotion();
+                }
+                return;
+            }
+
+            if ( !_isFree ) {
+                if ( direction == Pos{} ) {
+                    return;
+                }
+                const fheroes2::PointBase2D<float> place = _view.getHeroPlace();
+                _motion.reset( _world.hero.pos, place.x, place.y );
+                _isFree = true;
             }
 
             const bool isEnemyNear = _isEnemyNear();
+            _motion.setInput( direction );
+            _motion.setTopSpeed( HeroMotion::tileSize / static_cast<float>( isEnemyNear ? carefulStepDuration : stepDuration ) );
+            _motion.setCareful( isEnemyNear );
 
-            // The remainder is kept, otherwise every step would be late by a part of a frame.
-            _repeatTime = std::max( _repeatTime + ( isEnemyNear ? carefulStepDuration : stepDuration ), 0.0 );
+            double timeLeft = time;
+            while ( true ) {
+                _updateBarriers();
+                timeLeft = _motion.update( timeLeft, [this, center = _world.hero.pos]( const Pos & tile ) { return _getBarrier( center, tile ); } );
 
-            const std::optional<Action> action = getAction( _heldKey, _world.hero.facing );
-            const int32_t hp = _world.hero.hp;
-            _act( *action );
+                const std::optional<Pos> crossing = _motion.getCrossing();
+                if ( !crossing ) {
+                    break;
+                }
 
-            // The hero stops if he is hurt or meets somebody.
-            if ( _world.hero.hp < hp || ( !isEnemyNear && _isEnemyNear() ) ) {
-                _heldKey = fheroes2::Key::NONE;
+                const Pos target = _motion.getTile() + *crossing;
+                _press = {};
+                _facing = *crossing;
+                _act( { ActionType::MOVE, *crossing, onlyWalk }, target );
+                if ( !_isFree ) {
+                    return;
+                }
+
+                if ( _world.hero.pos == target ) {
+                    _motion.accept();
+                }
+                else {
+                    _motion.refuse();
+                }
+                if ( _world.state != RunState::PLAYING || _world.hero.has( Status::STUN ) || _world.hero.has( Status::FROZEN ) ) {
+                    _motion.setInput( {} );
+                    break;
+                }
+            }
+
+            const Pos touch = _motion.getTouch();
+            if ( touch.x != 0 ) {
+                _push( { touch.x, 0 } );
+            }
+            if ( touch.y != 0 && _world.state == RunState::PLAYING && _isFree ) {
+                _push( { 0, touch.y } );
+            }
+
+            if ( _isFree ) {
+                _view.setHeroMotion( _motion.getX(), _motion.getY(), _motion.getSpeedX(), _motion.getSpeedY() );
             }
         }
 

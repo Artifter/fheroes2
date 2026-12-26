@@ -45,6 +45,7 @@
     <ClCompile Include="src\fheroes2\dungeon\dungeon_map.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_map_rooms.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_menu.cpp" />
+    <ClCompile Include="src\fheroes2\dungeon\dungeon_motion.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_records.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_save.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_view.cpp" />
@@ -115,6 +116,7 @@
     <ClInclude Include="src\fheroes2\dungeon\dungeon_map.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_map_rooms.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_menu.h" />
+    <ClInclude Include="src\fheroes2\dungeon\dungeon_motion.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_records.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_save.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_view.h" />

@@ -1720,7 +1720,7 @@ namespace Dungeon
 
     // ------------------------------------------------------------------------------------------------------------------------------ Turn
 
-    bool World::_moveHero( const Pos & direction )
+    bool World::_moveHero( const Pos & direction, const bool isWalking )
     {
         if ( getDistance( {}, direction ) != 1 ) {
             return false;
@@ -1731,7 +1731,7 @@ namespace Dungeon
         const Pos target = hero.pos + direction;
 
         // Long weapons and shots work when an enemy is on the line.
-        const Actor * enemy = findTarget( hero.pos, direction, std::max( { 1, stats.reach, stats.shootingRange } ), true );
+        const Actor * enemy = findTarget( hero.pos, direction, isWalking ? 1 : std::max( { 1, stats.reach, stats.shootingRange } ), true );
         if ( enemy != nullptr && ( enemy->pos == target || floor.at( enemy->pos ).isVisible ) ) {
             attack( makeAttack( direction ) );
             return true;
@@ -1921,7 +1921,7 @@ namespace Dungeon
 
         switch ( action.type ) {
         case ActionType::MOVE:
-            return _moveHero( action.direction );
+            return _moveHero( action.direction, action.value == onlyWalk );
         case ActionType::WAIT:
             _collectPickups();
             return true;

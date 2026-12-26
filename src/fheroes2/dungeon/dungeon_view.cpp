@@ -33,6 +33,7 @@
 #include <string>
 #include <utility>
 
+#include "audio.h"
 #include "battle_animation.h"
 #include "dungeon_effects.h"
 #include "dungeon_enemies.h"
@@ -855,6 +856,10 @@ namespace Dungeon
                         if ( !_isSolidAt( x - 2, y ) || !_isSolidAt( x + 2, y ) || !_isSolidAt( x, y - 2 ) ) {
                             strength -= 0.10F;
                         }
+                        // Other frames have something in this place. It is not worse than the rest of the body, see below.
+                        if ( !_isSolidAt( x, y ) ) {
+                            strength += 0.60F;
+                        }
                         _strength[_getIndex( x, y )] = strength;
                     }
                 }
@@ -1168,6 +1173,8 @@ namespace Dungeon
             std::vector<Waypoint> path;
             float speed{ 0 };
             float walked{ 0 };
+            // Legs are moving. It is only for the hero who moves freely, others have a path.
+            bool isStriding{ false };
             // How long the creature has been standing.
             double restTime{ 10000 };
             // How strong the movement is visible: 0 is standing, 1 is running.
@@ -1193,6 +1200,9 @@ namespace Dungeon
             // The weapon can be raised before the attack.
             int32_t strikeFirst{ 0 };
             float strikeSwing{ 0 };
+
+            // The hero falls to a new floor.
+            double dropTime{ -1 };
 
             // An enemy which is going to attack raises its weapon and waits: 0 is a usual pose, 1 is ready.
             float windup{ 0 };
@@ -1446,6 +1456,30 @@ namespace Dungeon
             double duration{ 1 };
         };
 
+        // A death which is worth to stop for: the time is almost stopped and the world becomes dark, except the place where it happens.
+        struct Moment
+        {
+            bool isHero{ false };
+            // The time can be slow only until the player makes the next turn.
+            bool isSlow{ false };
+            float x{ 0 };
+            float y{ 0 };
+            // This time is real, it does not slow down.
+            double time{ 0 };
+            double duration{ 0 };
+            int32_t burstCount{ 0 };
+        };
+
+        // An artifact which the hero has just found and shows to everybody.
+        struct Trophy
+        {
+            int32_t itemId{ 0 };
+            double time{ 0 };
+            double duration{ 0 };
+        };
+
+        constexpr double dropDuration{ 260 };
+
         // The trace of a weapon in the air.
         enum class SlashKind : uint8_t
         {
@@ -1614,7 +1648,7 @@ namespace Dungeon
             uint32_t outlinePower{ 0 };
             // The light is taken from this row of the floor. A negative value means that no light is needed.
             float lightY{ -1 };
-            // The part of the fog which is between the creature and the player: 0 .. 1. There is less fog above the row of feet.
+            // How much fog is between the creature and the player. 1 is the same as on the floor. There is less fog above the row of feet.
             float fog{ 0 };
             // To see creatures well even in a dark place.
             float minLight{ 0 };
@@ -2012,8 +2046,10 @@ namespace Dungeon
         double stepTime{ 0 };
         double timeScale{ 1 };
 
-        // See View::setNextStepTime().
-        double nextStepTime{ -1 };
+        // See View::setHeroMotion(). The speed is in pixels per millisecond.
+        bool isHeroFree{ false };
+        float heroSpeedX{ 0 };
+        float heroSpeedY{ 0 };
         // Events of the current step which happen after the weapon or the projectile reaches its target.
         std::vector<Event> delayedEvents;
         double delayedTime{ 0 };
@@ -2056,7 +2092,10 @@ namespace Dungeon
         int32_t left{ 0 };
         int32_t top{ 0 };
         double shakePower{ 0 };
-        double slowTime{ 0 };
+        Moment deathMoment;
+        Trophy trophy;
+        // The music returns after some silence.
+        double silenceTime{ -1 };
         // The picture stops for a moment when a blow lands. The next action of the player always ends it.
         double freezeTime{ 0 };
         // Blows push the camera.
@@ -2165,6 +2204,12 @@ namespace Dungeon
             return nullptr;
         }
 
+        const Visual * getVisual( const int32_t id ) const
+        {
+            const auto it = std::find_if( visuals.begin(), visuals.end(), [id]( const Visual & visual ) { return visual.actor.id == id; } );
+            return it == visuals.end() ? nullptr : &*it;
+        }
+
         // ------------------------------------------------------------ Parts, see below.
 
         void reset();
@@ -2179,8 +2224,17 @@ namespace Dungeon
         void playEverything();
         void updateQueue( const double deltaTime );
         void moveVisual( Visual & visual, const double deltaTime );
+        void stopHeroMotion();
+        void moveFreeHero( Visual & visual, const double deltaTime );
+        bool isHeroWalking() const;
         void swingVisual( Visual & visual, const double deltaTime, const float speedX, const float speedY );
         void updateStrike( Visual & visual, const double deltaTime );
+        void startMoment( const Visual & visual, const double duration );
+        void updateMoment( const double deltaTime );
+        double getMomentSpeed() const;
+        float getMomentLight( const float x, const float y ) const;
+        void applyMomentLight();
+        void drawTrophy();
         void stopStrike( Visual & visual );
         void updateWindup( Visual & visual, const double deltaTime );
         void startStrike( Visual & visual, const Event & event );
@@ -2229,7 +2283,7 @@ namespace Dungeon
         void updateFog( const double deltaTime );
         void pushFog( const float x, const float y, const float radius, const float power );
         Rgb getLight( const float x, const float y ) const;
-        // The color of a thing which is covered by a part of the fog. The place is in pixels of the art.
+        // The color of a thing which is covered by the fog, 1 is the same amount as on the floor. The place is in pixels of the art.
         Color addFog( const Color color, const float x, const float y, const float part ) const;
 
         void prepareTiles();
@@ -2337,6 +2391,10 @@ namespace Dungeon
         echoes.clear();
         labels.clear();
         freezeTime = 0;
+        deathMoment = {};
+        trophy = {};
+        silenceTime = -1;
+        isHeroFree = false;
 
         queue.clear();
         queuePosition = 0;
@@ -2435,6 +2493,10 @@ namespace Dungeon
             visual->actor = *actor;
             visual->hp = actor->hp;
             visual->maxHp = actor->maxHp;
+
+            if ( isHeroFree && actor->id == heroId ) {
+                continue;
+            }
 
             const float x = getCenterX( actor->pos );
             const float y = getCenterY( actor->pos );
@@ -2621,27 +2683,7 @@ namespace Dungeon
         else if ( type == TileType::FLOOR ) {
             // Small things on the floor.
             const uint32_t kind = getHash( pos.x, pos.y, 900 + world.depth ) % 100;
-            const float chance = getNoise( pos.x, pos.y, 901 + world.depth );
-            if ( kind < 14 ) {
-                // Rubble.
-                for ( int32_t i = 0; i < 7; ++i ) {
-                    const int32_t x = 6 + static_cast<int32_t>( getHash( pos.x + i, pos.y, 902 ) % 34 );
-                    const int32_t y = 8 + static_cast<int32_t>( getHash( pos.x, pos.y + i, 903 ) % 24 );
-                    const int32_t size = 1 + static_cast<int32_t>( getHash( i, pos.y, 904 ) % 3 );
-                    for ( int32_t dy = 0; dy <= size; ++dy ) {
-                        for ( int32_t dx = 0; dx <= size + 1; ++dx ) {
-                            Color & color = decals.at( startX + x + dx, startY + y + dy );
-                            if ( dy == size ) {
-                                coverByShadow( color, 110 );
-                            }
-                            else {
-                                color = toColor( look.wall.get( dy == 0 ? 0.8F : 0.5F - chance * 0.2F ) );
-                            }
-                        }
-                    }
-                }
-            }
-            else if ( kind < 20 && world.floor.theme == Theme::CRYPT ) {
+            if ( kind < 6 && world.floor.theme == Theme::CRYPT ) {
                 // Bones.
                 static const std::array<const char *, 6> skull{ ".WWWW.", "WWWWWw", "WkWkWw", "WWkWww", ".WWww.", ".k.k.." };
                 const int32_t x = 8 + static_cast<int32_t>( getHash( pos.x, pos.y, 905 ) % 24 );
@@ -2873,7 +2915,12 @@ namespace Dungeon
                 }
             }
 
-            startMove( *visual, event.from, event.to, event.value );
+            if ( isHero && event.value != 0 && isHeroFree ) {
+                stopHeroMotion();
+            }
+            if ( !isHero || !isHeroFree ) {
+                startMove( *visual, event.from, event.to, event.value );
+            }
 
             if ( event.actorId == heroId ) {
                 updateCells( false );
@@ -2971,7 +3018,7 @@ namespace Dungeon
 
             const CreatureImages & images = getCreatureImages( visual->actor.monsterId );
             // Nobody slides over the floor in this pose while he is walking.
-            const bool isWalking = !visual->path.empty() && visual->path.front().kind == 0;
+            const bool isWalking = isHero ? isHeroWalking() : ( !visual->path.empty() && visual->path.front().kind == 0 );
             if ( !images.wince.empty() && visual->strikeTime < 0 && visual->hp > 0 && !isWalking ) {
                 visual->frames = &images.wince;
                 visual->frameTime = 0;
@@ -3045,13 +3092,14 @@ namespace Dungeon
 
             if ( event.type == EventType::HERO_DIED ) {
                 shakePower = 9;
-                slowTime = 700;
                 hurtPower = 1.6F;
+                startMoment( *visual, 2600 );
+                addParticles( flameX, flameY, 30, 26, 90, makeColor( 255, 220, 120 ), makeColor( 200, 50, 10 ), 0.8F, ParticleKind::SPARK, 90, 2 );
             }
             else if ( visual->actor.isBoss ) {
                 shakePower = 14;
-                slowTime = 900;
-                flashes.push_back( { x, y, 520, { 1.9F, 1.6F, 1.0F }, 0, 900 } );
+                startMoment( *visual, 1900 );
+                flashes.push_back( { x, y, 260, { 1.2F, 1.0F, 0.6F }, 0, 300 } );
                 waves.push_back( { x, y, 260, makeColor( 255, 230, 160 ), 0, 650 } );
                 addParticles( x, y, 30, 130, 320, makeColor( 255, 240, 170 ), makeColor( 220, 70, 20 ), 1.2F, ParticleKind::SPARK, 120, 2 );
             }
@@ -3202,6 +3250,11 @@ namespace Dungeon
             addParticles( x, y, 10, isArtifact ? 60 : 14, isArtifact ? 170.0F : 80.0F, addLight( sparkle, makeColor( 60, 60, 60 ), 256 ), darken( sparkle, 110 ),
                           isArtifact ? 1.0F : 0.5F, ParticleKind::SPARK, isArtifact ? 60.0F : -20.0F, 2 );
             if ( isArtifact ) {
+                trophy = { event.itemId, 0, 1150 };
+                Visual * hero = getVisual( heroId );
+                if ( hero != nullptr ) {
+                    hero->squashSpeed -= 3.2F;
+                }
                 waves.push_back( { x, y, 110, sparkle, 0, 420 } );
                 flashes.push_back( { x, y, 260, { 1.5F, 1.2F, 0.6F }, 0, 700 } );
             }
@@ -3287,6 +3340,14 @@ namespace Dungeon
         case EventType::SHAKE:
             shakePower = std::max( shakePower, std::clamp( static_cast<double>( event.value ), 4.0, 14.0 ) );
             break;
+        case EventType::NEW_FLOOR: {
+            // The hero jumps down from the previous floor.
+            Visual * hero = getVisual( heroId );
+            if ( hero != nullptr && !isSkipping ) {
+                hero->dropTime = 0;
+            }
+            break;
+        }
         case EventType::VICTORY: {
             const Visual * hero = getVisual( heroId );
             if ( hero != nullptr ) {
@@ -3336,6 +3397,10 @@ namespace Dungeon
                 if ( event.value == 1 && isAbilityShown && event.actorId == heroId && world.heroType == HeroType::VAMPIRE ) {
                     // The bat bites on its way.
                     impact = std::max( impact, 55.0 );
+                }
+                if ( event.value == 0 && event.actorId == heroId && isHeroFree ) {
+                    // He is already there.
+                    break;
                 }
                 tail = std::max( tail, event.value == 0 ? 30.0 : ( event.value == 1 ? getDashDuration( event ) - strikeDuration : 60.0 ) );
                 break;
@@ -3432,8 +3497,89 @@ namespace Dungeon
 
     // ---------------------------------------------------------------- Movement in time
 
+    bool View::Data::isHeroWalking() const
+    {
+        if ( isHeroFree ) {
+            return std::hypot( heroSpeedX, heroSpeedY ) > 0.05F;
+        }
+        const Visual * hero = getVisual( heroId );
+        return hero != nullptr && !hero->path.empty() && hero->path.front().kind == 0;
+    }
+
+    void View::Data::stopHeroMotion()
+    {
+        Visual * hero = getVisual( heroId );
+        if ( isHeroFree && hero != nullptr ) {
+            hero->isStriding = false;
+            hero->toX = hero->x;
+            hero->toY = hero->y;
+        }
+        isHeroFree = false;
+        heroSpeedX = 0;
+        heroSpeedY = 0;
+    }
+
+    // The place is already known, only legs and the body have to follow it.
+    void View::Data::moveFreeHero( Visual & visual, const double deltaTime )
+    {
+        constexpr float usualSpeed{ static_cast<float>( tileSize / stepDuration ) };
+        constexpr float length{ static_cast<float>( tileSize ) };
+        const float passed = static_cast<float>( deltaTime );
+        const float speed = std::hypot( heroSpeedX, heroSpeedY );
+
+        // Speeds are smaller than this only for a moment before a stop.
+        constexpr float walkingSpeed{ 0.11F };
+        if ( speed > walkingSpeed ) {
+            if ( !visual.isStriding ) {
+                visual.isStriding = true;
+                // Every walk begins with another leg.
+                visual.walked = std::round( visual.walked / length ) * length;
+            }
+            const float before = std::floor( visual.walked / length );
+            visual.walked += speed * passed;
+            if ( std::floor( visual.walked / length ) > before ) {
+                makeFootstep( visual );
+            }
+        }
+        else if ( visual.isStriding ) {
+            // The hero stops with both legs on the floor, wherever it happens.
+            const float target = std::round( visual.walked / length ) * length;
+            const float step = 0.20F * passed;
+            if ( std::fabs( target - visual.walked ) <= step ) {
+                visual.walked = target;
+                visual.isStriding = false;
+                land( visual );
+            }
+            else {
+                visual.walked += target > visual.walked ? step : -step;
+            }
+        }
+
+        if ( visual.isStriding ) {
+            visual.restTime = 0;
+            // Walking interrupts gestures.
+            if ( visual.strikeTime < 0 ) {
+                visual.frames = nullptr;
+            }
+        }
+        else {
+            visual.restTime += deltaTime;
+        }
+
+        // Small speeds mean that he is pushed or slides.
+        if ( std::fabs( heroSpeedX ) > 0.15F && visual.strikeTime < 0 ) {
+            visual.isLookingLeft = heroSpeedX < 0;
+        }
+        swingVisual( visual, deltaTime, heroSpeedX / usualSpeed, heroSpeedY / usualSpeed );
+    }
+
     void View::Data::moveVisual( Visual & visual, const double deltaTime )
     {
+        if ( isHeroFree && visual.actor.id == heroId ) {
+            moveFreeHero( visual, deltaTime );
+            return;
+        }
+
         const float oldX = visual.x;
         const float oldY = visual.y;
         const bool isStepping = !visual.path.empty() && visual.path.front().kind == 0;
@@ -3446,9 +3592,11 @@ namespace Dungeon
         }
         visual.restTime = 0;
 
-        constexpr float usualSpeed{ static_cast<float>( tileSize / stepDuration ) };
+        // While the hero walks there is a turn for every tile of his way, so others go with the same speed and never stop between turns.
+        const bool isChasing = isHeroFree && isHeroWalking();
+        const float usualSpeed = static_cast<float>( tileSize / ( isHeroFree ? carefulStepDuration : stepDuration ) );
         // The creature starts to slow down here. If the next step begins before this moment then the speed never changes.
-        constexpr float brakeDistance{ 9 };
+        const float brakeDistance = isChasing ? 3.0F : 9.0F;
 
         // Small parts of time make the result independent of the frame rate.
         double timeLeft = deltaTime;
@@ -3472,13 +3620,6 @@ namespace Dungeon
                 float target = usualSpeed * std::clamp( 1.0F + ( wayLeft - brakeDistance - static_cast<float>( tileSize ) ) / 70.0F, 0.97F, 3.5F );
                 if ( wayLeft < brakeDistance ) {
                     target = usualSpeed * std::max( wayLeft / brakeDistance, 0.16F );
-                }
-
-                if ( nextStepTime >= 0 && visual.actor.id == heroId && wayLeft < static_cast<float>( tileSize ) ) {
-                    // The next step is already known. The hero must still be on his way at that moment, otherwise he would stop on every tile.
-                    constexpr float reserve{ 25 };
-                    const double timeToStep = std::max( nextStepTime - ( deltaTime - timeLeft - 2.0 ), 0.0 );
-                    target = std::min( usualSpeed * 0.97F, std::max( wayLeft / ( static_cast<float>( timeToStep ) + reserve ), usualSpeed * 0.3F ) );
                 }
 
                 // The first moment of the step is a bit slower.
@@ -3625,7 +3766,8 @@ namespace Dungeon
         const CreatureImages & images = getCreatureImages( visual.actor.monsterId );
         const size_t direction = std::fabs( dy ) > std::fabs( dx ) * 1.2F ? ( dy < 0 ? 0 : 2 ) : 1;
 
-        if ( std::fabs( dx ) > 1 ) {
+        // The hero does not always stand in the middle of his tile, but he must not turn around because of that.
+        if ( std::fabs( dx ) > std::max( std::fabs( dy ) * 0.6F, 1.0F ) ) {
             visual.isLookingLeft = dx < 0;
         }
 
@@ -3706,6 +3848,192 @@ namespace Dungeon
         slash.duration = visual.actor.isBoss ? 210 : ( slash.kind == SlashKind::BITE ? 125 : 150 );
         slash.isMirrored = effectRandom.getInt( 0, 1 ) == 0;
         slashes.push_back( slash );
+    }
+
+    void View::Data::startMoment( const Visual & visual, const double duration )
+    {
+        deathMoment.isHero = visual.actor.id == heroId;
+        deathMoment.isSlow = !isSkipping || deathMoment.isHero;
+        deathMoment.x = visual.x;
+        deathMoment.y = visual.y;
+        deathMoment.time = 0;
+        deathMoment.duration = duration;
+        deathMoment.burstCount = 0;
+
+        Music::Stop();
+        silenceTime = deathMoment.isHero ? -1 : 2300;
+    }
+
+    double View::Data::getMomentSpeed() const
+    {
+        if ( deathMoment.duration <= 0 || !deathMoment.isSlow ) {
+            return 1;
+        }
+
+        // The last blow is seen like on a picture, then everything falls slowly.
+        const double pause = deathMoment.isHero ? 190 : 140;
+        const double slowEnd = deathMoment.isHero ? 900 : 750;
+        constexpr double slowSpeed{ 0.24 };
+        constexpr double returnDuration{ 450 };
+        if ( deathMoment.time < pause ) {
+            return 0;
+        }
+        return slowSpeed + ( 1 - slowSpeed ) * std::clamp( ( deathMoment.time - slowEnd ) / returnDuration, 0.0, 1.0 );
+    }
+
+    float View::Data::getMomentLight( const float x, const float y ) const
+    {
+        if ( deathMoment.duration <= 0 ) {
+            return 1;
+        }
+
+        double power = std::min( deathMoment.time / 160, 1.0 );
+        double center = 1;
+        if ( deathMoment.isHero ) {
+            // The light goes out at the end.
+            center = 1 - 0.94 * std::clamp( ( deathMoment.time - 1450 ) / 650, 0.0, 1.0 );
+        }
+        else {
+            power *= std::clamp( ( deathMoment.duration - deathMoment.time ) / 650, 0.0, 1.0 );
+        }
+
+        constexpr float radius{ 88 };
+        const float dx = x - deathMoment.x;
+        const float dy = y - deathMoment.y;
+        const float squared = ( dx * dx + dy * dy ) / ( radius * radius );
+        const float darkness = deathMoment.isHero ? 0.06F : 0.16F;
+        const float spot = darkness + ( static_cast<float>( center ) - darkness ) / ( 1 + squared * squared );
+        return 1 - static_cast<float>( power ) * ( 1 - std::max( spot, 0.04F ) );
+    }
+
+    void View::Data::applyMomentLight()
+    {
+        if ( deathMoment.duration <= 0 ) {
+            return;
+        }
+
+        const float firstX = static_cast<float>( ( left >> lightShift ) * lightStep );
+        const float firstY = static_cast<float>( ( top >> lightShift ) * lightStep );
+        size_t node = 0;
+        for ( int32_t j = 0; j < nodeRows; ++j ) {
+            for ( int32_t i = 0; i < nodeColumns; ++i, ++node ) {
+                const float light = getMomentLight( firstX + static_cast<float>( i * lightStep ), firstY + static_cast<float>( j * lightStep ) );
+                lightRed[node] *= light;
+                lightGreen[node] *= light;
+                lightBlue[node] *= light;
+            }
+        }
+    }
+
+    void View::Data::updateMoment( const double deltaTime )
+    {
+        if ( silenceTime >= 0 ) {
+            silenceTime -= deltaTime;
+            if ( silenceTime < 0 && world.state == RunState::PLAYING ) {
+                playFloorMusic( world );
+            }
+        }
+
+        if ( trophy.itemId > 0 ) {
+            trophy.time += deltaTime;
+            if ( trophy.time >= trophy.duration ) {
+                trophy = {};
+            }
+        }
+
+        if ( deathMoment.duration <= 0 ) {
+            return;
+        }
+        deathMoment.time += deltaTime;
+        if ( deathMoment.time >= deathMoment.duration && !deathMoment.isHero ) {
+            deathMoment = {};
+            return;
+        }
+
+        // A boss is torn apart by several flashes, the last one is the strongest.
+        constexpr int32_t maxBursts{ 5 };
+        while ( !deathMoment.isHero && deathMoment.burstCount < maxBursts && deathMoment.time > 260 + 210 * deathMoment.burstCount ) {
+            ++deathMoment.burstCount;
+            const bool isLast = deathMoment.burstCount == maxBursts;
+            const float x = deathMoment.x + ( isLast ? 0.0F : effectRandom.get( -34.0F, 34.0F ) );
+            const float y = deathMoment.y - ( isLast ? 12.0F : effectRandom.get( -6.0F, 52.0F ) );
+            flashes.push_back( { x, y, isLast ? 620.0F : 210.0F, { 1.9F, 1.5F, 0.9F }, 0, isLast ? 700.0 : 260.0 } );
+            addParticles( x, y + 14, 14, isLast ? 120 : 26, isLast ? 340.0F : 190.0F, makeColor( 255, 240, 170 ), makeColor( 220, 70, 20 ), isLast ? 1.1F : 0.6F,
+                          ParticleKind::SPARK, 120, 2 );
+            if ( isLast ) {
+                waves.push_back( { x, y, 300, makeColor( 255, 230, 160 ), 0, 620 } );
+            }
+            const int32_t puffCount = isLast ? 14 : 4;
+            const float puffPower = isLast ? 1.0F : 0.5F;
+            for ( int32_t i = 0; i < puffCount; ++i ) {
+                const float angle = effectRandom.get( 0.0F, 6.283F );
+                Puff puff;
+                puff.x = x + std::cos( angle ) * effectRandom.get( 0.0F, 34.0F ) * puffPower;
+                puff.y = y + std::sin( angle ) * effectRandom.get( 0.0F, 26.0F ) * puffPower;
+                puff.speedX = std::cos( angle ) * 120 * puffPower;
+                puff.speedY = std::sin( angle ) * 80 * puffPower - 20;
+                puff.radius = effectRandom.get( 9.0F, 20.0F ) * puffPower;
+                puff.duration = static_cast<double>( effectRandom.get( 240.0F, 460.0F ) );
+                puff.seed = effectRandom.getInt( 0, 10000 );
+                puffs.push_back( puff );
+            }
+            shakePower = std::max( shakePower, isLast ? 15.0 : 6.0 );
+        }
+    }
+
+    void View::Data::drawTrophy()
+    {
+        const Visual * hero = getVisual( heroId );
+        if ( trophy.itemId <= 0 || hero == nullptr || hero->deathTime >= 0 ) {
+            return;
+        }
+
+        const ItemInfo & item = getItem( trophy.itemId );
+        const uint32_t mapImage = static_cast<uint32_t>( std::max( item.artifactId - 1, 0 ) * 2 + 1 );
+        const bool isOnMap = item.artifactId > 4 && mapImage < 163 && Assets::getImage( ICN::OBJNARTI, mapImage ).width() > 4;
+        const fheroes2::Sprite & sprite
+            = isOnMap ? Assets::getImage( ICN::OBJNARTI, mapImage ) : Assets::getImage( ICN::ARTFX, static_cast<uint32_t>( std::max( item.artifactId - 1, 0 ) ) );
+
+        // It jumps up like on a spring, stays there and then goes to the hero.
+        const float progress = static_cast<float>( trophy.time );
+        const float rise = 1 - std::exp( -progress / 75 ) * std::cos( progress / 62 );
+        const float end = std::clamp( ( progress - static_cast<float>( trophy.duration ) + 200 ) / 200, 0.0F, 1.0F );
+        const float size = std::max( ( 0.35F + 0.85F * rise ) * ( 1 - end * end ), 0.05F );
+        const float bodyHeight = static_cast<float>( std::min( getCreatureImages( hero->actor.monsterId ).height, 90 ) );
+        // The hero holds it in front of him. The announcement of the artifact is above.
+        const float side = ( hero->isLookingLeft ? -1.0F : 1.0F ) * ( 12 + 14 * rise ) * ( 1 - end );
+        const float x = hero->x + side;
+        const float y = hero->y + 6 - bodyHeight * 0.50F * rise * ( 1 - end * 0.4F );
+
+        const Color color = getRarityColor( item.rarity );
+        const float rayLength = 34 * std::min( rise, 1.1F ) * ( 1 - end );
+        constexpr int32_t rayCount{ 9 };
+        for ( int32_t i = 0; i < rayCount; ++i ) {
+            const float angle = progress * 0.0011F + static_cast<float>( i ) * static_cast<float>( pi ) * 2 / rayCount;
+            const float cosine = std::cos( angle );
+            const float sine = std::sin( angle );
+            const float length = rayLength * ( i % 2 == 0 ? 1.0F : 0.72F );
+            for ( float distance = 9; distance < length; distance += 2 ) {
+                const uint32_t alpha = static_cast<uint32_t>( 190 * ( 1 - distance / length ) );
+                const int32_t raySize = 2 + static_cast<int32_t>( distance / 12 );
+                const float half = static_cast<float>( raySize ) / 2;
+                drawBlock( static_cast<double>( x + cosine * distance - half ), static_cast<double>( y + sine * distance - half ), raySize, raySize, color, alpha );
+            }
+        }
+
+        SpriteStyle style;
+        style.scaleX = size;
+        style.scaleY = size;
+        style.minLight = 1;
+        style.lightY = -1;
+        style.outline = color;
+        style.outlinePower = 256;
+        if ( progress < 130 ) {
+            style.flash = makeColor( 255, 255, 255 );
+            style.flashPower = static_cast<uint32_t>( 230 * ( 1 - progress / 130 ) );
+        }
+        drawSprite( sprite, static_cast<double>( x - static_cast<float>( sprite.width() ) * size / 2 ),
+                    static_cast<double>( y - static_cast<float>( sprite.height() ) * size / 2 ), style );
     }
 
     void View::Data::updateStrike( Visual & visual, const double deltaTime )
@@ -3931,8 +4259,7 @@ namespace Dungeon
     void View::Data::freeze( const double duration )
     {
         // Walking must always be smooth.
-        const Visual * hero = getVisual( heroId );
-        if ( isSkipping || nextStepTime >= 0 || ( hero != nullptr && !hero->path.empty() && hero->path.front().kind == 0 ) ) {
+        if ( isSkipping || isHeroWalking() ) {
             return;
         }
         freezeTime = std::max( freezeTime, duration * std::max( timeScale, 0.6 ) );
@@ -3983,6 +4310,35 @@ namespace Dungeon
 
             updateStrike( visual, deltaTime );
             updateWindup( visual, deltaTime );
+            if ( visual.dropTime >= 0 ) {
+                visual.dropTime += deltaTime;
+                if ( visual.dropTime >= dropDuration ) {
+                    visual.dropTime = -1;
+                    visual.squashSpeed += 6.5F;
+                    shakePower = std::max( shakePower, 5.0 );
+                    waves.push_back( { visual.x, visual.y + 8, 58, makeColor( 170, 150, 120 ), 0, 300 } );
+                    for ( int32_t i = 0; i < 26; ++i ) {
+                        const float angle = static_cast<float>( pi * 2 ) * static_cast<float>( i ) / 26;
+                        const float speed = effectRandom.get( 70.0F, 170.0F );
+                        Particle particle;
+                        particle.x = visual.x + std::cos( angle ) * 9;
+                        particle.y = visual.y + 11 + std::sin( angle ) * 4;
+                        particle.z = 1;
+                        particle.speedX = std::cos( angle ) * speed;
+                        particle.speedY = std::sin( angle ) * speed * 0.5F;
+                        particle.speedZ = effectRandom.get( 10.0F, 60.0F );
+                        particle.gravity = 110;
+                        particle.drag = 4.5F;
+                        particle.maxLife = effectRandom.get( 0.25F, 0.6F );
+                        particle.life = particle.maxLife;
+                        particle.start = makeColor( 178, 160, 132 );
+                        particle.end = makeColor( 84, 74, 62 );
+                        particle.size = i % 3 == 0 ? 3 : 2;
+                        particle.kind = ParticleKind::DUST;
+                        particles.push_back( particle );
+                    }
+                }
+            }
             if ( visual.spawnTime >= 0 ) {
                 visual.spawnTime += deltaTime;
                 if ( visual.spawnTime > 320 ) {
@@ -4070,7 +4426,7 @@ namespace Dungeon
             return 0;
         }
         // The hero is always on the screen so he looks better than others.
-        const float limit = visual.actor.id == heroId ? 0.32F : ( hasInside( visual.body->getMatterKind() ) ? 0.56F : 0.42F );
+        const float limit = visual.actor.id == heroId ? 0.28F : ( hasInside( visual.body->getMatterKind() ) ? 0.56F : 0.42F );
         const float lost = 1.0F - static_cast<float>( std::clamp( visual.hp, 0, visual.maxHp ) ) / static_cast<float>( visual.maxHp );
         return static_cast<int32_t>( static_cast<float>( visual.body->getSolidCount() ) * limit * std::pow( lost, 0.85F ) );
     }
@@ -4087,7 +4443,7 @@ namespace Dungeon
 
         // Even a small wound of a big creature has to be visible, but the body must not disappear before the end.
         const int32_t minimum = visual.actor.id == heroId ? 9 : 14;
-        const int32_t limit = body.getSolidCount() * ( visual.actor.id == heroId ? 36 : ( hasInside( body.getMatterKind() ) ? 62 : 48 ) ) / 100;
+        const int32_t limit = body.getSolidCount() * ( visual.actor.id == heroId ? 32 : ( hasInside( body.getMatterKind() ) ? 62 : 48 ) ) / 100;
         const int32_t target = std::min( std::max( getLostTarget( visual ), body.getLostCount() + minimum ), limit );
 
         const float bodyWidth = static_cast<float>( std::min( images.width, 120 ) );
@@ -4332,7 +4688,8 @@ namespace Dungeon
         }
 
         const float solidCount = static_cast<float>( visual.body->getSolidCount() );
-        cutChunks( visual, pose, isFree, places, std::clamp( solidCount / ( visual.isShattered || visual.isBlasted ? 110.0F : 330.0F ), 3.0F, 20.0F ) );
+        const bool isTorn = ( visual.isShattered || visual.isBlasted ) && visual.actor.id != heroId;
+        cutChunks( visual, pose, isFree, places, std::clamp( solidCount / ( isTorn ? 110.0F : 330.0F ), 3.0F, 20.0F ) );
 
         std::vector<fheroes2::Point> lost;
         for ( const int32_t place : places ) {
@@ -5075,13 +5432,19 @@ namespace Dungeon
 
         // The camera looks forward while the hero walks. This shift changes slowly.
         const bool isWalking = hero != nullptr && !hero->path.empty();
+        double directionX = isWalking ? world.hero.facing.x : 0;
+        double directionY = isWalking ? world.hero.facing.y : 0;
+        if ( isHeroFree ) {
+            directionX = std::clamp( static_cast<double>( heroSpeedX ) * stepDuration / tileSize, -1.0, 1.0 );
+            directionY = std::clamp( static_cast<double>( heroSpeedY ) * stepDuration / tileSize, -1.0, 1.0 );
+        }
         const double lookSpeed = 1.0 - std::exp( -deltaTime / 420.0 );
-        lookX += ( ( isWalking ? world.hero.facing.x * 30.0 : 0.0 ) - lookX ) * lookSpeed;
-        lookY += ( ( isWalking ? world.hero.facing.y * 22.0 : 0.0 ) - lookY ) * lookSpeed;
+        lookX += ( directionX * 30.0 - lookX ) * lookSpeed;
+        lookY += ( directionY * 22.0 - lookY ) * lookSpeed;
 
         // A critically damped spring: the exact solution does not depend on the frame rate and never goes too far.
         const auto follow = [deltaTime]( double & position, double & speed, const double target ) {
-            constexpr double stiffness{ 1.0 / 95.0 };
+            constexpr double stiffness{ 1.0 / 62.0 };
             const double difference = position - target;
             const double change = ( speed + stiffness * difference ) * deltaTime;
             const double decay = std::exp( -stiffness * deltaTime );
@@ -5652,10 +6015,16 @@ namespace Dungeon
             return first + ( second - first ) * partY;
         };
 
-        const float clear = 1 - ( 1 - get( fogClear ) ) * part;
+        const float opacity = 1 - get( fogClear );
+        if ( opacity < 0.004F ) {
+            return color;
+        }
+        // Nobody disappears in the fog completely.
+        const float power = std::min( part, 0.75F / opacity );
+        const float clear = 1 - opacity * power;
         return ( color & 0xFF000000U )
-               | ( toColor( { static_cast<float>( getRed( color ) ) * clear + get( fogRed ) * part, static_cast<float>( getGreen( color ) ) * clear + get( fogGreen ) * part,
-                              static_cast<float>( getBlue( color ) ) * clear + get( fogBlue ) * part } )
+               | ( toColor( { static_cast<float>( getRed( color ) ) * clear + get( fogRed ) * power, static_cast<float>( getGreen( color ) ) * clear + get( fogGreen ) * power,
+                              static_cast<float>( getBlue( color ) ) * clear + get( fogBlue ) * power } )
                    & 0xFFFFFFU );
     }
 
@@ -7105,7 +7474,7 @@ namespace Dungeon
         }
     }
 
-    Color getTraitColor( const Trait trait )
+    static Color getTraitColor( const Trait trait )
     {
         switch ( trait ) {
         case Trait::EXPLOSIVE:
@@ -7140,7 +7509,8 @@ namespace Dungeon
         // The number of the frame in the walking animation.
         int32_t moveIndex = -1;
         if ( !isDead && !isFrozen && visual.frames == nullptr && !images.move.empty() ) {
-            const bool isMoving = !visual.path.empty() && visual.path.front().kind < ( images.isShapeshifter ? 0 : 2 );
+            const bool isMoving
+                = ( visual.isStriding && !images.isShapeshifter ) || ( !visual.path.empty() && visual.path.front().kind < ( images.isShapeshifter ? 0 : 2 ) );
             const bool isJumping = !visual.path.empty() && visual.path.front().kind == 1;
             const int32_t count = static_cast<int32_t>( images.move.size() );
 
@@ -7209,7 +7579,7 @@ namespace Dungeon
                 jump += std::sin( progress * static_cast<float>( pi ) ) * ( point.kind == 1 ? 16.0F : 5.0F );
             }
         }
-        else if ( !isDead && !isFrozen ) {
+        else if ( !isDead && !isFrozen && !visual.isStriding ) {
             // Breathing.
             const float speed = visual.actor.isAwake || visual.actor.id == heroId ? 0.0058F : 0.0024F;
             // It starts smoothly after every stop.
@@ -7282,13 +7652,20 @@ namespace Dungeon
             y += visual.shiftY;
         }
 
+        if ( visual.dropTime >= 0 ) {
+            const float part = static_cast<float>( visual.dropTime / dropDuration );
+            jump += 170 * ( 1 - part * part );
+            style.scaleY *= 1.10F;
+            style.scaleX *= 0.94F;
+        }
+
         // Trembling before an attack.
         if ( !isDead && visual.windup > 0 ) {
             x += std::sin( static_cast<float>( time ) * 0.045F ) * 0.8F * visual.windup;
         }
 
         style.isFlipped = isDead || !visual.isTurnReady ? visual.isLookingLeft : visual.turn < 0;
-        style.minLight = visual.actor.id == heroId ? 0.55F : 0.40F;
+        style.minLight = ( visual.actor.id == heroId ? 0.55F : 0.40F ) * getMomentLight( visual.x, visual.y );
         style.lightY = visual.y + 9;
 
         if ( visual.spawnTime >= 0 ) {
@@ -7358,7 +7735,8 @@ namespace Dungeon
         style.bodyX = offset;
         style.bodyY = sprite.y();
         style.feetRow = -sprite.y();
-        style.fog = visual.actor.isFlying ? 0.8F : 1.0F;
+        // It is stronger than on the floor, otherwise it looks like the creature stands in front of the fog.
+        style.fog = visual.actor.isFlying ? 1.4F : 1.7F;
 
         pose.sprite = &sprite;
         pose.x = static_cast<double>( x + offsetX * style.scaleX );
@@ -7524,7 +7902,7 @@ namespace Dungeon
 
         SpriteStyle style;
         style.lightY = static_cast<float>( y ) + 6;
-        style.fog = 0.8F;
+        style.fog = 1.2F;
         style.minLight = 0.75F;
         style.outline = makeColor( 10, 6, 8 );
         style.outlinePower = 256;
@@ -7603,7 +7981,7 @@ namespace Dungeon
 
         SpriteStyle style;
         style.lightY = static_cast<float>( y ) + 6;
-        style.fog = 0.8F;
+        style.fog = 1.2F;
         style.minLight = 0.5F;
         style.outline = makeColor( 10, 6, 8 );
         style.outlinePower = 256;
@@ -7629,7 +8007,7 @@ namespace Dungeon
 
         SpriteStyle style;
         style.lightY = static_cast<float>( y ) + 6;
-        style.fog = 0.8F;
+        style.fog = 1.2F;
         style.minLight = 0.7F;
         style.outline = makeColor( 10, 6, 8 );
         style.outlinePower = 256;
@@ -8191,6 +8569,8 @@ namespace Dungeon
         Data & data = *_data;
 
         data.freezeTime = 0;
+        // The player is not going to wait.
+        data.deathMoment.isSlow = data.deathMoment.isHero;
 
         // Nothing can be lost. The world has already changed, so it is too early to compare it with the picture: those who died in this turn must fall apart first.
         data.isSynchronized = true;
@@ -8251,9 +8631,77 @@ namespace Dungeon
         _data->playEverything();
     }
 
-    void View::setNextStepTime( const double time )
+    void View::setHeroMotion( const float x, const float y, const float speedX, const float speedY )
     {
-        _data->nextStepTime = time;
+        Visual * hero = _data->getVisual( heroId );
+        if ( hero == nullptr ) {
+            return;
+        }
+
+        if ( !_data->isHeroFree ) {
+            _data->isHeroFree = true;
+            hero->isStriding = false;
+            hero->path.clear();
+            hero->speed = 0;
+        }
+        hero->x = x;
+        hero->y = y;
+        hero->toX = x;
+        hero->toY = y;
+        _data->heroSpeedX = speedX;
+        _data->heroSpeedY = speedY;
+    }
+
+    void View::stopHeroMotion()
+    {
+        _data->stopHeroMotion();
+    }
+
+    bool View::isHeroMoving() const
+    {
+        const Data & data = *_data;
+        const Visual * hero = data.getVisual( heroId );
+        if ( hero != nullptr && !hero->path.empty() ) {
+            // The player does not have to wait for the last part of a usual step.
+            const Pos & tile = data.world.hero.pos;
+            constexpr float half{ static_cast<float>( tileSize ) / 2 + 2 };
+            const bool isInside = std::fabs( hero->x - Data::getCenterX( tile ) ) <= half && std::fabs( hero->y - Data::getCenterY( tile ) ) <= half;
+            if ( !isInside || hero->path.size() > 1 || hero->path.front().kind != 0 ) {
+                return true;
+            }
+        }
+
+        const auto isMove
+            = [&data]( const Event & event ) { return event.type == EventType::MOVE && event.actorId == heroId && ( event.value != 0 || !data.isHeroFree ); };
+        return std::any_of( data.queue.begin() + static_cast<ptrdiff_t>( std::min( data.queuePosition, data.queue.size() ) ), data.queue.end(), isMove )
+               || std::any_of( data.delayedEvents.begin(), data.delayedEvents.end(), isMove );
+    }
+
+    fheroes2::PointBase2D<float> View::getHeroPlace() const
+    {
+        const Visual * hero = _data->getVisual( heroId );
+        if ( hero == nullptr ) {
+            return { Data::getCenterX( _data->world.hero.pos ), Data::getCenterY( _data->world.hero.pos ) };
+        }
+        return { hero->x, hero->y };
+    }
+
+    void View::waveWeapon( const Pos & direction )
+    {
+        Visual * hero = _data->getVisual( heroId );
+        if ( hero == nullptr || hero->deathTime >= 0 ) {
+            return;
+        }
+
+        Event event;
+        event.type = EventType::ATTACK;
+        event.actorId = heroId;
+        event.from = _data->world.hero.pos;
+        event.to = event.from + direction;
+        event.flag = _data->world.stats.shootingRange > 1;
+        _data->timeScale = 1;
+        _data->startStrike( *hero, event );
+        playEventSound( event, _data->world );
     }
 
     class View::Data::ScreenPainter final : public EffectPainter
@@ -8310,12 +8758,10 @@ namespace Dungeon
             data.haze.resize( sceneWidth, sceneHeight );
         }
 
-        // The death of a boss is shown slowly.
+        // The most important deaths are shown slowly.
         double time = std::max( deltaTime, 0.0 );
-        if ( data.slowTime > 0 ) {
-            data.slowTime -= time;
-            time *= 0.35;
-        }
+        data.updateMoment( time );
+        time *= data.getMomentSpeed();
 
         data.time += time;
 
@@ -8339,6 +8785,7 @@ namespace Dungeon
         data.prepareTiles();
         data.collectLights();
         data.updateLight();
+        data.applyMomentLight();
         data.updateFog( time );
         data.drawTiles();
         data.drawShadows();
@@ -8357,6 +8804,7 @@ namespace Dungeon
         data.drawMotes();
         data.powerEffects.drawAir( painter );
         data.drawSigns();
+        data.drawTrophy();
         data.drawPrices();
         data.drawLabels();
     }
