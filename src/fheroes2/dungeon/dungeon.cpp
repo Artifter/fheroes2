@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -30,6 +31,7 @@
 #include "cursor.h"
 #include "dungeon_canvas.h"
 #include "dungeon_menu.h"
+#include "dungeon_save.h"
 #include "dungeon_view.h"
 #include "dungeon_world.h"
 #include "image.h"
@@ -38,6 +40,7 @@
 #include "rand.h"
 #include "screen.h"
 #include "timing.h"
+#include "translations.h"
 
 namespace
 {
@@ -102,12 +105,15 @@ namespace
     class Run
     {
     public:
-        explicit Run( const HeroType heroType )
-            : _world( heroType, Rand::CurrentThreadRandomDevice()() )
+        explicit Run( SavedRun & savedRun )
+            : _savedRun( savedRun )
+            , _world( savedRun.getWorld() )
             , _view( _world )
             , _hud( _world )
         {
             _processEvents();
+            // A continued run starts in the middle of a floor, so there is no event about it.
+            playFloorMusic( _world );
         }
 
         RunResult play()
@@ -201,7 +207,8 @@ namespace
         }
 
     private:
-        World _world;
+        SavedRun & _savedRun;
+        World & _world;
         View _view;
         Hud _hud;
 
@@ -212,7 +219,7 @@ namespace
 
         void _act( const Action & action )
         {
-            _world.act( action );
+            _savedRun.act( action );
             _processEvents();
         }
 
@@ -352,24 +359,53 @@ namespace
             mergeCanvas();
         }
     };
+
+    std::unique_ptr<SavedRun> startRun( const HeroType heroType )
+    {
+        RunSetup setup;
+        setup.heroType = heroType;
+        setup.seed = Rand::CurrentThreadRandomDevice()();
+
+        return std::make_unique<SavedRun>( setup );
+    }
 }
 
 void Dungeon::play()
 {
     Cursor::Get().SetThemes( Cursor::POINTER );
 
-    std::optional<HeroType> heroType = showHeroSelection();
+    SavedRun::LoadResult loadResult = SavedRun::LoadResult::NOTHING;
+    std::unique_ptr<SavedRun> savedRun = SavedRun::load( loadResult );
 
-    while ( heroType ) {
-        Run run( *heroType );
-        const RunResult result = run.play();
+    std::string notice;
+    if ( loadResult == SavedRun::LoadResult::UNUSABLE ) {
+        notice = _( "The saved run belongs to another version of the game." );
+    }
 
-        if ( result == RunResult::QUIT ) {
-            break;
+    while ( true ) {
+        const StartChoice choice = showHeroSelection( savedRun ? &savedRun->getWorld() : nullptr, notice );
+        notice.clear();
+
+        if ( choice.type == StartType::QUIT ) {
+            return;
         }
 
-        if ( result == RunResult::CHOOSE_HERO ) {
-            heroType = showHeroSelection();
+        if ( choice.type == StartType::NEW_RUN ) {
+            savedRun = startRun( choice.heroType );
+        }
+
+        RunResult result = Run( *savedRun ).play();
+        while ( result == RunResult::RESTART ) {
+            savedRun = startRun( savedRun->getSetup().heroType );
+            result = Run( *savedRun ).play();
+        }
+
+        if ( result == RunResult::QUIT ) {
+            return;
+        }
+
+        if ( savedRun->getWorld().state != RunState::PLAYING ) {
+            savedRun.reset();
         }
     }
 }
