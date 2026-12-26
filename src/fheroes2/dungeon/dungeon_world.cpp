@@ -1406,6 +1406,13 @@ namespace Dungeon
             }
         }
 
+        for ( size_t i = 0; i < items.size(); ++i ) {
+            const ItemInfo & item = getItem( items[i].itemId );
+            if ( item.onAttackReady != nullptr ) {
+                item.onAttackReady( *this, items[i], attack );
+            }
+        }
+
         return attack;
     }
 

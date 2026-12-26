@@ -56,6 +56,8 @@ namespace Dungeon
         void ( *onStep )( World & world, OwnedItem & item, const Pos & from ){ nullptr };
         // Changes the attack before it happens.
         void ( *onAttack )( World & world, OwnedItem & item, Attack & attack ){ nullptr };
+        // After all other items have changed the attack, for those who multiply the damage. The order of items must not be important.
+        void ( *onAttackReady )( World & world, OwnedItem & item, Attack & attack ){ nullptr };
         // The hero (or an effect caused by him) has hurt the target. Check damage.depth to avoid endless chains.
         void ( *onHit )( World & world, OwnedItem & item, Actor & target, const Damage & damage ){ nullptr };
         void ( *onKill )( World & world, OwnedItem & item, const Actor & target, const Damage & damage ){ nullptr };
