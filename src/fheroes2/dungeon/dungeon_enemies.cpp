@@ -910,15 +910,44 @@ namespace
         planMelee( world, self, previous );
     }
 
-    // Mummy: slow, hits everyone next to it and curses. The cursed hero gets 1 more damage from every blow.
+    // Mummy: throws its bandages along a line and pulls to itself the one who was caught. The cursed hero gets 1 more damage from every blow.
+    constexpr int32_t bandageLength{ 3 };
+
     void performMummy( World & world, Actor & self, const Intent & intent )
     {
         if ( intent.type == IntentType::MOVE ) {
             walk( world, self, intent );
             self.timer = 1;
+            return;
         }
-        else if ( intent.type == IntentType::ATTACK ) {
-            swing( world, self, intent, 1, { Element::PHYSICAL, 0, Status::MARK, self.isElite ? 14 : 8 } );
+
+        if ( intent.type != IntentType::ATTACK || intent.tiles.empty() ) {
+            return;
+        }
+
+        const Pos direction = getDirection( self.pos, intent.tiles.front() );
+
+        Actor * target = nullptr;
+        for ( const Pos & pos : intent.tiles ) {
+            target = world.getActorAt( pos );
+            if ( target != nullptr ) {
+                break;
+            }
+        }
+
+        self.timer = 2;
+        addEffect( world, EventType::ATTACK, self, intent.tiles.front() );
+        addEffect( world, EventType::PROJECTILE, self, target == nullptr ? intent.tiles.back() : target->pos, static_cast<int32_t>( Projectile::BONE ) );
+
+        if ( target == nullptr || !hitActor( world, self, *target, intent.damage, direction, { Element::PHYSICAL, 0, Status::MARK, self.isElite ? 14 : 8 } ) ) {
+            return;
+        }
+
+        self.timer = 1;
+
+        // The one who has dodged is not cursed.
+        for ( int32_t i = getDistance( self.pos, target->pos ); i > 1 && target->isAlive() && target->has( Status::MARK ); --i ) {
+            pushTarget( world, *target, direction * -1, 1 );
         }
     }
 
@@ -927,19 +956,18 @@ namespace
         const Actor * foe = findFoe( world, self );
         if ( foe == nullptr ) {
             announceIdle( self );
+            return;
         }
-        else if ( getDistance( self.pos, foe->pos ) == 1 ) {
-            std::vector<Pos> tiles;
-            for ( const Pos & direction : directions4 ) {
-                if ( !world.isOpaque( self.pos + direction ) ) {
-                    tiles.push_back( self.pos + direction );
-                }
+
+        if ( isAligned( world, self.pos, foe->pos, bandageLength, self ) ) {
+            std::vector<Pos> tiles = getLine( world, self.pos, getDirection( self.pos, foe->pos ), bandageLength );
+            if ( isFairShot( world, self, *foe, tiles ) ) {
+                announceAttack( world, self, std::move( tiles ), foe->pos, self.damage );
+                return;
             }
-            announceAttack( world, self, std::move( tiles ), foe->pos, self.damage );
         }
-        else {
-            approach( world, self, foe->pos );
-        }
+
+        approachLine( world, self, foe->pos, 1, bandageLength );
     }
 
     // Lich: stands still and throws clouds with the size of 3x3 tiles.
@@ -1151,32 +1179,55 @@ namespace
         }
     }
 
-    // Wolf: looks for a straight way to the hero, crouches and dashes. The champion needs less rest.
+    // Wolf: looks for a straight way to the hero, crouches and dashes. If it misses, it turns around and dashes back. The phase is 1 before the second dash.
+    constexpr int32_t wolfRange{ 4 };
+
     void performWolf( World & world, Actor & self, const Intent & intent )
     {
         if ( intent.type == IntentType::MOVE ) {
             walk( world, self, intent );
         }
         else if ( intent.type == IntentType::ATTACK ) {
-            const DashResult result = dash( world, self, intent, {} );
-            self.timer = ( self.isElite || result == DashResult::HIT ) ? 1 : 2;
+            const bool isHit = dash( world, self, intent, {} ) == DashResult::HIT;
+
+            self.phase = ( isHit || self.phase == 1 ) ? 0 : 1;
+            self.timer = self.phase == 1 ? 0 : ( isHit ? 1 : 3 );
+            if ( self.isElite && self.timer > 1 ) {
+                --self.timer;
+            }
         }
     }
 
     void planWolf( World & world, Actor & self, const Intent & /* previous */ )
     {
-        constexpr int32_t range{ 4 };
-
         const Actor * foe = findFoe( world, self );
         if ( foe == nullptr ) {
             announceIdle( self );
+            return;
         }
-        else if ( isAligned( world, self.pos, foe->pos, range, self )
-                  && isFairShot( world, self, *foe, getLine( world, self.pos, getDirection( self.pos, foe->pos ), range ) ) ) {
-            announceAttack( world, self, getLine( world, self.pos, getDirection( self.pos, foe->pos ), range ), foe->pos, self.damage );
+
+        if ( self.phase == 1 ) {
+            std::vector<Pos> tiles = getLine( world, self.pos, self.facing * -1, wolfRange );
+            const bool isClose = std::any_of( tiles.begin(), tiles.end(), [foe]( const Pos & pos ) { return getDistance( pos, foe->pos ) <= 1; } );
+
+            if ( isClose && isFairShot( world, self, *foe, tiles ) ) {
+                const Pos end = tiles.back();
+                announceAttack( world, self, std::move( tiles ), end, self.damage );
+            }
+            else {
+                self.phase = 0;
+                self.timer = 1;
+                announceIdle( self );
+            }
+            return;
+        }
+
+        if ( isAligned( world, self.pos, foe->pos, wolfRange, self )
+             && isFairShot( world, self, *foe, getLine( world, self.pos, getDirection( self.pos, foe->pos ), wolfRange ) ) ) {
+            announceAttack( world, self, getLine( world, self.pos, getDirection( self.pos, foe->pos ), wolfRange ), foe->pos, self.damage );
         }
         else {
-            approachLine( world, self, foe->pos, 1, range );
+            approachLine( world, self, foe->pos, 1, wolfRange );
         }
     }
 
@@ -1634,13 +1685,48 @@ namespace
         }
     }
 
+    // Water conducts lightning: everybody who stands in the same pool is hit.
+    void addWetTiles( const World & world, std::vector<Pos> & tiles )
+    {
+        constexpr size_t maxCount{ 60 };
+
+        std::vector<Pos> pool;
+        for ( const Pos & pos : tiles ) {
+            if ( world.floor.at( pos ).type == TileType::WATER ) {
+                pool.push_back( pos );
+            }
+        }
+
+        for ( size_t i = 0; i < pool.size() && tiles.size() < maxCount; ++i ) {
+            const Pos current = pool[i];
+            for ( const Pos & direction : directions4 ) {
+                const Pos next = current + direction;
+                if ( world.floor.at( next ).type == TileType::WATER && !contains( tiles, next ) ) {
+                    pool.push_back( next );
+                    tiles.push_back( next );
+                }
+            }
+        }
+    }
+
+    // The first 'lineCount' tiles are a cross, all others are wet.
+    void addStorm( World & world, const Actor & self, const std::vector<Pos> & tiles, const int32_t lineCount )
+    {
+        const auto wet = tiles.begin() + std::min<ptrdiff_t>( std::max( lineCount, 0 ), static_cast<ptrdiff_t>( tiles.size() ) );
+
+        addLightning( world, self, { tiles.begin(), wet } );
+        if ( wet != tiles.end() ) {
+            addEffect( world, EventType::EXPLOSION, self, *wet, 1, Element::LIGHTNING, { wet, tiles.end() } );
+        }
+    }
+
     void performAirElemental( World & world, Actor & self, const Intent & intent )
     {
         if ( intent.type == IntentType::MOVE && !intent.tiles.empty() ) {
             world.teleport( self, intent.tiles.back() );
         }
         else if ( intent.type == IntentType::ATTACK ) {
-            addLightning( world, self, intent.tiles );
+            addStorm( world, self, intent.tiles, self.memory.x );
             swing( world, self, intent, 1, { Element::LIGHTNING, 0, Status::COUNT, 0 } );
         }
     }
@@ -1656,6 +1742,8 @@ namespace
         }
 
         std::vector<Pos> tiles = getCross( world, self.pos, length, false );
+        self.memory.x = static_cast<int32_t>( tiles.size() );
+        addWetTiles( world, tiles );
         if ( isAligned( world, self.pos, foe->pos, length, self ) && isFairShot( world, self, *foe, tiles ) ) {
             announceAttack( world, self, std::move( tiles ), foe->pos, self.damage );
             return;
@@ -1680,14 +1768,28 @@ namespace
         planMelee( world, self, previous );
     }
 
-    // Minotaur: runs after the hero and hits everything around.
+    // Minotaur: becomes a whirlwind which follows the hero for several turns, then it is dizzy. The phase is the number of whirls, 'memory' is the next place.
+    constexpr int32_t whirlCount{ 3 };
+
     void performMinotaur( World & world, Actor & self, const Intent & intent )
     {
         if ( intent.type == IntentType::MOVE ) {
             walk( world, self, intent );
         }
         else if ( intent.type == IntentType::ATTACK ) {
-            swing( world, self, intent, self.isElite ? 1 : 2 );
+            if ( self.memory != self.pos ) {
+                world.moveActor( self, self.memory, 1 );
+            }
+
+            swing( world, self, intent, 0 );
+            self.timer = 0;
+
+            if ( ++self.phase >= whirlCount && self.isAlive() ) {
+                self.phase = 0;
+                world.addFloatingText( self.pos, _( "Dizzy!" ) );
+                // The current turn is also counted.
+                world.addStatus( self, Status::STUN, self.isElite ? 2 : 3 );
+            }
         }
     }
 
@@ -1695,14 +1797,37 @@ namespace
     {
         const Actor * foe = findFoe( world, self );
         if ( foe == nullptr ) {
+            self.phase = 0;
             announceIdle( self );
+            return;
         }
-        else if ( getDistance( self.pos, foe->pos ) == 1 ) {
+
+        if ( self.phase == 0 ) {
+            if ( getDistance( self.pos, foe->pos ) > 1 ) {
+                approach( world, self, foe->pos );
+                return;
+            }
+
+            self.memory = self.pos;
             announceAttack( world, self, getRing( world, self.pos, 1 ), foe->pos, self.damage );
+            return;
         }
-        else {
-            approach( world, self, foe->pos );
+
+        const Pos step = getDistance( self.pos, foe->pos ) > 1 ? findStep( world, self, foe->pos ) : Pos{};
+        self.memory = self.pos + step;
+
+        std::vector<Pos> tiles = getSquare( world, self.memory );
+        tiles.erase( std::remove( tiles.begin(), tiles.end(), self.pos ), tiles.end() );
+
+        if ( foe->id == heroId && !canHeroEscape( world, tiles, 1, &self ) ) {
+            // There must be a way out, so it loses its balance earlier.
+            self.phase = 0;
+            self.timer = 2;
+            announceIdle( self );
+            return;
         }
+
+        announceAttack( world, self, std::move( tiles ), foe->pos, self.damage );
     }
 
     // Medusa: her look goes along a line and turns to stone everyone who looks back.
@@ -2390,8 +2515,9 @@ namespace
                              { performVampire, planVampire, Role::HUNTER, 2 } };
         entries[VAMPIRE].info.isFlying = true;
 
-        entries[MUMMY] = { makeInfo( Monster::MUMMY, gettext_noop( "Mummy" ), gettext_noop( "Hits all sides at once. Its curse makes every blow more painful." ),
-                                     Theme::CRYPT, 4, 5, 1, 4 ),
+        entries[MUMMY] = { makeInfo( Monster::MUMMY, gettext_noop( "Mummy" ),
+                                     gettext_noop( "Throws its bandages three tiles ahead and pulls you close. Its curse makes every blow more painful." ), Theme::CRYPT,
+                                     4, 5, 1, 4 ),
                            { performMummy, planMummy, Role::TANK, 2 } };
 
         entries[LICH] = { makeInfo( Monster::LICH, gettext_noop( "Lich" ), gettext_noop( "Throws clouds of death from afar and then rests for two turns. Get close." ),
@@ -2412,9 +2538,10 @@ namespace
                                    Theme::WARRENS, 3, 4, 2, 3 ),
                          { performOrc, planOrc, Role::SHOOTER, 3 } };
 
-        entries[WOLF] = { makeInfo( Monster::WOLF, gettext_noop( "Wolf" ), gettext_noop( "Crouches and dashes along a line. Step aside and hit it when it lands." ),
-                                    Theme::WARRENS, 3, 4, 2, 3 ),
-                          { performWolf, planWolf, Role::HUNTER, 3 } };
+        entries[WOLF]
+            = { makeInfo( Monster::WOLF, gettext_noop( "Wolf" ),
+                          gettext_noop( "Dashes along a line, then turns around and dashes back. Do not return to the line too early." ), Theme::WARRENS, 3, 4, 2, 3 ),
+                { performWolf, planWolf, Role::HUNTER, 3 } };
 
         entries[BOAR] = { makeInfo( Monster::BOAR, gettext_noop( "Boar" ), gettext_noop( "Charges until something stops it. A wall stuns it, a chasm kills it." ),
                                     Theme::WARRENS, 3, 6, 2, 3 ),
@@ -2459,13 +2586,14 @@ namespace
 
         entries[AIR_ELEMENTAL]
             = { makeInfo( Monster::AIR_ELEMENT, gettext_noop( "Air Elemental" ),
-                          gettext_noop( "Appears on your line and strikes with a cross of lightning. Stand diagonally." ), Theme::FURNACE, 4, 7, 2, 5 ),
+                          gettext_noop( "Appears on your line and strikes with a cross of lightning. Stand diagonally, but not in water." ), Theme::FURNACE, 4, 7, 2, 5 ),
                 { performAirElemental, planAirElemental, Role::SHOOTER, 5 } };
         entries[AIR_ELEMENTAL].info.isFlying = true;
 
-        entries[MINOTAUR] = { makeInfo( Monster::MINOTAUR, gettext_noop( "Minotaur" ),
-                                        gettext_noop( "Runs after you and spins with its axe. Step back when it raises the axe." ), Theme::FURNACE, 6, 15, 4, 8 ),
-                              { performMinotaur, planMinotaur, Role::TANK, 6 } };
+        entries[MINOTAUR]
+            = { makeInfo( Monster::MINOTAUR, gettext_noop( "Minotaur" ),
+                          gettext_noop( "A whirlwind that follows you for three turns. Retreat, then hit it while it is dizzy." ), Theme::FURNACE, 6, 15, 4, 8 ),
+                { performMinotaur, planMinotaur, Role::TANK, 6 } };
 
         entries[MEDUSA] = { makeInfo( Monster::MEDUSA, gettext_noop( "Medusa" ),
                                       gettext_noop( "Turns you to stone if you are on her line and look at her. Leave or look away." ), Theme::FURNACE, 4, 8, 1, 5 ),
