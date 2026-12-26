@@ -6281,8 +6281,29 @@ namespace Dungeon
             break;
         }
         case FixtureType::FORGE:
-            style.minLight = 0.9F;
-            drawCentered( Assets::getImage( ICN::OBJNMUL2, 27 ), 1.5F, 4 );
+            // A pot with liquid metal.
+            for ( int32_t dy = -22; dy <= 15; ++dy ) {
+                for ( int32_t dx = -20; dx <= 20; ++dx ) {
+                    const int32_t rim = dx * dx + ( dy + 14 ) * ( dy + 14 ) * 6;
+                    const int32_t body = dx * dx + ( dy + 2 ) * ( dy + 2 ) * 3 / 2;
+                    Color color = 0;
+                    if ( rim < 270 ) {
+                        const float noise = getSmoothNoise( static_cast<float>( dx + 40 ) / 5, static_cast<float>( dy + 40 + time * 0.012 ) / 3, 512, 5 );
+                        color = blend( makeColor( 220, 60, 10 ), makeColor( 255, 240, 130 ), static_cast<uint32_t>( noise * 256 ) );
+                    }
+                    else if ( rim < 400 ) {
+                        color = dy < -14 ? makeColor( 128, 124, 134 ) : makeColor( 82, 78, 88 );
+                    }
+                    else if ( dy > -14 && body < 400 ) {
+                        color = body > 340 ? makeColor( 14, 10, 14 )
+                                           : ( dx < -8 ? makeColor( 74, 70, 80 ) : ( dy > 6 ? makeColor( 96, 46, 24 ) : makeColor( 44, 40, 50 ) ) );
+                    }
+                    else {
+                        continue;
+                    }
+                    drawBlock( x + dx, y + dy, 1, 1, color );
+                }
+            }
             break;
         case FixtureType::POWDER_KEG:
             drawKeg( fixture.pos, false );
