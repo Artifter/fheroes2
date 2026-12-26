@@ -4473,7 +4473,8 @@ namespace Dungeon
         const CreatureImages & images = getCreatureImages( visual.actor.monsterId );
         const size_t direction = std::fabs( dy ) > std::fabs( dx ) * 1.2F ? ( dy < 0 ? 0 : 2 ) : 1;
 
-        if ( std::fabs( dx ) > 1 ) {
+        // The hero does not always stand in the middle of his tile, but he must not turn around because of that.
+        if ( std::fabs( dx ) > std::max( std::fabs( dy ) * 0.6F, 1.0F ) ) {
             visual.isLookingLeft = dx < 0;
         }
 
