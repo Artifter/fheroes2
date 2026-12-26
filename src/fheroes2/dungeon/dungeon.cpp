@@ -368,7 +368,7 @@ namespace
 
         void _draw( const double deltaTime )
         {
-            _view.draw( fheroes2::Display::instance(), getCanvasScale(), deltaTime );
+            _view.draw( getFrame(), getCanvasScale(), deltaTime );
 
             grabScreen();
             _hud.draw( getCanvas(), deltaTime, _view.getTileAt( LocalEvent::Get().getMouseCursorPos() ) );

@@ -22,6 +22,7 @@
 
 #include <cstdint>
 
+#include "dungeon_view.h"
 #include "image.h"
 #include "math_base.h"
 
@@ -49,10 +50,13 @@ namespace Dungeon
     // Shows the canvas on the screen.
     void showCanvas();
 
+    // The picture in true colors which is under the canvas. It has the size of the screen. It must be drawn again before every mergeCanvas().
+    Frame & getFrame();
+
     // Copies the current content of the screen to the canvas. Everything that is drawn on the canvas after this call is shown above the screen by mergeCanvas().
     void grabScreen();
 
-    // Shows only those pixels of the canvas which were changed after grabScreen().
+    // Shows the frame and only those pixels of the canvas which were changed after grabScreen().
     void mergeCanvas();
 
     // The position of the mouse cursor on the canvas.

@@ -36,6 +36,7 @@
 #include "battle_animation.h"
 #include "dungeon_effects.h"
 #include "dungeon_enemies.h"
+#include "dungeon_ground.h"
 #include "dungeon_items.h"
 #include "dungeon_map_rooms.h"
 #include "dungeon_menu.h"
@@ -49,11 +50,11 @@
 #include "translations.h"
 #include "ui_text.h"
 
-// The whole picture is made in true colors and is converted to the palette of the game only at the very end, with an ordered dithering. It makes possible to have
-// real light: every pixel of the scene is multiplied by the color of the light, and the floor and walls have relief which reacts to the direction to the flame.
+// The whole picture is made in true colors. Creatures and things have big pixels, but the floor and walls are drawn in the real resolution of the screen: they are
+// multiplied by the color of the light, and they have relief which reacts to the direction to the flame. Fog takes the light too.
 //
-// Order of drawing: stone (prepared in advance) -> water, spikes, shadows -> light -> marks of attacks -> things and creatures (each has its own light) from top to
-// bottom -> flames, projectiles and particles -> conversion to the palette -> texts.
+// Order of drawing: stone (prepared in advance), water, stains -> light -> shadows and glow -> fog -> marks of attacks, spikes, flames -> things and creatures (each
+// has its own light, their feet are in the fog) from top to bottom -> flames, projectiles and particles -> texts.
 namespace Dungeon
 {
     namespace
@@ -61,29 +62,29 @@ namespace Dungeon
         constexpr int32_t tileSize{ 48 };
         // Walls are seen from above and from the front: the dark top is moved up by 'wallLift' pixels, the front face takes the rest of the tile.
         constexpr int32_t wallLift{ 14 };
-        constexpr int32_t wallFaceTop{ 10 };
-        constexpr int32_t wallFaceHeight{ tileSize - wallFaceTop };
 
         // The light is calculated for every 8th pixel and is interpolated between them.
         constexpr int32_t lightShift{ 3 };
         constexpr int32_t lightStep{ 1 << lightShift };
 
-        // The number of tiles in the repeated pattern of stones.
-        constexpr int32_t patternTiles{ 8 };
-        constexpr int32_t patternSize{ patternTiles * tileSize };
+        // The same for the fog.
+        constexpr int32_t fogShift{ 2 };
+        constexpr int32_t fogStep{ 1 << fogShift };
+        // The fog is thinner above the floor: this is the height where only a half of it is left.
+        constexpr float fogHeight{ 90 };
 
         constexpr double pi{ 3.14159265358979 };
 
         // ------------------------------------------------------------ Colors
 
-        // Colors are 0xNNRRGGBB where NN is the slope of the surface: 4 bits for horizontal and 4 bits for vertical directions, 8 means flat.
+        // Colors are 0xAARRGGBB. The highest byte is important only for layers of the floor, see cover().
         using Color = uint32_t;
 
-        constexpr uint32_t flatSurface{ 0x88000000U };
+        constexpr uint32_t opaque{ 0xFF000000U };
 
         constexpr Color makeColor( const int32_t red, const int32_t green, const int32_t blue )
         {
-            return flatSurface | ( static_cast<uint32_t>( red ) << 16U ) | ( static_cast<uint32_t>( green ) << 8U ) | static_cast<uint32_t>( blue );
+            return opaque | ( static_cast<uint32_t>( red ) << 16U ) | ( static_cast<uint32_t>( green ) << 8U ) | static_cast<uint32_t>( blue );
         }
 
         constexpr int32_t getRed( const Color color )
@@ -101,35 +102,13 @@ namespace Dungeon
             return static_cast<int32_t>( color & 255U );
         }
 
-        struct Rgb
-        {
-            float r{ 0 };
-            float g{ 0 };
-            float b{ 0 };
-
-            Rgb operator+( const Rgb & other ) const
-            {
-                return { r + other.r, g + other.g, b + other.b };
-            }
-
-            Rgb operator*( const float value ) const
-            {
-                return { r * value, g * value, b * value };
-            }
-        };
-
-        Rgb mix( const Rgb & first, const Rgb & second, const float value )
-        {
-            return first * ( 1.0F - value ) + second * value;
-        }
-
         Color toColor( const Rgb & rgb )
         {
             return makeColor( std::clamp( static_cast<int32_t>( rgb.r ), 0, 255 ), std::clamp( static_cast<int32_t>( rgb.g ), 0, 255 ),
                               std::clamp( static_cast<int32_t>( rgb.b ), 0, 255 ) );
         }
 
-        // Moves the color in the direction of another one, the value is 0 .. 256. The slope is kept.
+        // Moves the color in the direction of another one, the value is 0 .. 256.
         Color blend( const Color from, const Color to, const uint32_t value )
         {
             const uint32_t redBlue = ( ( from & 0xFF00FFU ) * ( 256U - value ) + ( to & 0xFF00FFU ) * value ) >> 8U;
@@ -154,14 +133,28 @@ namespace Dungeon
             return ( color & 0xFF000000U ) | ( redBlue & 0xFF00FFU ) | ( green & 0x00FF00U );
         }
 
+        // Layers of the floor are transparent images. Their colors are already multiplied by the opacity which is in the highest byte. This function puts one more color
+        // above everything that has been drawn there. The value is 0 .. 256.
+        void cover( Color & target, const Color color, const uint32_t value )
+        {
+            const uint32_t redBlue = ( ( target & 0xFF00FFU ) * ( 256U - value ) + ( color & 0xFF00FFU ) * value ) >> 8U;
+            const uint32_t green = ( ( target & 0x00FF00U ) * ( 256U - value ) + ( color & 0x00FF00U ) * value ) >> 8U;
+            const uint32_t opacity = 255U - ( ( ( 255U - ( target >> 24U ) ) * ( 256U - value ) ) >> 8U );
+            target = ( opacity << 24U ) | ( redBlue & 0xFF00FFU ) | ( green & 0x00FF00U );
+        }
+
+        // The same for a shadow: the value is how much light is left, 0 .. 256.
+        void coverByShadow( Color & target, const uint32_t light )
+        {
+            cover( target, 0, 256U - std::min( light, 256U ) );
+        }
+
         // The palette of the game as true colors and tables for the opposite conversion.
         struct PaletteTables
         {
             std::array<Color, 256> colors{};
             // The most similar color, 6 bits per channel.
             std::vector<uint8_t> nearest;
-            // 5 bits per channel and 4 bits for the place in the pattern: colors which are absent in the palette are replaced by a pattern of 2 similar ones.
-            std::vector<uint8_t> patterns;
 
             PaletteTables()
             {
@@ -217,7 +210,6 @@ namespace Dungeon
                 tones.push_back( toTone( 0, 0, 0 ) );
 
                 nearest.resize( 64 * 64 * 64 );
-                patterns.resize( 32 * 32 * 32 * 16 );
 
                 constexpr size_t candidateCount{ 20 };
                 std::vector<std::pair<float, uint8_t>> order( ids.size() );
@@ -258,47 +250,6 @@ namespace Dungeon
                         }
                         nearest[r * 4096 + g * 64 + b] = ids[bestIndex];
                     }
-
-                    // The best pair of colors: their mix has to be close to the needed color, but they must not be too different, otherwise the pattern is noisy.
-                    float best = 1000000.0F;
-                    size_t first = order[0].second;
-                    size_t second = first;
-                    float ratio = 0;
-                    for ( size_t i = 0; i < candidateCount; ++i ) {
-                        const Lab & from = tones[order[i].second];
-                        for ( size_t k = i + 1; k < candidateCount; ++k ) {
-                            const Lab & to = tones[order[k].second];
-                            const float dl = to.l - from.l;
-                            const float da = to.a - from.a;
-                            const float db = to.b - from.b;
-                            const float length = dl * dl + da * da + db * db;
-                            if ( length < 0.5F ) {
-                                continue;
-                            }
-                            const float part = std::clamp( ( ( tone.l - from.l ) * dl + ( tone.a - from.a ) * da + ( tone.b - from.b ) * db ) / length, 0.0F, 1.0F );
-                            const float el = from.l + dl * part - tone.l;
-                            const float ea = from.a + da * part - tone.a;
-                            const float eb = from.b + db * part - tone.b;
-                            // Different brightness is more noticeable in the pattern.
-                            const float noise = ( 2 * dl * dl + 2.4F * ( da * da + db * db ) ) * part * ( 1 - part ) * 0.42F;
-                            const float error = el * el + 2.5F * ( ea * ea + eb * eb ) + noise;
-                            if ( error < best ) {
-                                best = error;
-                                first = order[i].second;
-                                second = order[k].second;
-                                ratio = part;
-                            }
-                        }
-                    }
-
-                    // The darker color is always the first one, so neighbouring cells have similar patterns.
-                    if ( tones[first].l > tones[second].l ) {
-                        std::swap( first, second );
-                        ratio = 1 - ratio;
-                    }
-                    for ( size_t i = 0; i < 16; ++i ) {
-                        patterns[cell * 16 + i] = ids[ratio * 16 > static_cast<float>( i ) + 0.5F ? second : first];
-                    }
                 }
 
                 nearest[0] = 0;
@@ -312,41 +263,6 @@ namespace Dungeon
         }
 
         // ------------------------------------------------------------ Random values
-
-        uint32_t getHash( const int32_t x, const int32_t y, const int32_t seed )
-        {
-            uint32_t value = static_cast<uint32_t>( x ) * 0x9E3779B1U + static_cast<uint32_t>( y ) * 0x85EBCA77U + static_cast<uint32_t>( seed ) * 0xC2B2AE3DU;
-            value ^= value >> 15U;
-            value *= 0x2C1B3C6DU;
-            value ^= value >> 12U;
-            value *= 0x297A2D39U;
-            value ^= value >> 15U;
-            return value;
-        }
-
-        // 0 .. 1
-        float getNoise( const int32_t x, const int32_t y, const int32_t seed )
-        {
-            return static_cast<float>( getHash( x, y, seed ) & 0xFFFFU ) / 65535.0F;
-        }
-
-        // Smooth noise which is repeated after 'period' cells.
-        float getSmoothNoise( const float x, const float y, const int32_t period, const int32_t seed )
-        {
-            const int32_t left = static_cast<int32_t>( std::floor( x ) );
-            const int32_t top = static_cast<int32_t>( std::floor( y ) );
-            float dx = x - static_cast<float>( left );
-            float dy = y - static_cast<float>( top );
-            dx = dx * dx * ( 3 - 2 * dx );
-            dy = dy * dy * ( 3 - 2 * dy );
-
-            const auto wrap = [period]( const int32_t value ) { return ( ( value % period ) + period ) % period; };
-            const float a = getNoise( wrap( left ), wrap( top ), seed );
-            const float b = getNoise( wrap( left + 1 ), wrap( top ), seed );
-            const float c = getNoise( wrap( left ), wrap( top + 1 ), seed );
-            const float d = getNoise( wrap( left + 1 ), wrap( top + 1 ), seed );
-            return ( a * ( 1 - dx ) + b * dx ) * ( 1 - dy ) + ( c * ( 1 - dx ) + d * dx ) * dy;
-        }
 
         // Effects do not need to be repeatable, but they must not touch the random generator of the world.
         class EffectRandom
@@ -389,7 +305,7 @@ namespace Dungeon
             {
                 width = newWidth;
                 height = newHeight;
-                pixels.assign( static_cast<size_t>( width ) * static_cast<size_t>( height ), flatSurface );
+                pixels.assign( static_cast<size_t>( width ) * static_cast<size_t>( height ), opaque );
             }
 
             Color * getRow( const int32_t y )
@@ -417,189 +333,6 @@ namespace Dungeon
                 return x >= 0 && y >= 0 && x < width && y < height;
             }
         };
-
-        // Brightness of an image of the game as a source of natural details of a stone.
-        struct Detail
-        {
-            int32_t width{ 0 };
-            int32_t height{ 0 };
-            std::vector<float> values;
-
-            Detail( const fheroes2::Image & image, const int32_t top )
-            {
-                if ( image.empty() || image.height() <= top + 8 || image.width() < 8 ) {
-                    width = 8;
-                    height = 8;
-                    values.assign( 64, 0.0F );
-                    return;
-                }
-
-                width = image.width();
-                height = image.height() - top;
-                values.resize( static_cast<size_t>( width ) * static_cast<size_t>( height ) );
-
-                const PaletteTables & palette = getPalette();
-                const uint8_t * in = image.image() + static_cast<ptrdiff_t>( top ) * width;
-                double sum = 0;
-                for ( float & value : values ) {
-                    const Color color = palette.colors[*in];
-                    value = ( 0.30F * static_cast<float>( getRed( color ) ) + 0.59F * static_cast<float>( getGreen( color ) )
-                              + 0.11F * static_cast<float>( getBlue( color ) ) )
-                            / 255.0F;
-                    sum += static_cast<double>( value );
-                    ++in;
-                }
-
-                const float average = static_cast<float>( sum / static_cast<double>( values.size() ) );
-                float deviation = 0;
-                for ( float & value : values ) {
-                    value -= average;
-                    deviation += std::fabs( value );
-                }
-
-                deviation = std::max( deviation / static_cast<float>( values.size() ), 0.001F );
-                for ( float & value : values ) {
-                    value = std::clamp( value / deviation * 0.25F, -1.0F, 1.0F );
-                }
-            }
-
-            // -1 .. 1, mirrored at the borders.
-            float get( const int32_t x, const int32_t y ) const
-            {
-                const auto mirror = []( const int32_t value, const int32_t size ) {
-                    const int32_t position = ( ( value % ( 2 * size ) ) + 2 * size ) % ( 2 * size );
-                    return position < size ? position : 2 * size - 1 - position;
-                };
-
-                return values[static_cast<size_t>( mirror( y, height ) ) * static_cast<size_t>( width ) + static_cast<size_t>( mirror( x, width ) )];
-            }
-        };
-
-        // Three colors for dark, usual and bright parts of a material.
-        struct Ramp
-        {
-            Rgb dark;
-            Rgb middle;
-            Rgb bright;
-
-            Rgb get( const float value ) const
-            {
-                return value < 0.5F ? mix( dark, middle, std::max( value, 0.0F ) * 2 ) : mix( middle, bright, std::min( value, 1.2F ) * 2 - 1 );
-            }
-        };
-
-        // A surface which is being made: height gives the slopes, brightness gives the color.
-        struct Relief
-        {
-            int32_t width{ 0 };
-            int32_t height{ 0 };
-            std::vector<float> heights;
-            std::vector<float> values;
-            // 0 - the main ramp of colors, 1 - the second one.
-            std::vector<float> mixes;
-
-            Relief( const int32_t reliefWidth, const int32_t reliefHeight )
-                : width( reliefWidth )
-                , height( reliefHeight )
-                , heights( static_cast<size_t>( reliefWidth * reliefHeight ), 0.0F )
-                , values( static_cast<size_t>( reliefWidth * reliefHeight ), 0.0F )
-                , mixes( static_cast<size_t>( reliefWidth * reliefHeight ), 0.0F )
-            {
-                // Do nothing.
-            }
-
-            size_t getIndex( const int32_t x, const int32_t y ) const
-            {
-                const int32_t wrappedX = ( ( x % width ) + width ) % width;
-                const int32_t wrappedY = ( ( y % height ) + height ) % height;
-                return static_cast<size_t>( wrappedY ) * static_cast<size_t>( width ) + static_cast<size_t>( wrappedX );
-            }
-
-            Surface build( const Ramp & main, const Ramp & second, const float slope ) const
-            {
-                Surface surface;
-                surface.resize( width, height );
-
-                for ( int32_t y = 0; y < height; ++y ) {
-                    for ( int32_t x = 0; x < width; ++x ) {
-                        const size_t index = getIndex( x, y );
-                        const Rgb rgb = mix( main.get( values[index] ), second.get( values[index] ), mixes[index] );
-
-                        const float slopeX = ( heights[getIndex( x - 1, y )] - heights[getIndex( x + 1, y )] ) * slope;
-                        const float slopeY = ( heights[getIndex( x, y - 1 )] - heights[getIndex( x, y + 1 )] ) * slope;
-                        const uint32_t normalX = static_cast<uint32_t>( std::clamp( static_cast<int32_t>( std::lround( slopeX ) ), -7, 7 ) + 8 );
-                        const uint32_t normalY = static_cast<uint32_t>( std::clamp( static_cast<int32_t>( std::lround( slopeY ) ), -7, 7 ) + 8 );
-
-                        surface.at( x, y ) = ( toColor( rgb ) & 0xFFFFFFU ) | ( normalX << 28U ) | ( normalY << 24U );
-                    }
-                }
-
-                return surface;
-            }
-        };
-
-        // ------------------------------------------------------------ Moods of themes
-
-        struct Mood
-        {
-            Ramp floor;
-            Ramp floorSecond;
-            Ramp wall;
-            Ramp wallSecond;
-            Ramp top;
-            // Light of places which are explored but are not visible now and of visible places without any light.
-            Rgb explored;
-            Rgb visible;
-            // Light of the torch close to the flame, in the middle and at the end.
-            Rgb torchNear;
-            Rgb torchMiddle;
-            Rgb torchFar;
-            Ramp water;
-        };
-
-        const Mood & getMood( const Theme theme )
-        {
-            static const std::array<Mood, 3> moods{ {
-                // Crypt: cold gray stone with green moss.
-                { { { 26, 28, 34 }, { 104, 106, 112 }, { 186, 186, 184 } },
-                  { { 18, 26, 20 }, { 74, 90, 66 }, { 138, 152, 116 } },
-                  { { 24, 26, 34 }, { 112, 112, 118 }, { 204, 202, 196 } },
-                  { { 16, 26, 18 }, { 72, 90, 62 }, { 136, 152, 110 } },
-                  { { 10, 12, 18 }, { 44, 48, 60 }, { 92, 96, 110 } },
-                  { 0.17F, 0.20F, 0.28F },
-                  { 0.24F, 0.27F, 0.36F },
-                  { 1.36F, 1.04F, 0.68F },
-                  { 1.08F, 0.74F, 0.44F },
-                  { 0.58F, 0.35F, 0.23F },
-                  { { 6, 22, 30 }, { 24, 70, 84 }, { 120, 190, 196 } } },
-                // Warrens: warm earth, rough rocks and roots.
-                { { { 34, 20, 10 }, { 118, 82, 50 }, { 192, 150, 104 } },
-                  { { 28, 28, 12 }, { 90, 90, 44 }, { 152, 154, 84 } },
-                  { { 28, 18, 12 }, { 112, 84, 58 }, { 200, 166, 122 } },
-                  { { 26, 28, 12 }, { 82, 90, 44 }, { 144, 154, 84 } },
-                  { { 16, 11, 7 }, { 56, 42, 28 }, { 104, 82, 56 } },
-                  { 0.17F, 0.19F, 0.20F },
-                  { 0.29F, 0.30F, 0.29F },
-                  { 1.24F, 1.04F, 0.76F },
-                  { 1.02F, 0.78F, 0.52F },
-                  { 0.54F, 0.38F, 0.27F },
-                  { { 8, 24, 20 }, { 34, 74, 58 }, { 130, 180, 140 } } },
-                // Furnace: black basalt with hot cracks.
-                { { { 20, 15, 16 }, { 88, 76, 74 }, { 164, 146, 138 } },
-                  { { 60, 8, 4 }, { 150, 40, 14 }, { 236, 140, 50 } },
-                  { { 20, 13, 11 }, { 96, 78, 66 }, { 188, 160, 130 } },
-                  { { 60, 8, 4 }, { 150, 44, 16 }, { 240, 150, 60 } },
-                  { { 12, 8, 9 }, { 48, 36, 36 }, { 98, 78, 74 } },
-                  { 0.28F, 0.13F, 0.13F },
-                  { 0.42F, 0.24F, 0.21F },
-                  { 1.42F, 1.08F, 0.74F },
-                  { 1.12F, 0.78F, 0.52F },
-                  { 0.64F, 0.36F, 0.26F },
-                  { { 18, 18, 26 }, { 58, 58, 80 }, { 160, 150, 160 } } },
-            } };
-
-            return moods[static_cast<size_t>( theme )];
-        }
 
         // ------------------------------------------------------------ Creatures
 
@@ -1818,361 +1551,6 @@ namespace Dungeon
             return makeColor( 150, 34, 10 );
         }
 
-        // ------------------------------------------------------------ Stones
-
-        struct Slab
-        {
-            float left{ 0 };
-            float top{ 0 };
-            float right{ 0 };
-            float bottom{ 0 };
-        };
-
-        // Everything that is needed to draw floor and walls of the current theme.
-        struct Stones
-        {
-            Surface floor;
-            Surface top;
-            // The height is 'wallFaceHeight'.
-            Surface face;
-            Surface crackedFace;
-            Surface chasm;
-        };
-
-        void addCrack( Relief & relief, float x, float y, float angle, const int32_t length, const int32_t seed, const float depth )
-        {
-            for ( int32_t i = 0; i < length; ++i ) {
-                angle += ( getNoise( i, seed, 71 ) - 0.5F ) * 1.3F;
-                x += std::cos( angle );
-                y += std::sin( angle );
-
-                const size_t index = relief.getIndex( static_cast<int32_t>( std::floor( x ) ), static_cast<int32_t>( std::floor( y ) ) );
-                const float power = depth * ( 1.0F - 0.6F * static_cast<float>( i ) / static_cast<float>( length ) );
-                relief.values[index] *= 1.0F - 0.75F * power;
-                relief.heights[index] -= 1.6F * power;
-
-                if ( i > 5 && getNoise( i, seed, 72 ) > 0.93F ) {
-                    addCrack( relief, x, y, angle + ( getNoise( i, seed, 73 ) > 0.5F ? 0.9F : -0.9F ), ( length - i ) / 2, seed * 7 + i, depth * 0.8F );
-                }
-            }
-        }
-
-        // A stone with rough round corners. The position can be outside of the image: the pattern is repeated.
-        void addSlab( Relief & relief, const Slab & slab, const Detail & detail, const int32_t seed, const float brightness, const float roughness, const float round,
-                      const float bevel )
-        {
-            const float tone = brightness + ( getNoise( seed, 1, 5 ) - 0.5F ) * 0.15F;
-            const int32_t detailX = static_cast<int32_t>( getHash( seed, 2, 5 ) % 640 );
-            const int32_t detailY = static_cast<int32_t>( getHash( seed, 3, 5 ) % 480 );
-            // Every stone lies a bit differently.
-            const float tiltX = ( getNoise( seed, 4, 5 ) - 0.5F ) * 0.05F;
-            const float tiltY = ( getNoise( seed, 5, 5 ) - 0.5F ) * 0.05F;
-
-            for ( int32_t y = static_cast<int32_t>( slab.top ); y < static_cast<int32_t>( slab.bottom ); ++y ) {
-                for ( int32_t x = static_cast<int32_t>( slab.left ); x < static_cast<int32_t>( slab.right ); ++x ) {
-                    const float px = static_cast<float>( x ) + 0.5F;
-                    const float py = static_cast<float>( y ) + 0.5F;
-                    const float halfWidth = ( slab.right - slab.left ) / 2;
-                    const float halfHeight = ( slab.bottom - slab.top ) / 2;
-                    const float cornerX = std::max( std::fabs( px - slab.left - halfWidth ) - halfWidth + round, 0.0F );
-                    const float cornerY = std::max( std::fabs( py - slab.top - halfHeight ) - halfHeight + round, 0.0F );
-                    float distance = round - std::sqrt( cornerX * cornerX + cornerY * cornerY );
-                    if ( cornerX <= 0.0F && cornerY <= 0.0F ) {
-                        distance = std::min( halfWidth - std::fabs( px - slab.left - halfWidth ), halfHeight - std::fabs( py - slab.top - halfHeight ) );
-                    }
-
-                    distance -= ( getSmoothNoise( px / 4, py / 4, patternSize / 4, seed ) - 0.35F ) * roughness;
-                    if ( distance <= 0.0F ) {
-                        continue;
-                    }
-
-                    const size_t index = relief.getIndex( x, y );
-                    const float texture = detail.get( detailX + x, detailY + y );
-                    const float edge = std::min( distance / bevel, 1.0F );
-
-                    relief.heights[index] = 1.0F + edge * 2.0F + texture * 0.55F + ( px - slab.left ) * tiltX + ( py - slab.top ) * tiltY;
-                    relief.values[index] = ( tone + texture * 0.17F ) * ( 0.72F + 0.28F * edge );
-                }
-            }
-        }
-
-        // Stones of random shape: every pixel belongs to the nearest of random points.
-        void addRocks( Relief & relief, const Detail & detail, const int32_t cellSize, const int32_t seed, const float brightness, const float gap, const float bevel,
-                       const float flatness )
-        {
-            const int32_t columns = relief.width / cellSize;
-            const int32_t rows = std::max( relief.height / cellSize, 1 );
-            const float rowSize = static_cast<float>( relief.height ) / static_cast<float>( rows );
-
-            for ( int32_t y = 0; y < relief.height; ++y ) {
-                for ( int32_t x = 0; x < relief.width; ++x ) {
-                    const int32_t column = x / cellSize;
-                    const int32_t row = static_cast<int32_t>( static_cast<float>( y ) / rowSize );
-
-                    float first = 100000.0F;
-                    float second = 100000.0F;
-                    int32_t id = 0;
-                    for ( int32_t dy = -1; dy <= 1; ++dy ) {
-                        for ( int32_t dx = -1; dx <= 1; ++dx ) {
-                            const int32_t cellX = ( ( column + dx ) % columns + columns ) % columns;
-                            const int32_t cellY = ( ( row + dy ) % rows + rows ) % rows;
-                            const float centerX = ( static_cast<float>( column + dx ) + 0.12F + 0.76F * getNoise( cellX, cellY, seed ) ) * static_cast<float>( cellSize );
-                            const float centerY = ( static_cast<float>( row + dy ) + 0.12F + 0.76F * getNoise( cellX, cellY, seed + 1 ) ) * rowSize;
-                            const float distanceX = static_cast<float>( x ) + 0.5F - centerX;
-                            const float distanceY = ( static_cast<float>( y ) + 0.5F - centerY ) * 1.15F;
-                            const float distance = std::sqrt( distanceX * distanceX + distanceY * distanceY );
-                            if ( distance < first ) {
-                                second = first;
-                                first = distance;
-                                id = cellX * 57 + cellY;
-                            }
-                            else {
-                                second = std::min( second, distance );
-                            }
-                        }
-                    }
-
-                    const float border = ( second - first ) * 0.5F - gap
-                                         - ( getSmoothNoise( static_cast<float>( x ) / 4, static_cast<float>( y ) / 4, patternSize / 4, seed ) - 0.5F ) * 1.6F;
-                    if ( border <= 0.0F ) {
-                        continue;
-                    }
-
-                    const size_t index = relief.getIndex( x, y );
-                    const float edge = std::min( border / bevel, 1.0F );
-                    const float dome = std::sqrt( edge );
-                    const float texture = detail.get( x + id * 37, y + id * 91 );
-                    const float tone = brightness + ( getNoise( id, 7, seed ) - 0.5F ) * 0.2F;
-                    relief.heights[index] = 1.0F + dome * flatness + texture * 0.6F;
-                    relief.values[index] = ( tone + texture * 0.18F ) * ( 0.62F + 0.38F * dome );
-                }
-            }
-        }
-
-        // Moss, sand or heat between stones and in low places.
-        void addSecondMaterial( Relief & relief, const int32_t seed, const float amount, const float limitHeight )
-        {
-            for ( int32_t y = 0; y < relief.height; ++y ) {
-                for ( int32_t x = 0; x < relief.width; ++x ) {
-                    const float px = static_cast<float>( x );
-                    const float py = static_cast<float>( y );
-                    const float noise
-                        = 0.6F * getSmoothNoise( px / 24, py / 24, patternSize / 24, seed ) + 0.4F * getSmoothNoise( px / 6, py / 6, patternSize / 6, seed + 1 );
-                    const size_t index = relief.getIndex( x, y );
-                    const float low = std::clamp( ( limitHeight - relief.heights[index] ) * 0.5F, 0.0F, 1.0F );
-                    const float value = std::clamp( ( noise - 1.0F + amount ) * 7.0F, 0.0F, 1.0F ) * ( 0.35F + 0.65F * low );
-                    relief.mixes[index] = std::max( relief.mixes[index], value );
-                    relief.values[index] += value * 0.12F * low;
-                }
-            }
-        }
-
-        void fillGround( Relief & relief, const Detail & detail, const float brightness )
-        {
-            for ( int32_t y = 0; y < relief.height; ++y ) {
-                for ( int32_t x = 0; x < relief.width; ++x ) {
-                    const size_t index = relief.getIndex( x, y );
-                    const float texture = detail.get( x * 2, y * 2 );
-                    relief.values[index] = brightness * ( 1.0F + texture * 0.5F );
-                    relief.heights[index] = texture * 0.5F;
-                }
-            }
-        }
-
-        Surface makeFloorPattern( const Theme theme, const Detail & stone )
-        {
-            const Mood & mood = getMood( theme );
-            const int32_t seed = 100 + static_cast<int32_t>( theme ) * 1000;
-
-            Relief relief( patternSize, patternSize );
-            fillGround( relief, stone, theme == Theme::WARRENS ? 0.26F : 0.13F );
-
-            if ( theme == Theme::WARRENS ) {
-                // Trodden earth with flat stones.
-                addRocks( relief, stone, 24, seed, 0.46F, 2.0F, 4.0F, 1.3F );
-
-                for ( int32_t y = 0; y < patternSize; ++y ) {
-                    for ( int32_t x = 0; x < patternSize; ++x ) {
-                        const float earth = getSmoothNoise( static_cast<float>( x ) / 32, static_cast<float>( y ) / 32, patternSize / 32, seed + 5 );
-                        const float value = std::clamp( ( earth - 0.45F ) * 6.0F, 0.0F, 1.0F );
-                        const float texture = stone.get( x + 100, y + 37 );
-                        const size_t index = relief.getIndex( x, y );
-                        relief.values[index] = relief.values[index] * ( 1 - value ) + ( 0.40F + texture * 0.12F ) * value;
-                        relief.heights[index] = relief.heights[index] * ( 1 - value ) + ( 1.6F + texture * 0.7F ) * value;
-                    }
-                }
-            }
-
-            for ( int32_t tileY = 0; tileY < patternTiles; ++tileY ) {
-                for ( int32_t tileX = 0; tileX < patternTiles; ++tileX ) {
-                    const float left = static_cast<float>( tileX * tileSize );
-                    const float top = static_cast<float>( tileY * tileSize );
-                    const int32_t id = seed + tileY * patternTiles + tileX;
-                    const float size = static_cast<float>( tileSize );
-                    const float half = size / 2;
-                    const uint32_t kind = getHash( tileX, tileY, seed ) % 16;
-                    const float brightness = theme == Theme::FURNACE ? 0.44F : 0.48F;
-
-                    if ( theme != Theme::WARRENS ) {
-                        const auto add = [&relief, &stone, id, brightness, left, top]( const int32_t number, const Slab & slab ) {
-                            addSlab( relief, { left + slab.left, top + slab.top, left + slab.right, top + slab.bottom }, stone, id * 16 + number, brightness, 2.2F, 3.5F,
-                                     2.6F );
-                        };
-
-                        if ( kind < 6 ) {
-                            add( 0, { 1, 1, size - 1, size - 1 } );
-                        }
-                        else if ( kind < 9 ) {
-                            add( 0, { 1, 1, size - 1, half - 0.5F } );
-                            add( 1, { 1, half + 0.5F, size - 1, size - 1 } );
-                        }
-                        else if ( kind < 11 ) {
-                            add( 0, { 1, 1, half - 0.5F, size - 1 } );
-                            add( 1, { half + 0.5F, 1, size - 1, size - 1 } );
-                        }
-                        else if ( kind < 13 ) {
-                            add( 0, { 1, 1, size - 1, half - 0.5F } );
-                            add( 1, { 1, half + 0.5F, half - 0.5F, size - 1 } );
-                            add( 2, { half + 0.5F, half + 0.5F, size - 1, size - 1 } );
-                        }
-                        else {
-                            add( 0, { 1, 1, half - 0.5F, half - 0.5F } );
-                            add( 1, { half + 0.5F, 1, size - 1, half - 0.5F } );
-                            add( 2, { 1, half + 0.5F, half - 0.5F, size - 1 } );
-                            add( 3, { half + 0.5F, half + 0.5F, size - 1, size - 1 } );
-                        }
-                    }
-
-                    if ( getHash( tileX, tileY, seed + 1 ) % 5 < 2 ) {
-                        const float angle = getNoise( tileX, tileY, seed + 2 ) * 6.28F;
-                        addCrack( relief, left + half - std::cos( angle ) * 14, top + half - std::sin( angle ) * 14, angle, 34, id, 0.9F );
-                    }
-                }
-            }
-
-            addSecondMaterial( relief, seed + 40, theme == Theme::FURNACE ? 0.30F : ( theme == Theme::CRYPT ? 0.42F : 0.36F ), theme == Theme::FURNACE ? 0.9F : 2.2F );
-
-            return relief.build( mood.floor, mood.floorSecond, 2.4F );
-        }
-
-        Surface makeTopPattern( const Theme theme, const Detail & stone )
-        {
-            const int32_t seed = 300 + static_cast<int32_t>( theme ) * 1000;
-
-            Relief relief( patternSize, patternSize );
-            fillGround( relief, stone, 0.22F );
-            addRocks( relief, stone, theme == Theme::WARRENS ? 32 : 24, seed, 0.42F, 1.5F, 5.0F, 1.6F );
-            return relief.build( getMood( theme ).top, getMood( theme ).top, 1.6F );
-        }
-
-        Surface makeFacePattern( const Theme theme, const Detail & stone, const bool isCracked )
-        {
-            const Mood & mood = getMood( theme );
-            const int32_t seed = 500 + static_cast<int32_t>( theme ) * 1000;
-
-            // The pattern is higher than the wall to have no repeated pixels at the top and at the bottom.
-            Relief relief( patternSize, wallFaceHeight + 12 );
-            fillGround( relief, stone, 0.12F );
-
-            const float height = static_cast<float>( wallFaceHeight );
-
-            if ( theme == Theme::WARRENS ) {
-                Relief rocks( patternSize, 48 );
-                fillGround( rocks, stone, 0.12F );
-                addRocks( rocks, stone, 16, seed, 0.52F, 1.2F, 5.0F, 3.0F );
-                for ( int32_t y = 0; y < relief.height; ++y ) {
-                    for ( int32_t x = 0; x < relief.width; ++x ) {
-                        relief.values[relief.getIndex( x, y )] = rocks.values[rocks.getIndex( x, y )];
-                        relief.heights[relief.getIndex( x, y )] = rocks.heights[rocks.getIndex( x, y )];
-                    }
-                }
-            }
-            else {
-                const int32_t rows = theme == Theme::CRYPT ? 3 : 2;
-                const int32_t brickWidth = theme == Theme::CRYPT ? 24 : 32;
-                const float brickHeight = height / static_cast<float>( rows );
-                for ( int32_t row = 0; row < rows; ++row ) {
-                    float x = static_cast<float>( ( row % 2 ) * brickWidth / 2 );
-                    const float end = x + static_cast<float>( patternSize );
-                    int32_t number = 0;
-                    while ( x < end - 1 ) {
-                        float width = static_cast<float>( brickWidth ) + std::floor( ( getNoise( row, number, seed ) - 0.5F ) * 10.0F );
-                        if ( x + width > end - 14 ) {
-                            width = end - x;
-                        }
-                        const float top = std::round( brickHeight * static_cast<float>( row ) );
-                        const float bottom = std::round( brickHeight * static_cast<float>( row + 1 ) );
-                        addSlab( relief, { x + 0.5F, top + 0.5F, x + width - 0.5F, bottom - 0.5F }, stone, seed + row * 100 + number, 0.54F, 1.8F, 2.5F, 2.4F );
-                        x += width;
-                        ++number;
-                    }
-                }
-            }
-
-            for ( int32_t i = 0; i < patternTiles; ++i ) {
-                if ( isCracked ) {
-                    const float x = static_cast<float>( i * tileSize ) + static_cast<float>( tileSize ) / 2;
-                    for ( int32_t k = 0; k < 6; ++k ) {
-                        addCrack( relief, x, height * 0.45F, static_cast<float>( k ) * 1.05F + getNoise( i, k, seed ), 24, seed + i * 10 + k, 1.3F );
-                    }
-                    // Fallen out stones.
-                    for ( int32_t y = 0; y < wallFaceHeight; ++y ) {
-                        for ( int32_t dx = -14; dx <= 14; ++dx ) {
-                            const float distance = std::hypot( static_cast<float>( dx ) / 9.0F, ( static_cast<float>( y ) - height * 0.45F ) / 7.0F )
-                                                   + ( getSmoothNoise( static_cast<float>( dx + 20 ) / 4, static_cast<float>( y ) / 4, 64, seed + i ) - 0.5F ) * 1.1F;
-                            if ( distance < 1.0F ) {
-                                const size_t index = relief.getIndex( static_cast<int32_t>( x ) + dx, y );
-                                relief.values[index] *= 0.12F + 0.2F * distance;
-                                relief.heights[index] = -2.0F;
-                            }
-                        }
-                    }
-                }
-                else if ( getHash( i, 3, seed ) % 3 == 0 ) {
-                    addCrack( relief, static_cast<float>( i * tileSize ) + getNoise( i, 4, seed ) * 40, 4, 1.2F, 22, seed + i, 0.8F );
-                }
-            }
-
-            // Moss and wet spots grow from the bottom, heat goes up from below.
-            for ( int32_t y = 0; y < relief.height; ++y ) {
-                for ( int32_t x = 0; x < relief.width; ++x ) {
-                    const float px = static_cast<float>( x );
-                    const float vertical = static_cast<float>( y ) / height;
-                    const float noise = 0.65F * getSmoothNoise( px / 24, 0.5F, patternSize / 24, seed + 9 )
-                                        + 0.35F * getSmoothNoise( px / 4, static_cast<float>( y ) / 4, patternSize / 4, seed + 8 );
-                    const size_t index = relief.getIndex( x, y );
-                    const float power = theme == Theme::FURNACE ? ( relief.heights[index] < 0.7F ? 1.0F : 0.0F ) : 1.0F;
-                    relief.mixes[index] = std::clamp( ( noise + vertical * 0.45F - 0.86F ) * 6.0F, 0.0F, 1.0F ) * 0.9F * power;
-                }
-            }
-
-            Surface surface = relief.build( mood.wall, mood.wallSecond, 2.6F );
-
-            // The top of the wall hangs over the face and the bottom is darker as well.
-            for ( int32_t y = 0; y < surface.height; ++y ) {
-                const float fromTop = std::min( 0.45F + static_cast<float>( y ) * 0.14F, 1.0F );
-                const float fromBottom = std::min( 0.62F + static_cast<float>( wallFaceHeight - 1 - y ) * 0.05F, 1.0F );
-                const uint32_t value = static_cast<uint32_t>( std::clamp( fromTop * fromBottom, 0.0F, 1.0F ) * 256.0F );
-                for ( int32_t x = 0; x < surface.width; ++x ) {
-                    surface.at( x, y ) = darken( surface.get( x, y ), value );
-                }
-            }
-
-            return surface;
-        }
-
-        Stones makeStones( const Theme theme )
-        {
-            const Detail stone( Assets::getImage( ICN::STONEBAK, 0 ), 0 );
-
-            Stones stones;
-            stones.floor = makeFloorPattern( theme, stone );
-            stones.top = makeTopPattern( theme, stone );
-            stones.face = makeFacePattern( theme, stone, false );
-            stones.crackedFace = makeFacePattern( theme, stone, true );
-            return stones;
-        }
-
         bool isWallType( const TileType type )
         {
             return type == TileType::WALL || type == TileType::CRACKED_WALL || type == TileType::NOTHING;
@@ -2236,6 +1614,8 @@ namespace Dungeon
             uint32_t outlinePower{ 0 };
             // The light is taken from this row of the floor. A negative value means that no light is needed.
             float lightY{ -1 };
+            // The part of the fog which is between the creature and the player: 0 .. 1. There is less fog above the row of feet.
+            float fog{ 0 };
             // To see creatures well even in a dark place.
             float minLight{ 0 };
             // Lost pixels are not drawn. The coordinates are the place of the left top corner of the sprite on the body.
@@ -2526,9 +1906,6 @@ namespace Dungeon
             }
         }
 
-        // The number of pixels of the background which are processed together.
-        constexpr int32_t blockSize{ 16 };
-
         // Colors of an explosion from hot to cold.
         std::array<Color, 5> getExplosionColors( const Element element )
         {
@@ -2552,10 +1929,6 @@ namespace Dungeon
         // Ordered dithering: neighbouring pixels are rounded in different directions, so gradients of light are smooth.
         // This is for sprites, the values are 0 .. 8, 4 on the average.
         constexpr std::array<std::array<uint32_t, 4>, 4> ditherPattern{ { { 0, 4, 1, 5 }, { 6, 2, 7, 3 }, { 2, 6, 1, 5 }, { 8, 4, 7, 3 } } };
-        // This is for the background, see PaletteTables::patterns.
-        constexpr std::array<std::array<uint32_t, 4>, 4> backgroundPattern{ { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } } };
-        // The same for rounding to 5 bits. It must not repeat the previous pattern.
-        constexpr std::array<std::array<uint32_t, 4>, 4> roundingPattern{ { { 5, 2, 7, 1 }, { 3, 6, 0, 4 }, { 7, 1, 5, 2 }, { 0, 4, 3, 6 } } };
 
         bool isBlockingLight( const TileType type )
         {
@@ -2579,7 +1952,6 @@ namespace Dungeon
 
         int32_t width{ 0 };
         int32_t height{ 0 };
-        Theme theme{ Theme::CRYPT };
         // The copy which is changed at the moment when the player sees it.
         std::vector<Cell> cells;
         std::vector<Pickup> pickups;
@@ -2601,10 +1973,12 @@ namespace Dungeon
         std::vector<float> spikes;
         std::vector<float> bars;
 
-        Stones stones;
-        int32_t stonesTheme{ -1 };
-        // The whole floor without anything that moves.
-        Surface ground;
+        // Stones of the floor and walls in the real resolution of the screen. Only those tiles are kept which are used now.
+        Ground ground;
+        std::vector<std::unique_ptr<GroundTile>> groundTiles;
+        uint32_t frameNumber{ 0 };
+        // Everything else that does not move: doors, stairs, bones, stains. It is a transparent layer of the whole floor in pixels of the art.
+        Surface decals;
         std::vector<uint8_t> isGroundReady;
 
         std::map<int32_t, LightMask> masks;
@@ -2668,7 +2042,7 @@ namespace Dungeon
         bool isCameraReady{ false };
 
         // The output of the current frame: pixels of the screen.
-        uint8_t * output{ nullptr };
+        Color * output{ nullptr };
         int32_t outputWidth{ 0 };
         int32_t outputHeight{ 0 };
         int32_t scale{ 1 };
@@ -2703,10 +2077,26 @@ namespace Dungeon
         float torchLightY{ 0 };
         float torchShift{ 0 };
 
-        // Everything that belongs to the floor, in pixels of the art and in true colors.
+        // Transparent layers above the floor in pixels of the art. The first one has sharp pixels and is above the fog, the second one is smooth: shadows and glow.
         Surface scene;
-        // The same in colors of the palette.
-        std::vector<uint8_t> background;
+        Surface haze;
+        // Everything that belongs to the floor, in pixels of the screen.
+        std::vector<Color> background;
+        // Random values 0 .. 1 which hide steps between similar dark colors.
+        static constexpr size_t noiseShiftCount{ 4096 };
+        std::vector<float> roundingNoise;
+
+        // The fog is calculated for every 4th pixel of the art. Colors are already multiplied by the opacity.
+        int32_t fogColumns{ 0 };
+        int32_t fogRows{ 0 };
+        std::vector<float> fogDensity;
+        std::vector<float> fogRed;
+        std::vector<float> fogGreen;
+        std::vector<float> fogBlue;
+        // How much of the floor is visible through the fog: 0 .. 1.
+        std::vector<float> fogClear;
+        // Creatures push the fog away and it comes back slowly. One value for every node of the light on the whole floor: 1 means no fog.
+        std::vector<float> fogWake;
 
         int32_t nodeColumns{ 0 };
         int32_t nodeRows{ 0 };
@@ -2720,6 +2110,20 @@ namespace Dungeon
         std::vector<LightSource> lights;
 
         // ------------------------------------------------------------ Helpers
+
+        const GroundLook & getLook() const
+        {
+            return getGroundLook( getGroundLookId( world.depth ) );
+        }
+
+        // Stones of walls for things which are made of them.
+        Color getWallColor( const int32_t x, const int32_t y ) const
+        {
+            const GroundPixels & face = ground.getFace();
+            const int32_t column = ( x * ground.getScale() ) % face.width;
+            const int32_t row = std::clamp( y * ground.getScale(), 0, face.height - 1 );
+            return opaque | ( face.colors[face.getIndex( column, row )] & 0xFFFFFFU );
+        }
 
         size_t getIndex( const Pos & pos ) const
         {
@@ -2769,7 +2173,6 @@ namespace Dungeon
         Visual & addVisual( const Actor & actor );
 
         void bakeTile( const Pos & pos );
-        Color getTopPixel( const Pos & pos, const int32_t x, const int32_t y ) const;
 
         void playEvent( const Event & event );
         void playStep();
@@ -2823,24 +2226,29 @@ namespace Dungeon
         const LightMask & getMask( const Pos & pos, const float x, const float y, const float radius );
         void collectLights();
         void updateLight();
-        void applyLight();
+        void updateFog( const double deltaTime );
+        void pushFog( const float x, const float y, const float radius, const float power );
         Rgb getLight( const float x, const float y ) const;
+        // The color of a thing which is covered by a part of the fog. The place is in pixels of the art.
+        Color addFog( const Color color, const float x, const float y, const float part ) const;
 
+        void prepareTiles();
         void drawTiles();
-        void drawWater( const int32_t tileX, const int32_t tileY );
-        void drawChasm( const int32_t tileX, const int32_t tileY );
+        void drawPuddle( const Pos & pos, const Color color, const Color border, const int32_t seed );
         void drawSpikes( const int32_t tileX, const int32_t tileY );
         void drawBars( const Pos & pos );
         void drawShadows();
         void drawMarks();
         void drawFloorObjects();
-        void drawBox( const int32_t x, const int32_t y, const int32_t boxWidth, const int32_t boxHeight, const Color color, const uint32_t alpha );
         void drawGlow( const float x, const float y, const float radius, const Color color, const uint32_t power );
         class ScreenPainter;
 
         void drawGlowingEffects();
         const fheroes2::Sprite & getArtifactImage( const int32_t itemId ) const;
-        void convertBackground();
+        // Puts all layers together.
+        void drawBackground();
+        void drawBackgroundRow( const int32_t screenY );
+        void drawMotes();
 
         // Everything below is drawn directly on the screen.
 
@@ -2854,9 +2262,8 @@ namespace Dungeon
             return static_cast<int32_t>( std::floor( ( y - viewY ) * scale + 0.5 ) );
         }
 
-        uint8_t getColorId( const Color color, const int32_t x, const int32_t y ) const;
         void copyBackground( const int32_t fromX, const int32_t fromY, const int32_t toX, const int32_t toY );
-        void fillScreen( const int32_t fromX, const int32_t fromY, const int32_t toX, const int32_t toY, const uint8_t colorId );
+        void fillScreen( const int32_t fromX, const int32_t fromY, const int32_t toX, const int32_t toY, const Color color );
         void blendScreen( const int32_t fromX, const int32_t fromY, const int32_t toX, const int32_t toY, const Color color, const uint32_t alpha );
         void drawBlock( const double x, const double y, const int32_t blockWidth, const int32_t blockHeight, const Color color, const uint32_t alpha = 256 );
         void drawSprite( const fheroes2::Sprite & sprite, const double x, const double y, const SpriteStyle & style );
@@ -2891,7 +2298,6 @@ namespace Dungeon
     {
         width = world.floor.width;
         height = world.floor.height;
-        theme = world.floor.theme;
         cells = world.floor.cells;
         pickups = world.floor.pickups;
         fixtures = world.floor.fixtures;
@@ -2905,13 +2311,12 @@ namespace Dungeon
             bars[i] = cells[i].type == TileType::CLOSED_BARS ? 1.0F : 0.0F;
         }
 
-        if ( stonesTheme != static_cast<int32_t>( theme ) ) {
-            stones = makeStones( theme );
-            stonesTheme = static_cast<int32_t>( theme );
-        }
-
-        ground.resize( width * tileSize, height * tileSize );
+        groundTiles.clear();
+        groundTiles.resize( cells.size() );
+        decals.resize( width * tileSize, height * tileSize );
+        std::fill( decals.pixels.begin(), decals.pixels.end(), 0 );
         isGroundReady.assign( cells.size(), 0 );
+        fogWake.assign( static_cast<size_t>( ( width * tileSize ) >> lightShift ) * static_cast<size_t>( ( height * tileSize ) >> lightShift ), 0.0F );
         masks.clear();
 
         visuals.clear();
@@ -3077,63 +2482,6 @@ namespace Dungeon
         return visuals.back();
     }
 
-    Color View::Data::getTopPixel( const Pos & pos, const int32_t x, const int32_t y ) const
-    {
-        // Coordinates are relative to the tile, 'y' starts from -wallLift.
-        const int32_t globalX = pos.x * tileSize + x;
-        const int32_t globalY = pos.y * tileSize + y + patternSize;
-        Color color = stones.top.get( globalX % patternSize, globalY % patternSize );
-
-        const auto isOpen = [this, &pos]( const int32_t dx, const int32_t dy ) { return !isWallType( getType( { pos.x + dx, pos.y + dy } ) ); };
-
-        const bool isFaceVisible = isOpen( 0, 1 );
-        const int32_t bottom = isFaceVisible ? wallFaceTop : tileSize - wallLift;
-
-        // The distance to the border of the top: border stones are brighter.
-        int32_t distance = 100;
-        if ( isOpen( 0, -1 ) ) {
-            distance = std::min( distance, y + wallLift );
-        }
-        if ( isFaceVisible ) {
-            distance = std::min( distance, bottom - 1 - y );
-        }
-        if ( isOpen( -1, 0 ) ) {
-            distance = std::min( distance, x );
-        }
-        if ( isOpen( 1, 0 ) ) {
-            distance = std::min( distance, tileSize - 1 - x );
-        }
-
-        if ( distance > 8 ) {
-            // Corners.
-            for ( int32_t dy = -1; dy <= 1; dy += 2 ) {
-                for ( int32_t dx = -1; dx <= 1; dx += 2 ) {
-                    if ( isOpen( dx, dy ) && !isOpen( dx, 0 ) && !isOpen( 0, dy ) ) {
-                        const int32_t cornerX = dx < 0 ? x : tileSize - 1 - x;
-                        const int32_t cornerY = dy < 0 ? y + wallLift : tileSize - wallLift - 1 - y;
-                        if ( cornerX < 9 && cornerY < 9 ) {
-                            distance = std::min( distance, std::max( cornerX, cornerY ) );
-                        }
-                    }
-                }
-            }
-        }
-
-        const Mood & mood = getMood( theme );
-        if ( distance == 0 ) {
-            return toColor( mood.top.dark );
-        }
-        if ( distance <= 7 ) {
-            const int32_t joint = ( isOpen( 0, -1 ) && y + wallLift == distance ) || ( isFaceVisible && bottom - 1 - y == distance ) ? globalX : globalY;
-            const bool isJoint = distance == 7 || ( joint + ( getHash( pos.x, pos.y, 3 ) % 5 ) ) % 24 == 0;
-            const Color stone = stones.face.get( ( globalX * 3 / 2 ) % patternSize, 4 + ( globalY % ( wallFaceHeight - 8 ) ) );
-            color = isJoint ? toColor( mood.top.dark ) : blend( stone, toColor( mood.wall.bright ), distance <= 2 ? 90 : 20 );
-            color = darken( color, 200 );
-        }
-
-        return color;
-    }
-
     void View::Data::bakeTile( const Pos & pos )
     {
         const size_t cellIndex = getIndex( pos );
@@ -3143,99 +2491,17 @@ namespace Dungeon
         const int32_t startX = pos.x * tileSize;
         const int32_t startY = pos.y * tileSize;
 
-        const auto isWallAt = [this, &pos]( const int32_t dx, const int32_t dy ) { return isWallType( getType( { pos.x + dx, pos.y + dy } ) ); };
-
-        const Mood & mood = getMood( theme );
+        for ( int32_t y = 0; y < tileSize; ++y ) {
+            std::fill_n( decals.getRow( startY + y ) + startX, tileSize, 0U );
+        }
 
         if ( isWallType( type ) ) {
-            const bool isFaceVisible = type != TileType::NOTHING && !isWallAt( 0, 1 );
-            for ( int32_t y = 0; y < tileSize; ++y ) {
-                Color * out = ground.getRow( startY + y ) + startX;
-                for ( int32_t x = 0; x < tileSize; ++x, ++out ) {
-                    if ( isFaceVisible && y >= wallFaceTop ) {
-                        const Surface & face = type == TileType::CRACKED_WALL ? stones.crackedFace : stones.face;
-                        *out = face.get( ( startX + x ) % patternSize, y - wallFaceTop );
-                        // Corners of the room are darker.
-                        const int32_t distance = std::min( isWallAt( -1, 1 ) ? x : 100, isWallAt( 1, 1 ) ? tileSize - 1 - x : 100 );
-                        if ( distance < 10 ) {
-                            *out = darken( *out, static_cast<uint32_t>( 140 + distance * 11 ) );
-                        }
-                    }
-                    else if ( !isFaceVisible && y >= tileSize - wallLift ) {
-                        *out = getTopPixel( { pos.x, pos.y + 1 }, x, y - tileSize );
-                    }
-                    else {
-                        *out = getTopPixel( pos, x, y );
-                    }
-                }
-            }
-
-            if ( type == TileType::CRACKED_WALL && !isFaceVisible ) {
-                // Only the top is visible: cracks are there.
-                for ( int32_t i = 0; i < 4; ++i ) {
-                    float x = static_cast<float>( tileSize / 2 );
-                    float y = static_cast<float>( tileSize / 2 - wallLift );
-                    float angle = static_cast<float>( i ) * 1.6F + 0.4F;
-                    for ( int32_t k = 0; k < 22; ++k ) {
-                        angle += ( getNoise( k, i, pos.x * 31 + pos.y ) - 0.5F ) * 1.4F;
-                        x += std::cos( angle );
-                        y += std::sin( angle );
-                        const int32_t px = static_cast<int32_t>( x );
-                        const int32_t py = static_cast<int32_t>( y );
-                        if ( px >= 0 && py >= 0 && px < tileSize && py < tileSize ) {
-                            Color & color = ground.at( startX + px, startY + py );
-                            color = darken( color, 50 );
-                        }
-                    }
-                }
-            }
             return;
         }
 
+        const auto isWallAt = [this, &pos]( const int32_t dx, const int32_t dy ) { return isWallType( getType( { pos.x + dx, pos.y + dy } ) ); };
         const bool isHorizontalPassage = isWallAt( 0, -1 ) && isWallAt( 0, 1 );
-
-        for ( int32_t y = 0; y < tileSize; ++y ) {
-            Color * out = ground.getRow( startY + y ) + startX;
-            for ( int32_t x = 0; x < tileSize; ++x, ++out ) {
-                if ( y >= tileSize - wallLift && isWallAt( 0, 1 ) && getType( { pos.x, pos.y + 1 } ) != TileType::NOTHING ) {
-                    *out = getTopPixel( { pos.x, pos.y + 1 }, x, y - tileSize );
-                    continue;
-                }
-
-                const int32_t globalX = startX + x;
-                const int32_t globalY = startY + y;
-                Color color = stones.floor.get( globalX % patternSize, globalY % patternSize );
-
-                // Big soft spots, so the floor does not look the same everywhere.
-                const float spot = getSmoothNoise( static_cast<float>( globalX ) / 110, static_cast<float>( globalY ) / 110, 1024, 77 );
-                color = darken( color, static_cast<uint32_t>( 190 + spot * 90 ) );
-
-                // The shadow of walls.
-                float shadow = 1;
-                if ( isWallAt( 0, -1 ) ) {
-                    shadow = std::min( shadow, 0.45F + static_cast<float>( y ) * 0.045F );
-                }
-                if ( isWallAt( -1, 0 ) ) {
-                    shadow = std::min( shadow, 0.62F + static_cast<float>( x ) * 0.045F );
-                }
-                if ( isWallAt( 1, 0 ) ) {
-                    shadow = std::min( shadow, 0.62F + static_cast<float>( tileSize - 1 - x ) * 0.045F );
-                }
-                color = darken( color, static_cast<uint32_t>( shadow * 256 ) );
-
-                if ( type == TileType::DOORWAY || type == TileType::CLOSED_BARS || type == TileType::LOCKED_DOOR ) {
-                    // Side posts and the threshold.
-                    const int32_t along = isHorizontalPassage ? x : y;
-                    if ( along > 14 && along < 33 ) {
-                        const bool isEdge = along == 15 || along == 32;
-                        const Color stone = stones.face.get( ( globalX + globalY ) % patternSize, 4 + ( ( isHorizontalPassage ? y : x ) % ( wallFaceHeight - 8 ) ) );
-                        color = isEdge ? toColor( mood.floor.dark ) : darken( stone, static_cast<uint32_t>( shadow * 220 ) );
-                    }
-                }
-
-                *out = color;
-            }
-        }
+        const GroundLook & look = getLook();
 
         if ( type == TileType::STAIRS ) {
             // Steps go down into the darkness.
@@ -3245,9 +2511,9 @@ namespace Dungeon
                     const int32_t step = ( x - 4 ) * stepCount / 40;
                     const int32_t inside = ( x - 4 ) % 7;
                     const bool isBorder = x < 6 || x > 41 || y < 7 || y > 41;
-                    Color color = stones.face.get( ( startX + x * 2 ) % patternSize, 6 + ( y % 24 ) );
+                    Color color = getWallColor( startX + x * 2, 6 + ( y % 24 ) );
                     if ( isBorder ) {
-                        color = blend( color, toColor( mood.wall.bright ), 100 );
+                        color = blend( color, toColor( look.wall.bright ), 100 );
                         if ( x == 4 || y == 4 || x == 43 || y == 43 || x == 6 || y == 7 ) {
                             color = darken( color, 90 );
                         }
@@ -3255,7 +2521,7 @@ namespace Dungeon
                     else {
                         color = darken( color, static_cast<uint32_t>( std::max( 250 - step * 38, 20 ) ) );
                         if ( inside == 0 ) {
-                            color = blend( color, toColor( mood.wall.bright ), static_cast<uint32_t>( std::max( 150 - step * 26, 0 ) ) );
+                            color = blend( color, toColor( look.wall.bright ), static_cast<uint32_t>( std::max( 150 - step * 26, 0 ) ) );
                         }
                         else if ( inside > 4 ) {
                             color = darken( color, 120 );
@@ -3265,7 +2531,7 @@ namespace Dungeon
                             color = darken( color, 90 );
                         }
                     }
-                    ground.at( startX + x, startY + y ) = color;
+                    decals.at( startX + x, startY + y ) = color;
                 }
             }
         }
@@ -3276,8 +2542,8 @@ namespace Dungeon
                 for ( int32_t y = -2; y <= 2; ++y ) {
                     for ( int32_t x = -4; x <= 4; ++x ) {
                         if ( x * x + y * y * 4 <= 17 ) {
-                            Color & color = ground.at( startX + holeX + x, startY + holeY + y );
-                            color = y == 2 || ( y == 1 && std::abs( x ) > 2 ) ? blend( color, makeColor( 200, 190, 180 ), 90 ) : makeColor( 8, 6, 8 );
+                            const bool isEdge = y == 2 || ( y == 1 && std::abs( x ) > 2 );
+                            cover( decals.at( startX + holeX + x, startY + holeY + y ), isEdge ? makeColor( 200, 190, 180 ) : makeColor( 8, 6, 8 ), isEdge ? 90 : 256 );
                         }
                     }
                 }
@@ -3294,15 +2560,15 @@ namespace Dungeon
                     const int32_t edgeX = std::min( { x, tileSize - 1 - x, std::abs( x - splitX - ( y < splitY ? 0 : 4 ) ) } );
                     const int32_t edgeY = std::min( { y, tileSize - 1 - y, std::abs( y - splitY - ( x < splitX ? 0 : 3 ) ) } );
                     const int32_t edge = std::min( edgeX, edgeY ) - noise;
-                    Color & color = ground.at( startX + x, startY + y );
+                    Color & color = decals.at( startX + x, startY + y );
                     if ( edge < 1 ) {
                         color = makeColor( 6, 4, 8 );
                     }
                     else if ( edge < 2 ) {
-                        color = darken( color, 120 );
+                        coverByShadow( color, 120 );
                     }
                     else {
-                        color = blend( color, toColor( mood.wall.bright ), edge < 4 ? 70 : 30 );
+                        cover( color, toColor( look.wall.bright ), edge < 4 ? 70 : 30 );
                     }
                 }
             }
@@ -3333,7 +2599,7 @@ namespace Dungeon
                     if ( x == doorLeft || x == doorRight - 1 || y == doorTop ) {
                         rgb = { 20, 12, 8 };
                     }
-                    ground.at( startX + x, startY + y ) = toColor( rgb );
+                    decals.at( startX + x, startY + y ) = toColor( rgb );
                 }
             }
 
@@ -3345,7 +2611,7 @@ namespace Dungeon
                     if ( dx * dx + dy * dy < 130 ) {
                         const bool isHole = ( std::abs( dx ) < 3 && dy > -5 && dy < 7 ) || ( dx * dx + ( dy + 3 ) * ( dy + 3 ) < 14 );
                         const bool isEdge = dx * dx + dy * dy > 84;
-                        ground.at( startX + 18 + x, startY + ( isHorizontalPassage ? 12 : 21 ) + y )
+                        decals.at( startX + 18 + x, startY + ( isHorizontalPassage ? 12 : 21 ) + y )
                             = isHole ? makeColor( 20, 12, 4 )
                                      : ( isEdge ? makeColor( 150, 96, 20 ) : ( dx + dy < 0 ? makeColor( 255, 226, 110 ) : makeColor( 220, 166, 50 ) ) );
                     }
@@ -3364,18 +2630,18 @@ namespace Dungeon
                     const int32_t size = 1 + static_cast<int32_t>( getHash( i, pos.y, 904 ) % 3 );
                     for ( int32_t dy = 0; dy <= size; ++dy ) {
                         for ( int32_t dx = 0; dx <= size + 1; ++dx ) {
-                            Color & color = ground.at( startX + x + dx, startY + y + dy );
+                            Color & color = decals.at( startX + x + dx, startY + y + dy );
                             if ( dy == size ) {
-                                color = darken( color, 110 );
+                                coverByShadow( color, 110 );
                             }
                             else {
-                                color = toColor( mood.wall.get( dy == 0 ? 0.8F : 0.5F - chance * 0.2F ) );
+                                color = toColor( look.wall.get( dy == 0 ? 0.8F : 0.5F - chance * 0.2F ) );
                             }
                         }
                     }
                 }
             }
-            else if ( kind < 20 && theme == Theme::CRYPT ) {
+            else if ( kind < 20 && world.floor.theme == Theme::CRYPT ) {
                 // Bones.
                 static const std::array<const char *, 6> skull{ ".WWWW.", "WWWWWw", "WkWkWw", "WWkWww", ".WWww.", ".k.k.." };
                 const int32_t x = 8 + static_cast<int32_t>( getHash( pos.x, pos.y, 905 ) % 24 );
@@ -3384,13 +2650,13 @@ namespace Dungeon
                     for ( int32_t dx = 0; dx < 6; ++dx ) {
                         const char symbol = skull[static_cast<size_t>( dy )][dx];
                         if ( symbol != '.' ) {
-                            ground.at( startX + x + dx, startY + y + dy )
+                            decals.at( startX + x + dx, startY + y + dy )
                                 = symbol == 'W' ? makeColor( 206, 198, 172 ) : ( symbol == 'w' ? makeColor( 146, 134, 108 ) : makeColor( 26, 20, 16 ) );
                         }
                     }
                 }
                 for ( int32_t i = 0; i < 9; ++i ) {
-                    ground.at( startX + x + i - 6, startY + y + 9 + i / 4 ) = i == 0 || i == 8 ? makeColor( 206, 198, 172 ) : makeColor( 160, 150, 122 );
+                    decals.at( startX + x + i - 6, startY + y + 9 + i / 4 ) = i == 0 || i == 8 ? makeColor( 206, 198, 172 ) : makeColor( 160, 150, 122 );
                 }
             }
         }
@@ -3833,8 +3099,8 @@ namespace Dungeon
                                                    / ( static_cast<float>( tileSize ) * ( radius + 0.4F ) );
                             const float noise = getNoise( px / 2, py / 2, pos.x * 7 + pos.y );
                             if ( distance < 0.55F + noise * 0.45F ) {
-                                Color & target = ground.at( pos.x * tileSize + px, pos.y * tileSize + py );
-                                target = darken( target, static_cast<uint32_t>( 120 + 120 * std::min( distance, 1.0F ) ) );
+                                coverByShadow( decals.at( pos.x * tileSize + px, pos.y * tileSize + py ),
+                                               static_cast<uint32_t>( 120 + 120 * std::min( distance, 1.0F ) ) );
                             }
                         }
                     }
@@ -3979,10 +3245,10 @@ namespace Dungeon
             }
             if ( event.flag ) {
                 // Only a piece of the floor.
-                addParticles( x, y, 2, 18, 80, toColor( getMood( theme ).floor.bright ), toColor( getMood( theme ).floor.dark ), 0.5F, ParticleKind::DUST, 420, 4 );
+                addParticles( x, y, 2, 18, 80, toColor( getLook().floor.bright ), toColor( getLook().floor.dark ), 0.5F, ParticleKind::DUST, 420, 4 );
                 break;
             }
-            addParticles( x, y, 20, 40, 190, toColor( getMood( theme ).wall.bright ), toColor( getMood( theme ).wall.dark ), 0.8F, ParticleKind::DUST, 420, 4 );
+            addParticles( x, y, 20, 40, 190, toColor( getLook().wall.bright ), toColor( getLook().wall.dark ), 0.8F, ParticleKind::DUST, 420, 4 );
             shakePower = std::max( shakePower, 7.0 );
             break;
         }
@@ -4942,8 +4208,7 @@ namespace Dungeon
                 const float dy = ( static_cast<float>( pos.y * tileSize + py ) - visual.y - 11 ) / ( radius * 0.45F );
                 const float distance = dx * dx + dy * dy;
                 if ( distance < 1 ) {
-                    Color & target = ground.at( pos.x * tileSize + px, pos.y * tileSize + py );
-                    target = darken( target, static_cast<uint32_t>( 150 + 100 * distance ) );
+                    coverByShadow( decals.at( pos.x * tileSize + px, pos.y * tileSize + py ), static_cast<uint32_t>( 150 + 100 * distance ) );
                 }
             }
         }
@@ -5334,9 +4599,9 @@ namespace Dungeon
                 piece.y = static_cast<int16_t>( static_cast<int32_t>( grain.y ) - shift + dy );
                 // The lower part of the heap is darker.
                 const uint32_t power = grain.bottom > 0 ? static_cast<uint32_t>( std::min( 170 + shift * 14, 256 ) ) : 230U;
-                // A random slope gives sparkles in the light of the torch.
-                const uint32_t slope = getHash( piece.x, piece.y, 12 );
-                piece.color = ( darken( color, power ) & 0xFFFFFFU ) | ( ( 6U + ( slope & 3U ) ) << 28U ) | ( ( 6U + ( ( slope >> 2U ) & 3U ) ) << 24U );
+                // Different brightness looks like small lumps.
+                const uint32_t noise = getHash( piece.x, piece.y, 12 ) & 63U;
+                piece.color = darken( darken( color, power ), 206 + noise );
 
                 paintDebris( piece );
                 if ( pieces.size() < maxPieces ) {
@@ -5356,13 +4621,8 @@ namespace Dungeon
         if ( piece.y % tileSize >= tileSize - wallLift && isWallType( getType( { pos.x, pos.y + 1 } ) ) ) {
             return;
         }
-        Color & target = ground.at( piece.x, piece.y );
-        if ( piece.isStain ) {
-            // The floor is still visible under it.
-            target = ( target & 0xFF000000U ) | ( blend( target, piece.color, 118 ) & 0xFFFFFFU );
-            return;
-        }
-        target = piece.color;
+        // The floor is still visible under stains.
+        cover( decals.at( piece.x, piece.y ), piece.color, piece.isStain ? 118 : 256 );
     }
 
     void View::Data::addStain( const int32_t x, const int32_t y, const Color color )
@@ -5532,8 +4792,8 @@ namespace Dungeon
                     continue;
                 }
                 color = blend( darken( color, 215 ), makeColor( 60, 54, 50 ), 40 );
-                const uint32_t slope = getHash( piece.x, piece.y, 12 );
-                piece.color = ( color & 0xFFFFFFU ) | ( ( 6U + ( slope & 3U ) ) << 28U ) | ( ( 6U + ( ( slope >> 2U ) & 3U ) ) << 24U );
+                const uint32_t noise = getHash( piece.x, piece.y, 12 ) & 63U;
+                piece.color = darken( color, 206 + noise );
                 paintDebris( piece );
                 std::vector<Debris> & pieces = debris[getIndex( piecePos )];
                 if ( pieces.size() < maxPieces ) {
@@ -5777,7 +5037,7 @@ namespace Dungeon
                 particle.y = hero->y + effectRandom.get( -190, 190 );
                 const Pos pos{ static_cast<int32_t>( particle.x ) / tileSize, static_cast<int32_t>( particle.y ) / tileSize };
                 if ( isVisible( pos ) && !isWallType( getType( pos ) ) ) {
-                    const bool isHot = theme == Theme::FURNACE;
+                    const bool isHot = world.floor.theme == Theme::FURNACE;
                     particle.z = effectRandom.get( 4, 40 );
                     particle.speedX = effectRandom.get( -9, 9 );
                     particle.speedY = effectRandom.get( -5, 5 );
@@ -6108,6 +5368,15 @@ namespace Dungeon
                     const float sideX = isFront ? 0.0F : ( isAtLeft ? -30.0F : 30.0F );
                     addSource( centerX + sideX, centerY + ( isFront ? 34.0F : 0.0F ), 215.0F * wave, Rgb{ 1.00F, 0.68F, 0.38F } * wave, pos );
                 }
+                // Lava, crystals and mushrooms.
+                if ( groundTiles[getIndex( pos )] != nullptr ) {
+                    const Rgb & glow = groundTiles[getIndex( pos )]->light;
+                    const float strongest = std::max( { glow.r, glow.g, glow.b } );
+                    if ( strongest > 0.008F ) {
+                        const float power = std::min( std::sqrt( strongest ) * 1.6F, 0.85F ) * ( 0.92F + 0.08F * std::sin( static_cast<float>( time ) * 0.0021F + phase ) );
+                        addSource( centerX, centerY, 100.0F, glow * ( power / strongest ), pos );
+                    }
+                }
                 if ( cell.fire > 0 ) {
                     addSource( centerX, centerY, 120.0F * wave, Rgb{ 0.95F, 0.46F, 0.16F } * wave, pos );
                 }
@@ -6213,7 +5482,7 @@ namespace Dungeon
         const int32_t firstX = ( left >> lightShift ) * lightStep;
         const int32_t firstY = ( top >> lightShift ) * lightStep;
 
-        const Mood & mood = getMood( theme );
+        const GroundLook & look = getLook();
         const float radius = static_cast<float>( ( torchRadius + 0.9 ) * tileSize * ( 1.0 + ( flicker - 1.0 ) * 0.3 ) );
         const ShadowMap torchMap = makeShadowMap( torchLightX, torchLightY, radius + 1 );
         const float power = static_cast<float>( torchPower * flicker );
@@ -6247,7 +5516,7 @@ namespace Dungeon
                 nodeVisibility[index] = visible;
                 nodeExploration[index] = explored;
 
-                Rgb light = mood.explored * ( explored * explored ) + ( mood.visible + mood.explored * -1.0F ) * ( visible * explored );
+                Rgb light = look.explored * ( explored * explored ) + ( look.visible + look.explored * -1.0F ) * ( visible * explored );
                 // Even the darkness has a weak direction of light to keep the relief visible.
                 float directionX = -0.10F;
                 float directionY = -0.14F;
@@ -6260,8 +5529,8 @@ namespace Dungeon
                     const float shadow = getShadow( torchMap, static_cast<float>( x ), static_cast<float>( y ) );
                     // A bright core and a wide smooth pool of light around it.
                     const float falloff = ( 1 - relative * relative ) * ( 0.80F + 0.30F * std::exp( -distance * distance / 12000.0F ) );
-                    const Rgb color = relative < 0.45F ? mix( mood.torchNear, mood.torchMiddle, relative / 0.45F )
-                                                       : mix( mood.torchMiddle, mood.torchFar, ( relative - 0.45F ) / 0.55F );
+                    const Rgb color = relative < 0.45F ? mix( look.torchNear, look.torchMiddle, relative / 0.45F )
+                                                       : mix( look.torchMiddle, look.torchFar, ( relative - 0.45F ) / 0.55F );
                     const float value = falloff * shadow * explored * power;
                     light = light + color * value;
                     const float strength = value * 1.1F / std::max( distance, 34.0F );
@@ -6364,184 +5633,229 @@ namespace Dungeon
         return { get( lightRed ), get( lightGreen ), get( lightBlue ) };
     }
 
-    void View::Data::applyLight()
+    Color View::Data::addFog( const Color color, const float x, const float y, const float part ) const
     {
-        constexpr int32_t maxWidth{ 4096 };
-        constexpr size_t channelCount{ 5 };
-        using LightRow = std::array<int16_t, static_cast<size_t>( maxWidth ) + 64>;
+        const float column = x / static_cast<float>( fogStep ) - static_cast<float>( left >> fogShift );
+        const float row = y / static_cast<float>( fogStep ) - static_cast<float>( top >> fogShift );
+        if ( column < 0 || row < 0 || column >= static_cast<float>( fogColumns - 1 ) || row >= static_cast<float>( fogRows - 1 ) ) {
+            return color;
+        }
 
-        // Red, green, blue and 2 directions. 1.0 is 8192 for the light and 84 for the directions.
-        static std::array<LightRow, channelCount> upperRows;
-        static std::array<LightRow, channelCount> lowerRows;
-        static std::array<LightRow, channelCount> currentRows;
-
-        const int32_t rowWidth = std::min( scene.width, maxWidth );
-        const int32_t shiftX = left & ( lightStep - 1 );
-        const std::array<const std::vector<float> *, channelCount> nodes{ &lightRed, &lightGreen, &lightBlue, &lightX, &lightY };
-
-        const auto fillRow = [this, &nodes]( std::array<LightRow, channelCount> & rows, const int32_t nodeRow ) {
-            const size_t first = static_cast<size_t>( nodeRow ) * static_cast<size_t>( nodeColumns );
-            const int32_t count = std::min( nodeColumns, ( maxWidth + 64 ) / lightStep );
-            for ( size_t channel = 0; channel < channelCount; ++channel ) {
-                const float * values = nodes[channel]->data() + first;
-                const float power = channel < 3 ? 8192.0F : 84.0F;
-                // Rounding must never make the light negative.
-                const int32_t minimum = channel < 3 ? 4 : 0;
-                int16_t * out = rows[channel].data();
-                int32_t from = minimum + static_cast<int32_t>( values[0] * power );
-                for ( int32_t i = 0; i + 1 < count; ++i, out += lightStep ) {
-                    const int32_t to = minimum + static_cast<int32_t>( values[i + 1] * power );
-                    const int32_t step = to - from;
-                    for ( int32_t k = 0; k < lightStep; ++k ) {
-                        out[k] = static_cast<int16_t>( from + step * k / lightStep );
-                    }
-                    from = to;
-                }
-            }
+        // The same smooth fog as on the floor.
+        const size_t index = static_cast<size_t>( row ) * static_cast<size_t>( fogColumns ) + static_cast<size_t>( column );
+        const size_t lower = index + static_cast<size_t>( fogColumns );
+        const float partX = column - std::floor( column );
+        const float partY = row - std::floor( row );
+        const auto get = [index, lower, partX, partY]( const std::vector<float> & values ) {
+            const float first = values[index] + ( values[index + 1] - values[index] ) * partX;
+            const float second = values[lower] + ( values[lower + 1] - values[lower] ) * partX;
+            return first + ( second - first ) * partY;
         };
 
-        int32_t currentNode = -1;
+        const float clear = 1 - ( 1 - get( fogClear ) ) * part;
+        return ( color & 0xFF000000U )
+               | ( toColor( { static_cast<float>( getRed( color ) ) * clear + get( fogRed ) * part, static_cast<float>( getGreen( color ) ) * clear + get( fogGreen ) * part,
+                              static_cast<float>( getBlue( color ) ) * clear + get( fogBlue ) * part } )
+                   & 0xFFFFFFU );
+    }
 
-        for ( int32_t y = 0; y < scene.height; ++y ) {
-            const int32_t nodeRow = ( ( top + y ) >> lightShift ) - ( top >> lightShift );
-            if ( nodeRow != currentNode ) {
-                if ( currentNode < 0 ) {
-                    fillRow( upperRows, nodeRow );
-                }
-                else {
-                    std::swap( upperRows, lowerRows );
-                }
-                fillRow( lowerRows, nodeRow + 1 );
-                currentNode = nodeRow;
-            }
+    // ---------------------------------------------------------------- Fog
 
-            // The light changes so slowly that 2 rows can share it. Pairs of rows belong to the floor and not to the screen.
-            const bool isNewLight = y == 0 || ( ( top + y ) & 1 ) == 0;
-            const int16_t part = static_cast<int16_t>( ( ( top + y ) & ( lightStep - 2 ) ) * ( 32768 / lightStep ) / 2 );
-            for ( size_t channel = 0; isNewLight && channel < channelCount; ++channel ) {
-                const int16_t * upper = upperRows[channel].data() + shiftX;
-                const int16_t * lower = lowerRows[channel].data() + shiftX;
-                int16_t * out = currentRows[channel].data();
-                for ( int32_t x = 0; x < rowWidth; x += blockSize ) {
-                    std::array<int16_t, blockSize> from;
-                    std::array<int16_t, blockSize> to;
-                    std::memcpy( from.data(), upper + x, sizeof( from ) );
-                    std::memcpy( to.data(), lower + x, sizeof( to ) );
-                    for ( size_t i = 0; i < blockSize; ++i ) {
-                        const int16_t difference = static_cast<int16_t>( to[i] - from[i] );
-                        from[i] = static_cast<int16_t>( from[i] + static_cast<int16_t>( ( difference * part ) >> 16 ) * 4 );
-                    }
-                    std::memcpy( out + x, from.data(), sizeof( from ) );
-                }
-            }
+    void View::Data::pushFog( const float x, const float y, const float radius, const float power )
+    {
+        const int32_t columns = ( width * tileSize ) >> lightShift;
+        const int32_t rows = ( height * tileSize ) >> lightShift;
+        const float step = static_cast<float>( lightStep );
+        const int32_t firstColumn = std::max( static_cast<int32_t>( ( x - radius ) / step ), 0 );
+        const int32_t firstRow = std::max( static_cast<int32_t>( ( y - radius ) / step ), 0 );
+        const int32_t lastColumn = std::min( static_cast<int32_t>( ( x + radius ) / step ) + 1, columns - 1 );
+        const int32_t lastRow = std::min( static_cast<int32_t>( ( y + radius ) / step ) + 1, rows - 1 );
 
-            Color * pixels = scene.getRow( y );
-
-            // Constant numbers of iterations are important here: this is what compilers need for vector instructions. All numbers have 16 bits.
-            for ( int32_t x = 0; x < rowWidth; x += blockSize ) {
-                // Most of the floor is usually unknown and black. The nodes are close to each other, so 3 pixels are enough to check it.
-                constexpr int32_t darkness{ 24 };
-                const auto isDark = [x]( const int32_t shift ) {
-                    const size_t index = static_cast<size_t>( x + shift );
-                    return currentRows[0][index] < darkness && currentRows[1][index] < darkness && currentRows[2][index] < darkness;
-                };
-                if ( isDark( 0 ) && isDark( blockSize / 2 ) && isDark( blockSize - 1 ) ) {
-                    std::fill( pixels + x, pixels + x + blockSize, flatSurface );
-                    continue;
+        for ( int32_t row = firstRow; row <= lastRow; ++row ) {
+            for ( int32_t column = firstColumn; column <= lastColumn; ++column ) {
+                const float dx = ( static_cast<float>( column ) * step - x ) / radius;
+                const float dy = ( static_cast<float>( row ) * step - y ) / radius;
+                const float inside = 1 - dx * dx - dy * dy;
+                if ( inside > 0 ) {
+                    float & value = fogWake[static_cast<size_t>( row ) * static_cast<size_t>( columns ) + static_cast<size_t>( column )];
+                    value = std::max( value, std::min( inside * 1.5F, 1.0F ) * power );
                 }
-
-                std::array<uint32_t, blockSize> block;
-                std::memcpy( block.data(), pixels + x, sizeof( block ) );
-
-                std::array<std::array<uint16_t, blockSize>, 3> light{};
-                std::array<std::array<int16_t, blockSize>, 2> direction{};
-                for ( size_t i = 0; i < 3; ++i ) {
-                    std::memcpy( light[i].data(), currentRows[i].data() + x, sizeof( light[i] ) );
-                }
-                for ( size_t i = 0; i < 2; ++i ) {
-                    std::memcpy( direction[i].data(), currentRows[i + 3].data() + x, sizeof( direction[i] ) );
-                }
-
-                // The slope looks to the light when it goes down in the direction of the light. 1.0 is 8192.
-                std::array<uint16_t, blockSize> slope;
-                for ( size_t i = 0; i < blockSize; ++i ) {
-                    const int16_t normalX = static_cast<int16_t>( static_cast<int32_t>( block[i] >> 28U ) - 8 );
-                    const int16_t normalY = static_cast<int16_t>( static_cast<int32_t>( ( block[i] >> 24U ) & 15U ) - 8 );
-                    const int16_t value = static_cast<int16_t>( 1024 + normalX * direction[0][i] + normalY * direction[1][i] );
-                    slope[i] = static_cast<uint16_t>( ( value < 200 ? 200 : value ) * 8 );
-                }
-
-                std::array<uint32_t, blockSize> result{};
-                for ( size_t channel = 0; channel < 3; ++channel ) {
-                    const uint32_t shift = 16U - static_cast<uint32_t>( channel ) * 8U;
-                    std::array<uint16_t, blockSize> values;
-                    for ( size_t i = 0; i < blockSize; ++i ) {
-                        values[i] = static_cast<uint16_t>( ( ( block[i] >> shift ) & 255U ) * 64U );
-                    }
-                    for ( size_t i = 0; i < blockSize; ++i ) {
-                        // 1.0 is 1024.
-                        const uint16_t power = static_cast<uint16_t>( ( static_cast<uint32_t>( light[channel][i] ) * slope[i] ) >> 16U );
-                        const uint16_t value = static_cast<uint16_t>( ( static_cast<uint32_t>( values[i] ) * power ) >> 16U );
-                        values[i] = value > 255U ? static_cast<uint16_t>( 255U ) : value;
-                    }
-                    for ( size_t i = 0; i < blockSize; ++i ) {
-                        result[i] |= static_cast<uint32_t>( values[i] ) << shift;
-                    }
-                }
-
-                for ( size_t i = 0; i < blockSize; ++i ) {
-                    result[i] |= flatSurface;
-                }
-                std::memcpy( pixels + x, result.data(), sizeof( result ) );
             }
         }
     }
 
+    void View::Data::updateFog( const double deltaTime )
+    {
+        const GroundLook & look = getLook();
+
+        // The fog comes back.
+        const float decay = static_cast<float>( std::exp( -deltaTime / 1500 ) );
+        for ( float & value : fogWake ) {
+            value *= decay;
+        }
+        for ( const Visual & visual : visuals ) {
+            if ( visual.deathTime < 0 && !visual.actor.isGhost ) {
+                // Only a bit, otherwise they would always stand in a hole without fog.
+                pushFog( visual.x, visual.y + 10, 26.0F, 0.18F );
+            }
+        }
+        for ( const Wave & wave : waves ) {
+            if ( wave.time >= 0 ) {
+                pushFog( wave.x, wave.y, std::max( wave.radius * static_cast<float>( wave.time / wave.duration ), 10.0F ) * 1.2F, 1.0F );
+            }
+        }
+
+        fogColumns = scene.width / fogStep + 3;
+        fogRows = scene.height / fogStep + 3;
+        const size_t count = static_cast<size_t>( fogColumns ) * static_cast<size_t>( fogRows );
+        fogDensity.resize( count );
+        fogRed.resize( count );
+        fogGreen.resize( count );
+        fogBlue.resize( count );
+        fogClear.resize( count );
+
+        const int32_t firstX = ( left >> fogShift ) * fogStep;
+        const int32_t firstY = ( top >> fogShift ) * fogStep;
+        const float seconds = static_cast<float>( std::fmod( time / 1000, 4096.0 ) );
+        const int32_t wakeColumns = ( width * tileSize ) >> lightShift;
+        const int32_t wakeRows = ( height * tileSize ) >> lightShift;
+
+        // Clouds bend each other, so they do not look like a moving picture.
+        runParallel( fogRows, [this, &look, firstX, firstY, seconds, wakeColumns, wakeRows]( const int32_t row ) {
+            const float cell = 32 / look.fogSize;
+            const int32_t artY = firstY + row * fogStep;
+            const float y = static_cast<float>( artY );
+            float * density = fogDensity.data() + static_cast<ptrdiff_t>( row ) * fogColumns;
+            for ( int32_t column = 0; column < fogColumns; ++column ) {
+                const int32_t artX = firstX + column * fogStep;
+                density[column] = 0;
+                if ( artX < 0 || artY < 0 || artX >= width * tileSize || artY >= height * tileSize ) {
+                    continue;
+                }
+                const float x = static_cast<float>( artX );
+                const float bendX = ground.getCloud( x * cell * 0.5F + seconds * 0.31F, y * cell * 0.5F - seconds * 0.20F );
+                const float bendY = ground.getCloud( x * cell * 0.5F - seconds * 0.27F + 90, y * cell * 0.5F + 40 );
+                const float big = ground.getCloud( ( x - seconds * look.fogSpeedX ) * cell + bendX * 34, ( y - seconds * look.fogSpeedY ) * cell + bendY * 34 );
+                const float small = ground.getCloud( ( x - seconds * look.fogSpeedX * 1.8F ) * cell * 2.3F + bendY * 20,
+                                                     ( y - seconds * look.fogSpeedY * 1.6F ) * cell * 2.3F + 70 );
+                float value = std::clamp( ( big * 0.68F + small * 0.32F - 0.36F ) / 0.34F, 0.0F, 1.0F );
+                value = value * value * ( 3 - 2 * value );
+
+                // The fog is low: there is less of it above walls.
+                const Pos pos{ artX / tileSize, std::min( ( artY + wallLift ) / tileSize, height - 1 ) };
+                if ( isWallType( getType( pos ) ) ) {
+                    value *= 0.4F;
+                }
+                const size_t node = static_cast<size_t>( std::min( artY >> lightShift, wakeRows - 1 ) ) * static_cast<size_t>( wakeColumns )
+                                    + static_cast<size_t>( std::min( artX >> lightShift, wakeColumns - 1 ) );
+                density[column] = value * ( 1 - fogWake[node] );
+            }
+        } );
+
+        // The side of a cloud which looks to the light is brighter.
+        runParallel( fogRows, [this, &look, firstX, firstY]( const int32_t row ) {
+            const size_t start = static_cast<size_t>( row ) * static_cast<size_t>( fogColumns );
+            const size_t above = static_cast<size_t>( std::max( row - 1, 0 ) ) * static_cast<size_t>( fogColumns );
+            const size_t below = static_cast<size_t>( std::min( row + 1, fogRows - 1 ) ) * static_cast<size_t>( fogColumns );
+            const float y = static_cast<float>( firstY + row * fogStep );
+            const int32_t nodeRow = std::clamp( ( ( firstY + row * fogStep ) >> lightShift ) - ( top >> lightShift ), 0, nodeRows - 1 );
+
+            for ( int32_t column = 0; column < fogColumns; ++column ) {
+                const size_t place = static_cast<size_t>( column );
+                const size_t index = start + place;
+                const size_t before = place > 0 ? place - 1 : 0;
+                const size_t after = std::min( place + 1, static_cast<size_t>( fogColumns ) - 1 );
+                const int32_t artX = firstX + column * fogStep;
+                const int32_t nodeColumn = std::clamp( ( artX >> lightShift ) - ( left >> lightShift ), 0, nodeColumns - 1 );
+                const size_t node = static_cast<size_t>( nodeRow ) * static_cast<size_t>( nodeColumns ) + static_cast<size_t>( nodeColumn );
+
+                const Rgb light = getLight( static_cast<float>( artX ), y );
+                const float slope = ( fogDensity[start + after] - fogDensity[start + before] ) * lightX[node]
+                                    + ( fogDensity[below + place] - fogDensity[above + place] ) * lightY[node];
+                const float side = std::clamp( 1 - slope * 1.9F, 0.5F, 1.8F ) * 0.74F;
+                const float glow = look.fogGlow * nodeExploration[node];
+                const float opacity = fogDensity[index] * look.fogDensity;
+                fogRed[index] = look.fog.r * ( light.r * side + glow ) * opacity;
+                fogGreen[index] = look.fog.g * ( light.g * side + glow ) * opacity;
+                fogBlue[index] = look.fog.b * ( light.b * side + glow ) * opacity;
+                fogClear[index] = 1 - opacity;
+            }
+        } );
+    }
+
     // ---------------------------------------------------------------- Drawing
+
+    void View::Data::prepareTiles()
+    {
+        const int32_t lookId = getGroundLookId( world.depth );
+        if ( ground.getLookId() != lookId || ground.getScale() != scale ) {
+            ground.setup( lookId, scale );
+            for ( std::unique_ptr<GroundTile> & tile : groundTiles ) {
+                tile.reset();
+            }
+        }
+
+        ++frameNumber;
+
+        const auto getTile = []( const int32_t value ) { return value >= 0 ? value / tileSize : ( value + 1 ) / tileSize - 1; };
+        const int32_t firstX = getTile( left );
+        const int32_t firstY = getTile( top );
+        const int32_t lastX = getTile( left + scene.width - 1 );
+        const int32_t lastY = getTile( top + scene.height - 1 );
+
+        // Several more tiles will be visible soon. They are prepared one by one.
+        constexpr int32_t margin{ 2 };
+        int32_t budget = 6;
+        std::vector<Pos> list;
+
+        for ( int32_t y = std::max( firstY - margin, 0 ); y <= std::min( lastY + margin, height - 1 ); ++y ) {
+            for ( int32_t x = std::max( firstX - margin, 0 ); x <= std::min( lastX + margin, width - 1 ); ++x ) {
+                const size_t index = getIndex( { x, y } );
+                std::unique_ptr<GroundTile> & tile = groundTiles[index];
+                if ( tile == nullptr || isGroundReady[index] == 0 ) {
+                    const bool isNeeded = x >= firstX && y >= firstY && x <= lastX && y <= lastY && cells[index].isExplored;
+                    if ( !isNeeded && ( budget <= 0 || cells[index].type == TileType::NOTHING ) ) {
+                        continue;
+                    }
+                    if ( !isNeeded ) {
+                        --budget;
+                    }
+                    if ( isGroundReady[index] == 0 ) {
+                        prepareTile( { x, y } );
+                    }
+                    if ( tile == nullptr ) {
+                        tile = std::make_unique<GroundTile>();
+                    }
+                    list.push_back( { x, y } );
+                }
+                tile->lastFrame = frameNumber;
+            }
+        }
+
+        const std::function<TileType( const Pos & )> getTileType = [this]( const Pos & pos ) { return getType( pos ); };
+        runParallel( static_cast<int32_t>( list.size() ), [this, &list, &getTileType]( const int32_t number ) {
+            const Pos & pos = list[static_cast<size_t>( number )];
+            ground.bake( pos, getTileType, *groundTiles[getIndex( pos )] );
+        } );
+
+        // Tiles are big, so those which are far away are forgotten.
+        for ( std::unique_ptr<GroundTile> & tile : groundTiles ) {
+            if ( tile != nullptr && frameNumber - tile->lastFrame > 400 ) {
+                tile.reset();
+            }
+        }
+    }
 
     void View::Data::drawTiles()
     {
-        std::fill( scene.pixels.begin(), scene.pixels.end(), flatSurface );
+        std::fill( scene.pixels.begin(), scene.pixels.end(), 0U );
+        std::fill( haze.pixels.begin(), haze.pixels.end(), 0U );
 
         const auto getTile = []( const int32_t value ) { return value >= 0 ? value / tileSize : ( value + 1 ) / tileSize - 1; };
         const int32_t firstX = std::max( getTile( left ), 0 );
         const int32_t firstY = std::max( getTile( top ), 0 );
         const int32_t lastX = std::min( getTile( left + scene.width - 1 ), width - 1 );
         const int32_t lastY = std::min( getTile( top + scene.height - 1 ), height - 1 );
-        if ( firstX > lastX || firstY > lastY ) {
-            return;
-        }
-
-        for ( int32_t y = firstY; y <= lastY; ++y ) {
-            for ( int32_t x = firstX; x <= lastX; ++x ) {
-                const size_t index = getIndex( { x, y } );
-                if ( isGroundReady[index] == 0 && cells[index].isExplored ) {
-                    prepareTile( { x, y } );
-                }
-            }
-        }
-
-        // Prepare several more tiles which will be visible soon.
-        int32_t budget = 6;
-        for ( int32_t y = std::max( firstY - 2, 0 ); y <= std::min( lastY + 2, height - 1 ) && budget > 0; ++y ) {
-            for ( int32_t x = std::max( firstX - 2, 0 ); x <= std::min( lastX + 2, width - 1 ) && budget > 0; ++x ) {
-                const size_t index = getIndex( { x, y } );
-                if ( isGroundReady[index] == 0 && cells[index].type != TileType::NOTHING ) {
-                    prepareTile( { x, y } );
-                    --budget;
-                }
-            }
-        }
-
-        const int32_t startX = std::max( left, 0 );
-        const int32_t endX = std::min( left + scene.width, ground.width );
-        const int32_t startY = std::max( top, 0 );
-        const int32_t endY = std::min( top + scene.height, ground.height );
-        if ( startX < endX ) {
-            for ( int32_t y = startY; y < endY; ++y ) {
-                std::memcpy( scene.getRow( y - top ) + ( startX - left ), ground.getRow( y ) + startX, static_cast<size_t>( endX - startX ) * sizeof( Color ) );
-            }
-        }
 
         for ( int32_t y = firstY; y <= lastY; ++y ) {
             for ( int32_t x = firstX; x <= lastX; ++x ) {
@@ -6551,173 +5865,51 @@ namespace Dungeon
                     continue;
                 }
 
-                switch ( cell.type ) {
-                case TileType::WATER:
-                    drawWater( x, y );
-                    break;
-                case TileType::CHASM:
-                    drawChasm( x, y );
-                    break;
-                case TileType::SPIKES:
+                if ( cell.type == TileType::SPIKES ) {
                     drawSpikes( x, y );
-                    break;
-                default:
-                    break;
                 }
-
                 if ( cell.poison > 0 ) {
-                    // A puddle with bubbles.
-                    drawBox( x * tileSize - left + 3, y * tileSize - top + 5, tileSize - 6, tileSize - 12, makeColor( 90, 150, 40 ), 90 );
+                    drawPuddle( { x, y }, makeColor( 86, 150, 36 ), makeColor( 170, 230, 80 ), 21 );
                 }
                 if ( cell.ice > 0 ) {
-                    drawBox( x * tileSize - left + 1, y * tileSize - top + 1, tileSize - 2, tileSize - 2, makeColor( 170, 225, 240 ), 120 );
+                    drawPuddle( { x, y }, makeColor( 150, 212, 236 ), makeColor( 236, 250, 255 ), 22 );
                 }
             }
         }
     }
 
-    void View::Data::drawWater( const int32_t tileX, const int32_t tileY )
+    // Poison or ice on the floor.
+    void View::Data::drawPuddle( const Pos & pos, const Color color, const Color border, const int32_t seed )
     {
-        const Ramp & ramp = getMood( theme ).water;
-        const int32_t startX = tileX * tileSize;
-        const int32_t startY = tileY * tileSize;
-        const bool isBankAbove = getType( { tileX, tileY - 1 } ) != TileType::WATER;
-        const bool isBankLeft = getType( { tileX - 1, tileY } ) != TileType::WATER;
-        const bool isBankRight = getType( { tileX + 1, tileY } ) != TileType::WATER;
-        const bool isBankBelow = getType( { tileX, tileY + 1 } ) != TileType::WATER;
-        const int32_t bottom = isBankBelow && isWallType( getType( { tileX, tileY + 1 } ) ) ? tileSize - wallLift : tileSize;
+        const Rgb light = getLight( getCenterX( pos ), getCenterY( pos ) );
+        const auto getLit = [&light]( const Color source ) {
+            return toColor( { static_cast<float>( getRed( source ) ) * light.r, static_cast<float>( getGreen( source ) ) * light.g,
+                              static_cast<float>( getBlue( source ) ) * light.b } );
+        };
+        const Color inside = getLit( color );
+        const Color edge = getLit( border );
+        const float phase = static_cast<float>( time ) * 0.0011F;
 
-        const float moment = static_cast<float>( time ) * 0.001F;
-
-        // Two waves which move in different directions. The values are the same for all tiles so they can be prepared for rows and columns.
-        std::array<float, tileSize> wavesX{};
-        std::array<float, tileSize> wavesX2{};
-        for ( int32_t x = 0; x < tileSize; ++x ) {
-            const float px = static_cast<float>( startX + x );
-            wavesX[static_cast<size_t>( x )] = std::sin( px * 0.13F + moment * 1.7F ) + 0.5F * std::sin( px * 0.31F - moment * 2.3F );
-            wavesX2[static_cast<size_t>( x )] = px * 0.17F + moment * 0.9F;
-        }
-
-        for ( int32_t y = 0; y < bottom; ++y ) {
-            const int32_t sceneY = startY + y - top;
-            if ( sceneY < 0 || sceneY >= scene.height ) {
-                continue;
-            }
-            const float py = static_cast<float>( startY + y );
-            const float waveY = std::sin( py * 0.29F + moment * 1.3F );
-            const float phaseY = py * 0.41F - moment * 1.1F;
-
-            Color * row = scene.getRow( sceneY );
-            for ( int32_t x = std::max( 0, left - startX ); x < std::min( tileSize, left + scene.width - startX ); ++x ) {
-                int32_t distance = 100;
-                if ( isBankAbove ) {
-                    distance = std::min( distance, y );
-                }
-                if ( isBankLeft ) {
-                    distance = std::min( distance, x );
-                }
-                if ( isBankRight ) {
-                    distance = std::min( distance, tileSize - 1 - x );
-                }
-                if ( isBankBelow ) {
-                    distance = std::min( distance, bottom - 1 - y );
-                }
-                const int32_t uneven = static_cast<int32_t>( getHash( ( startX + x ) / 3, ( startY + y ) / 3, 12 ) % 3 );
-                if ( distance < 2 + uneven ) {
-                    // The stone bank.
-                    Color & pixel = row[startX + x - left];
-                    pixel = darken( pixel, distance < 1 + uneven ? 200 : 90 );
+        for ( int32_t y = 0; y < tileSize; ++y ) {
+            for ( int32_t x = 0; x < tileSize; ++x ) {
+                const int32_t artX = pos.x * tileSize + x;
+                const int32_t artY = pos.y * tileSize + y;
+                if ( !haze.isInside( artX - left, artY - top ) ) {
                     continue;
                 }
-
-                const size_t column = static_cast<size_t>( x );
-                const float cross = wavesX2[column] + phaseY;
-                // A triangle wave is much faster than a sine here.
-                const float triangle = std::fabs( cross * 0.3183F - 2.0F * std::floor( cross * 0.1592F ) - 1.0F ) * 2 - 1;
-                const float value = wavesX[column] * waveY * 0.5F + triangle * 0.5F;
-
-                float brightness = 0.32F + value * 0.16F;
-                if ( value > 0.74F ) {
-                    brightness += ( value - 0.74F ) * 1.8F;
-                }
-                if ( isBankAbove && y < 12 ) {
-                    brightness *= 0.5F + static_cast<float>( y ) * 0.04F;
-                }
-                if ( distance < 5 + uneven ) {
-                    // Foam at the bank.
-                    brightness += 0.16F + 0.08F * triangle;
-                }
-
-                const Rgb rgb = ramp.get( brightness );
-                // The surface leans together with the waves, so the light of the torch glitters.
-                const uint32_t normalX = static_cast<uint32_t>( 8 + static_cast<int32_t>( wavesX[column] * 3 ) );
-                const uint32_t normalY = static_cast<uint32_t>( 8 + static_cast<int32_t>( triangle * 5 ) );
-                row[startX + x - left] = ( toColor( rgb ) & 0xFFFFFFU ) | ( normalX << 28U ) | ( normalY << 24U );
-            }
-        }
-    }
-
-    void View::Data::drawChasm( const int32_t tileX, const int32_t tileY )
-    {
-        const int32_t startX = tileX * tileSize;
-        const int32_t startY = tileY * tileSize;
-
-        // How many tiles of the chasm are above: the wall of the chasm is visible there.
-        int32_t above = 0;
-        while ( above < 3 && getType( { tileX, tileY - above - 1 } ) == TileType::CHASM ) {
-            ++above;
-        }
-        const bool isBankLeft = getType( { tileX - 1, tileY } ) != TileType::CHASM;
-        const bool isBankRight = getType( { tileX + 1, tileY } ) != TileType::CHASM;
-        const bool isBankBelow = getType( { tileX, tileY + 1 } ) != TileType::CHASM;
-        const int32_t bottom = isBankBelow && isWallType( getType( { tileX, tileY + 1 } ) ) ? tileSize - wallLift : tileSize;
-
-        const Mood & mood = getMood( theme );
-        const Color deepColor = toColor( mood.water.dark );
-        // The bottom moves slower than the edge.
-        const int32_t deepX = left / 3 + 4096;
-        const int32_t deepY = top / 3 + 4096;
-
-        for ( int32_t y = 0; y < bottom; ++y ) {
-            const int32_t sceneY = startY + y - top;
-            if ( sceneY < 0 || sceneY >= scene.height ) {
-                continue;
-            }
-
-            Color * row = scene.getRow( sceneY );
-            const int32_t depth = above * tileSize + y;
-            for ( int32_t x = std::max( 0, left - startX ); x < std::min( tileSize, left + scene.width - startX ); ++x ) {
-                const int32_t globalX = startX + x;
-                const int32_t uneven = static_cast<int32_t>( getHash( globalX / 4, tileY - above, 13 ) % 5 );
-                Color & pixel = row[globalX - left];
-
-                if ( above == 0 && y < 3 + uneven / 2 ) {
-                    pixel = darken( pixel, y == 0 ? 256 : 230 );
+                const float noise = getSmoothNoise( static_cast<float>( artX ) / 9 + phase, static_cast<float>( artY ) / 9, 4096, seed ) * 0.6F
+                                    + getSmoothNoise( static_cast<float>( artX ) / 4, static_cast<float>( artY ) / 4 - phase, 4096, seed + 1 ) * 0.4F;
+                const float dx = static_cast<float>( x ) - 23.5F;
+                const float dy = static_cast<float>( y ) - 23.5F;
+                const float distance = 25.0F - std::max( { std::fabs( dx ), std::fabs( dy ), std::hypot( dx, dy ) * 0.82F } ) - noise * 7;
+                if ( distance <= 0 ) {
                     continue;
                 }
-
-                const Color deep = stones.top.get( ( globalX - left / 3 * 0 + deepX ) % patternSize, ( startY + y + deepY ) % patternSize );
-                Color color = blend( deepColor, darken( deep, 130 ), 90 );
-
-                const int32_t wallDepth = 62 + uneven * 3;
-                if ( depth < wallDepth ) {
-                    const Color stone = stones.face.get( ( globalX + 60 ) % patternSize, 2 + ( depth % ( wallFaceHeight - 4 ) ) );
-                    const uint32_t fade = static_cast<uint32_t>( 256 * ( wallDepth - depth ) / wallDepth );
-                    color = ( blend( color, darken( stone, 200 ), fade ) & 0xFFFFFFU ) | ( stone & 0xFF000000U );
+                Color & target = haze.at( artX - left, artY - top );
+                cover( target, inside, static_cast<uint32_t>( std::min( distance * 40, 90 + noise * 70 ) ) );
+                if ( distance < 2.6F || std::fabs( noise - 0.5F ) < 0.035F ) {
+                    cover( target, edge, 80 );
                 }
-
-                const int32_t side = std::min( isBankLeft ? x : 100, isBankRight ? tileSize - 1 - x : 100 );
-                if ( side < 2 + uneven / 2 ) {
-                    color = darken( stones.floor.get( globalX % patternSize, ( startY + y ) % patternSize ), side == 0 ? 220 : 120 );
-                }
-                else if ( side < 12 ) {
-                    color = darken( color, static_cast<uint32_t>( 90 + side * 13 ) );
-                }
-                if ( isBankBelow && bottom - 1 - y < 2 + uneven / 3 ) {
-                    color = stones.floor.get( globalX % patternSize, ( startY + y ) % patternSize );
-                }
-
-                pixel = color;
             }
         }
     }
@@ -6726,6 +5918,8 @@ namespace Dungeon
     {
         const float power = spikes[getIndex( { tileX, tileY } )];
         const bool isPermanent = cells[getIndex( { tileX, tileY } )].variant == 0;
+
+        const Rgb light = getLight( getCenterX( { tileX, tileY } ), getCenterY( { tileX, tileY } ) );
 
         for ( int32_t i = 0; i < 9; ++i ) {
             const int32_t x = tileX * tileSize + 10 + ( i % 3 ) * 14 - left;
@@ -6745,7 +5939,10 @@ namespace Dungeon
                     if ( power > 0.5F && isPermanent && dy < length / 2 && getHash( i, tileX, tileY ) % 4 == 0 && getNoise( i, dy + dx, tileX ) > 0.25F ) {
                         color = dx < 0 ? makeColor( 176, 26, 20 ) : makeColor( 92, 10, 12 );
                     }
-                    scene.at( x + dx, y - length + 2 + dy ) = color;
+                    color = toColor( { static_cast<float>( getRed( color ) ) * light.r, static_cast<float>( getGreen( color ) ) * light.g,
+                                       static_cast<float>( getBlue( color ) ) * light.b } );
+                    scene.at( x + dx, y - length + 2 + dy )
+                        = addFog( color, static_cast<float>( left + x + dx ), static_cast<float>( top + y + 2 + dy - length ), 0.85F );
                 }
             }
         }
@@ -6813,7 +6010,7 @@ namespace Dungeon
             const int32_t toY = std::min( static_cast<int32_t>( centerY + reach ) - top, scene.height - 1 );
 
             for ( int32_t y = fromY; y <= toY; ++y ) {
-                Color * row = scene.getRow( y );
+                Color * row = haze.getRow( y );
                 const float dy = static_cast<float>( y + top ) - centerY;
                 for ( int32_t x = fromX; x <= toX; ++x ) {
                     const float dx = static_cast<float>( x + left ) - centerX;
@@ -6825,7 +6022,7 @@ namespace Dungeon
                     if ( distance < 1 ) {
                         const float fade = 1 - 0.75F * along / std::max( length, 1.0F );
                         const float value = std::min( ( 1 - distance ) * 1.8F, 1.0F ) * power * fade;
-                        row[x] = darken( row[x], static_cast<uint32_t>( ( 1 - value ) * 256 ) );
+                        coverByShadow( row[x], static_cast<uint32_t>( ( 1 - value ) * 256 ) );
                     }
                 }
             }
@@ -6888,14 +6085,14 @@ namespace Dungeon
                         // Corners are solid, sides are thin.
                         const bool isCorner = std::max( distanceX, distanceY ) < 11;
                         if ( isCorner || distance == 0 ) {
-                            pixel = blend( pixel, border, isCorner ? 256 : outside );
+                            cover( pixel, border, isCorner ? 256 : outside );
                         }
                     }
                     else {
                         const uint32_t edge = distance < 10 ? static_cast<uint32_t>( ( 10 - distance ) * 7 ) : 0;
                         // Thin stripes look like a warning sign.
                         const uint32_t stripe = ( x + y ) % 8 < 3 ? 26 : 0;
-                        pixel = blend( pixel, color, std::min( inside + edge + stripe, 220U ) );
+                        cover( pixel, color, std::min( inside + edge + stripe, 220U ) );
                     }
                 }
             }
@@ -6938,16 +6135,6 @@ namespace Dungeon
         }
     }
 
-    void View::Data::drawBox( const int32_t x, const int32_t y, const int32_t boxWidth, const int32_t boxHeight, const Color color, const uint32_t alpha )
-    {
-        for ( int32_t py = std::max( y, 0 ); py < std::min( y + boxHeight, scene.height ); ++py ) {
-            Color * row = scene.getRow( py );
-            for ( int32_t px = std::max( x, 0 ); px < std::min( x + boxWidth, scene.width ); ++px ) {
-                row[px] = blend( row[px], color, alpha );
-            }
-        }
-    }
-
     void View::Data::drawGlow( const float x, const float y, const float radius, const Color color, const uint32_t power )
     {
         const int32_t size = static_cast<int32_t>( radius );
@@ -6956,7 +6143,7 @@ namespace Dungeon
         const float squaredRadius = radius * radius;
 
         for ( int32_t dy = std::max( -size, -centerY ); dy <= std::min( size, scene.height - 1 - centerY ); ++dy ) {
-            Color * row = scene.getRow( centerY + dy );
+            Color * row = haze.getRow( centerY + dy );
             for ( int32_t dx = std::max( -size, -centerX ); dx <= std::min( size, scene.width - 1 - centerX ); ++dx ) {
                 const float value = 1 - static_cast<float>( dx * dx + dy * dy ) / squaredRadius;
                 if ( value > 0 ) {
@@ -7099,13 +6286,13 @@ namespace Dungeon
                         const int32_t sceneX = static_cast<int32_t>( x ) + dx - left;
                         const int32_t sceneY = static_cast<int32_t>( y ) + 5 + dy - top;
                         if ( scene.isInside( sceneX, sceneY ) ) {
-                            const Color stone = stones.face.get( ( static_cast<int32_t>( x ) + dx ) % patternSize, 12 + dy );
+                            const Color stone = getWallColor( static_cast<int32_t>( x ) + dx, 12 + dy );
                             const Rgb light = getLight( x + static_cast<float>( dx ), y + 10 );
                             const float power
                                 = dy == 0 ? 1.7F : ( dy == 4 || dy == 12 || std::abs( dx ) == half ? 0.45F : 1.1F - 0.02F * static_cast<float>( dx + half ) );
-                            scene.at( sceneX, sceneY )
-                                = toColor( { static_cast<float>( getRed( stone ) ) * light.r * power, static_cast<float>( getGreen( stone ) ) * light.g * power,
-                                             static_cast<float>( getBlue( stone ) ) * light.b * power } );
+                            const Color color = toColor( { static_cast<float>( getRed( stone ) ) * light.r * power, static_cast<float>( getGreen( stone ) ) * light.g * power,
+                                                           static_cast<float>( getBlue( stone ) ) * light.b * power } );
+                            scene.at( sceneX, sceneY ) = addFog( color, x + static_cast<float>( dx ), y + 5 + static_cast<float>( dy ), 1.0F );
                         }
                     }
                 }
@@ -7134,7 +6321,7 @@ namespace Dungeon
             const int32_t centerY = static_cast<int32_t>( wave.y ) - top;
             const float power = ( 1 - progress ) * 210;
             for ( int32_t dy = std::max( -size, -centerY ); dy <= std::min( size, scene.height - 1 - centerY ); ++dy ) {
-                Color * row = scene.getRow( centerY + dy );
+                Color * row = haze.getRow( centerY + dy );
                 for ( int32_t dx = std::max( -size, -centerX ); dx <= std::min( size, scene.width - 1 - centerX ); ++dx ) {
                     const float difference = std::fabs( std::sqrt( static_cast<float>( dx * dx + dy * dy ) ) - radius );
                     if ( difference < thickness ) {
@@ -7177,70 +6364,316 @@ namespace Dungeon
             }
         }
 
+        if ( const Visual * hero = getVisual( heroId ); hero != nullptr && hero->deathTime < 0 ) {
+            for ( const Color aura : auras ) {
+                drawGlow( hero->x, hero->y + 8, 40, aura, 90 );
+            }
+        }
+
         if ( torchPower > 0.45 && world.state != RunState::DEAD ) {
             drawGlow( flameX, flameY - 38, 76, makeColor( 255, 140, 50 ), static_cast<uint32_t>( 74 * flicker * torchPower ) );
         }
     }
 
-    // ---------------------------------------------------------------- Conversion to the palette
+    // ---------------------------------------------------------------- All layers together
 
-    void View::Data::convertBackground()
+    void View::Data::drawBackground()
     {
-        background.resize( scene.pixels.size() );
+        background.resize( static_cast<size_t>( outputWidth ) * static_cast<size_t>( outputHeight ) );
+        for ( size_t i = roundingNoise.size(); i < static_cast<size_t>( outputWidth ) + noiseShiftCount; ++i ) {
+            roundingNoise.push_back( getNoise( static_cast<int32_t>( i ), 1, 78 ) );
+        }
 
-        const uint8_t * patterns = palette.patterns.data();
-
-        for ( int32_t y = 0; y < scene.height; ++y ) {
-            // Patterns are attached to the floor: they do not move together with the camera.
-            const size_t patternY = static_cast<size_t>( ( top + y ) & 3 );
-            std::array<uint32_t, blockSize> addition{};
-            std::array<uint32_t, blockSize> place{};
-            for ( int32_t i = 0; i < blockSize; ++i ) {
-                addition[static_cast<size_t>( i )] = roundingPattern[patternY][static_cast<size_t>( ( left + i ) & 3 )];
-                place[static_cast<size_t>( i )] = backgroundPattern[patternY][static_cast<size_t>( ( left + i ) & 3 )];
+        constexpr int32_t rowsInTask{ 16 };
+        runParallel( ( outputHeight + rowsInTask - 1 ) / rowsInTask, [this]( const int32_t number ) {
+            for ( int32_t y = number * rowsInTask; y < std::min( ( number + 1 ) * rowsInTask, outputHeight ); ++y ) {
+                drawBackgroundRow( y );
+                const size_t start = static_cast<size_t>( y ) * static_cast<size_t>( outputWidth );
+                std::memcpy( output + start, background.data() + start, static_cast<size_t>( outputWidth ) * sizeof( Color ) );
             }
+        } );
+    }
 
-            const Color * in = scene.getRow( y );
-            uint8_t * out = background.data() + static_cast<ptrdiff_t>( y ) * scene.width;
+    // Loops below are simple and work with arrays, because this is what compilers need for vector instructions.
+    void View::Data::drawBackgroundRow( const int32_t screenY )
+    {
+        const size_t rowWidth = static_cast<size_t>( outputWidth );
+        Color * out = background.data() + static_cast<size_t>( screenY ) * rowWidth;
 
-            for ( int32_t x = 0; x < scene.width; x += blockSize ) {
-                std::array<uint32_t, blockSize> block;
-                std::memcpy( block.data(), in + x, sizeof( block ) );
+        // Pixels of the floor in the resolution of the screen.
+        const int32_t size = tileSize * scale;
+        const int32_t groundX = -originX;
+        const int32_t groundY = screenY - originY;
+        if ( groundY < 0 || groundY >= height * size ) {
+            std::fill_n( out, rowWidth, opaque );
+            return;
+        }
 
-                uint32_t difference = 0;
-                for ( size_t i = 0; i < blockSize; ++i ) {
-                    difference |= block[i] ^ flatSurface;
+        enum Channel : size_t
+        {
+            LIGHT_RED,
+            LIGHT_GREEN,
+            LIGHT_BLUE,
+            LIGHT_X,
+            LIGHT_Y,
+            FOG_RED,
+            FOG_GREEN,
+            FOG_BLUE,
+            FOG_CLEAR,
+            CHANNEL_COUNT
+        };
+
+        thread_local std::array<std::vector<float>, CHANNEL_COUNT> channels;
+        thread_local std::array<std::vector<float>, 3> results;
+        thread_local std::array<std::vector<float>, 4> hazes;
+        thread_local std::vector<uint32_t> colors;
+        thread_local std::vector<uint32_t> shapes;
+        for ( std::vector<float> & channel : channels ) {
+            channel.resize( rowWidth );
+        }
+        for ( std::vector<float> & result : results ) {
+            result.resize( rowWidth );
+        }
+        colors.resize( static_cast<size_t>( size ) );
+        shapes.resize( static_cast<size_t>( size ) );
+
+        // Values between nodes.
+        const auto expand = [this, rowWidth, groundX, groundY]( const std::vector<float> & nodes, const int32_t columns, const int32_t shift, float * target ) {
+            const int32_t step = scale << shift;
+            const int32_t offsetX = groundX - ( left >> shift ) * step;
+            const int32_t offsetY = groundY - ( top >> shift ) * step;
+            const int32_t row = offsetY / step;
+            const float partY = ( static_cast<float>( offsetY - row * step ) + 0.5F ) / static_cast<float>( step );
+            const float * upper = nodes.data() + static_cast<ptrdiff_t>( row ) * columns + offsetX / step;
+            const float * lower = upper + columns;
+
+            int32_t inside = offsetX % step;
+            float from = upper[0] + ( lower[0] - upper[0] ) * partY;
+            for ( size_t x = 0; x < rowWidth; ) {
+                ++upper;
+                ++lower;
+                const float to = upper[0] + ( lower[0] - upper[0] ) * partY;
+                const float change = ( to - from ) / static_cast<float>( step );
+                const int32_t count = std::min( step - inside, static_cast<int32_t>( rowWidth - x ) );
+                const float first = from + change * ( static_cast<float>( inside ) + 0.5F );
+                for ( int32_t i = 0; i < count; ++i ) {
+                    target[x + static_cast<size_t>( i )] = first + change * static_cast<float>( i );
                 }
-                if ( difference == 0 ) {
-                    std::memset( out + x, 0, blockSize );
-                    continue;
-                }
+                x += static_cast<size_t>( count );
+                inside = 0;
+                from = to;
+            }
+        };
+        expand( lightRed, nodeColumns, lightShift, channels[LIGHT_RED].data() );
+        expand( lightGreen, nodeColumns, lightShift, channels[LIGHT_GREEN].data() );
+        expand( lightBlue, nodeColumns, lightShift, channels[LIGHT_BLUE].data() );
+        expand( lightX, nodeColumns, lightShift, channels[LIGHT_X].data() );
+        expand( lightY, nodeColumns, lightShift, channels[LIGHT_Y].data() );
+        expand( fogRed, fogColumns, fogShift, channels[FOG_RED].data() );
+        expand( fogGreen, fogColumns, fogShift, channels[FOG_GREEN].data() );
+        expand( fogBlue, fogColumns, fogShift, channels[FOG_BLUE].data() );
+        expand( fogClear, fogColumns, fogShift, channels[FOG_CLEAR].data() );
 
-                std::array<uint32_t, blockSize> index;
-                for ( size_t i = 0; i < blockSize; ++i ) {
-                    const int32_t r = static_cast<int32_t>( ( ( block[i] >> 16U ) & 255U ) + addition[i] );
-                    const int32_t g = static_cast<int32_t>( ( ( block[i] >> 8U ) & 255U ) + addition[i] );
-                    const int32_t b = static_cast<int32_t>( ( block[i] & 255U ) + addition[i] );
-                    const uint32_t red = static_cast<uint32_t>( r > 255 ? 255 : r ) >> 3U;
-                    const uint32_t green = static_cast<uint32_t>( g > 255 ? 255 : g ) >> 3U;
-                    const uint32_t blue = static_cast<uint32_t>( b > 255 ? 255 : b ) >> 3U;
-                    index[i] = ( red << 14U ) | ( green << 9U ) | ( blue << 4U ) | place[i];
+        // The smooth layer. Its pixels are bigger, so the values between their centers are needed.
+        const int32_t artY = groundY / scale;
+        const auto getUsedPart = []( const Surface & surface, const int32_t row, int32_t & first, int32_t & last ) {
+            const Color * pixels = surface.getRow( row );
+            for ( int32_t x = 0; x < std::min( first, surface.width ); ++x ) {
+                if ( pixels[x] != 0 ) {
+                    first = x;
+                    break;
                 }
+            }
+            for ( int32_t x = surface.width - 1; x > last; --x ) {
+                if ( pixels[x] != 0 ) {
+                    last = x;
+                    break;
+                }
+            }
+        };
 
-                for ( size_t i = 0; i < blockSize; ++i ) {
-                    out[static_cast<size_t>( x ) + i] = patterns[index[i]];
+        const float hazeY = ( static_cast<float>( groundY ) + 0.5F ) / static_cast<float>( scale ) - 0.5F - static_cast<float>( top );
+        const int32_t upperHaze = std::clamp( static_cast<int32_t>( std::floor( hazeY ) ), 0, haze.height - 1 );
+        const int32_t lowerHaze = std::min( upperHaze + 1, haze.height - 1 );
+        const float hazePart = std::clamp( hazeY - static_cast<float>( upperHaze ), 0.0F, 1.0F );
+        int32_t firstHaze = haze.width;
+        int32_t lastHaze = -1;
+        getUsedPart( haze, upperHaze, firstHaze, lastHaze );
+        getUsedPart( haze, lowerHaze, firstHaze, lastHaze );
+        if ( firstHaze <= lastHaze ) {
+            firstHaze = std::max( firstHaze - 1, 0 );
+            lastHaze = std::min( lastHaze + 1, haze.width - 1 );
+            const Color * upper = haze.getRow( upperHaze );
+            const Color * lower = haze.getRow( lowerHaze );
+            for ( size_t channel = 0; channel < hazes.size(); ++channel ) {
+                hazes[channel].resize( static_cast<size_t>( haze.width ) );
+                float * target = hazes[channel].data();
+                const uint32_t shift = 24U - 8U * static_cast<uint32_t>( channel );
+                for ( int32_t x = firstHaze; x <= lastHaze; ++x ) {
+                    const float from = static_cast<float>( ( upper[x] >> shift ) & 255U );
+                    const float to = static_cast<float>( ( lower[x] >> shift ) & 255U );
+                    target[x] = from + ( to - from ) * hazePart;
                 }
             }
         }
-    }
 
-    uint8_t View::Data::getColorId( const Color color, const int32_t x, const int32_t y ) const
-    {
-        const uint32_t value = ditherPattern[static_cast<size_t>( y & 3 )][static_cast<size_t>( x & 3 )];
-        const uint32_t r = std::clamp( ( ( color >> 16U ) & 255U ) + value, 4U, 259U ) - 4U;
-        const uint32_t g = std::clamp( ( ( color >> 8U ) & 255U ) + value, 4U, 259U ) - 4U;
-        const uint32_t b = std::clamp( ( color & 255U ) + value, 4U, 259U ) - 4U;
-        return palette.nearest[( ( r >> 2U ) << 12U ) | ( ( g >> 2U ) << 6U ) | ( b >> 2U )];
+        // Every row takes its own part of the same random values.
+        const size_t noiseShift = getHash( screenY, 5, 77 ) % noiseShiftCount;
+
+        const int32_t tileY = groundY / size;
+        const int32_t inTileY = groundY - tileY * size;
+        const Color * decalRow = decals.getRow( artY );
+        const float moment = static_cast<float>( std::fmod( time, 4096000.0 ) );
+
+        for ( int32_t x = 0; x < outputWidth; ) {
+            const int32_t place = groundX + x;
+            const int32_t tileX = place >= 0 ? place / size : ( place + 1 ) / size - 1;
+            const int32_t inTileX = place - tileX * size;
+            const int32_t count = std::min( size - inTileX, outputWidth - x );
+            const GroundTile * tile = tileX >= 0 && tileX < width ? groundTiles[getIndex( { tileX, tileY } )].get() : nullptr;
+
+            const size_t start = static_cast<size_t>( x );
+            x += count;
+
+            // Most of the floor is usually unknown.
+            bool isDark = tile == nullptr || tile->pixels.width != size;
+            if ( !isDark ) {
+                float brightness = 0;
+                for ( int32_t i = 0; i < count; i += scale * 2 ) {
+                    const size_t index = start + static_cast<size_t>( i );
+                    brightness += channels[LIGHT_RED][index] + channels[LIGHT_GREEN][index] + channels[LIGHT_BLUE][index];
+                }
+                isDark = brightness < 0.004F;
+            }
+            if ( isDark ) {
+                std::fill_n( out + start, count, opaque );
+                continue;
+            }
+
+            const size_t source = tile->pixels.getIndex( inTileX, inTileY );
+            const size_t length = static_cast<size_t>( count );
+            std::copy_n( tile->pixels.colors.data() + source, length, colors.data() );
+            std::copy_n( tile->pixels.shapes.data() + source, length, shapes.data() );
+
+            if ( tile->isAnimated ) {
+                ground.animate( colors.data(), shapes.data(), count, { place, groundY }, { -originX, -originY }, moment / 1000 );
+            }
+
+            // Things and stains on the floor.
+            const int32_t firstArt = place / scale;
+            const int32_t lastArt = ( place + count - 1 ) / scale;
+            for ( int32_t art = firstArt; art <= lastArt; ++art ) {
+                const Color decal = decalRow[art];
+                if ( decal == 0 ) {
+                    continue;
+                }
+                const uint32_t rest = 255U - ( decal >> 24U );
+                // Fresh blood shines.
+                const bool isWet = getRed( decal ) > 30 && getRed( decal ) > getGreen( decal ) * 3 && getRed( decal ) > getBlue( decal ) * 3;
+                for ( int32_t i = std::max( art * scale - place, 0 ); i < std::min( ( art + 1 ) * scale - place, count ); ++i ) {
+                    Color & color = colors[static_cast<size_t>( i )];
+                    uint32_t & shape = shapes[static_cast<size_t>( i )];
+                    color = ( ( ( color >> 24U ) * rest / 255U ) << 24U ) | ( ( darken( color, rest + 1 ) + decal ) & 0xFFFFFFU );
+                    if ( rest < 40 ) {
+                        shape = isWet ? 0xC0808080U : 0x00808080U;
+                    }
+                    else if ( isWet ) {
+                        shape = ( shape & 0xFFFFFFU ) | 0xB0000000U;
+                    }
+                }
+            }
+
+            // The light.
+            const float * red = channels[LIGHT_RED].data() + start;
+            const float * green = channels[LIGHT_GREEN].data() + start;
+            const float * blue = channels[LIGHT_BLUE].data() + start;
+            const float * directionX = channels[LIGHT_X].data() + start;
+            const float * directionY = channels[LIGHT_Y].data() + start;
+            float * resultRed = results[0].data() + start;
+            float * resultGreen = results[1].data() + start;
+            float * resultBlue = results[2].data() + start;
+            const Color * inColors = colors.data();
+            const uint32_t * inShapes = shapes.data();
+            const float pulse = 0.9F + 0.1F * std::sin( moment * 0.0019F + static_cast<float>( groundY ) * 0.011F / static_cast<float>( scale ) );
+
+            for ( size_t i = 0; i < length; ++i ) {
+                const uint32_t color = inColors[i];
+                const uint32_t shape = inShapes[i];
+                const float normalX = static_cast<float>( static_cast<int32_t>( ( shape >> 8U ) & 255U ) - 128 ) * ( 1 / 127.0F );
+                const float normalY = static_cast<float>( static_cast<int32_t>( shape & 255U ) - 128 ) * ( 1 / 127.0F );
+                const float gloss = static_cast<float>( static_cast<int32_t>( shape >> 24U ) ) * ( 120.0F / 253.0F );
+                const float glow = static_cast<float>( static_cast<int32_t>( color >> 24U ) ) * ( 1 / 255.0F ) * pulse;
+
+                // The surface is bright if it looks to the light.
+                const float slope = 1 + ( normalX * directionX[i] + normalY * directionY[i] ) * 0.95F;
+                const float power = slope < 0.2F ? 0.2F : slope;
+                // The highlight is where the light is reflected directly to the player.
+                const float awayX = directionX[i] * 0.5F - normalX;
+                const float awayY = directionY[i] * 0.5F - normalY;
+                const float close = 1 - ( awayX * awayX + awayY * awayY ) * 5;
+                const float mirror = close < 0 ? 0 : close;
+                const float highlight = mirror * mirror * mirror * mirror * gloss;
+
+                resultRed[i] = static_cast<float>( static_cast<int32_t>( ( color >> 16U ) & 255U ) ) * ( red[i] * power + glow ) + red[i] * highlight;
+                resultGreen[i] = static_cast<float>( static_cast<int32_t>( ( color >> 8U ) & 255U ) ) * ( green[i] * power + glow ) + green[i] * highlight;
+                resultBlue[i] = static_cast<float>( static_cast<int32_t>( color & 255U ) ) * ( blue[i] * power + glow ) + blue[i] * highlight;
+            }
+
+            // Shadows and glow.
+            if ( firstHaze <= lastHaze ) {
+                const float step = 1.0F / static_cast<float>( scale );
+                const float shift = ( static_cast<float>( place - left * scale ) + 0.5F ) * step - 0.5F;
+                const int32_t from = std::max( ( left + firstHaze ) * scale - place, 0 );
+                const int32_t to = std::min( ( left + lastHaze ) * scale - place, count );
+                for ( int32_t i = from; i < to; ++i ) {
+                    const float column = std::max( shift + static_cast<float>( i ) * step, 0.0F );
+                    const size_t index = std::min( static_cast<size_t>( column ), static_cast<size_t>( haze.width ) - 2 );
+                    const float part = column - static_cast<float>( index );
+                    const auto get = [index, part]( const std::vector<float> & values ) { return values[index] + ( values[index + 1] - values[index] ) * part; };
+                    const float clear = 1 - get( hazes[0] ) * ( 1 / 255.0F );
+                    const size_t pixel = static_cast<size_t>( i );
+                    resultRed[pixel] = resultRed[pixel] * clear + get( hazes[1] );
+                    resultGreen[pixel] = resultGreen[pixel] * clear + get( hazes[2] );
+                    resultBlue[pixel] = resultBlue[pixel] * clear + get( hazes[3] );
+                }
+            }
+
+            // The fog. A weak noise hides steps between similar dark colors.
+            const float * foggyRed = channels[FOG_RED].data() + start;
+            const float * foggyGreen = channels[FOG_GREEN].data() + start;
+            const float * foggyBlue = channels[FOG_BLUE].data() + start;
+            const float * clear = channels[FOG_CLEAR].data() + start;
+            const float * noise = roundingNoise.data() + noiseShift + start;
+            Color * target = out + start;
+            for ( size_t i = 0; i < length; ++i ) {
+                const float r = resultRed[i] * clear[i] + foggyRed[i] + noise[i];
+                const float g = resultGreen[i] * clear[i] + foggyGreen[i] + noise[i];
+                const float b = resultBlue[i] * clear[i] + foggyBlue[i] + noise[i];
+                const uint32_t outRed = static_cast<uint32_t>( static_cast<int32_t>( r > 255 ? 255.0F : r ) );
+                const uint32_t outGreen = static_cast<uint32_t>( static_cast<int32_t>( g > 255 ? 255.0F : g ) );
+                const uint32_t outBlue = static_cast<uint32_t>( static_cast<int32_t>( b > 255 ? 255.0F : b ) );
+                target[i] = opaque | ( outRed << 16U ) | ( outGreen << 8U ) | outBlue;
+            }
+        }
+
+        // The layer with sharp pixels.
+        const int32_t sceneY = artY - top;
+        if ( sceneY < 0 || sceneY >= scene.height ) {
+            return;
+        }
+        const Color * pixels = scene.getRow( sceneY );
+        for ( int32_t column = 0; column < scene.width; ++column ) {
+            const Color color = pixels[column];
+            if ( color == 0 ) {
+                continue;
+            }
+            const uint32_t rest = 255U - ( color >> 24U );
+            const int32_t from = std::max( ( left + column ) * scale - groundX, 0 );
+            const int32_t to = std::min( ( left + column + 1 ) * scale - groundX, outputWidth );
+            for ( int32_t x = from; x < to; ++x ) {
+                out[x] = rest == 0 ? color : opaque | ( ( darken( out[x], rest + 1 ) + color ) & 0xFFFFFFU );
+            }
+        }
     }
 
     // ---------------------------------------------------------------- Drawing on the screen
@@ -7248,66 +6681,28 @@ namespace Dungeon
     void View::Data::copyBackground( const int32_t fromX, const int32_t fromY, const int32_t toX, const int32_t toY )
     {
         // The area is in pixels of the floor.
-        const int32_t startX = std::max( fromX - left, 0 );
-        const int32_t startY = std::max( fromY - top, 0 );
-        const int32_t endX = std::min( toX - left, scene.width );
-        const int32_t endY = std::min( toY - top, scene.height );
-        if ( startX >= endX || startY >= endY ) {
+        const int32_t startX = std::max( fromX * scale + originX, 0 );
+        const int32_t endX = std::min( toX * scale + originX, outputWidth );
+        const int32_t endY = std::min( toY * scale + originY, outputHeight );
+        if ( startX >= endX ) {
             return;
         }
 
-        static std::vector<uint8_t> line;
-        const int32_t lineWidth = ( endX - startX ) * scale;
-        line.resize( static_cast<size_t>( lineWidth ) );
-
-        const int32_t screenX = ( left + startX ) * scale + originX;
-        const int32_t skip = std::max( -screenX, 0 );
-        const int32_t count = std::min( lineWidth, outputWidth - screenX ) - skip;
-        if ( count <= 0 ) {
-            return;
-        }
-
-        for ( int32_t y = startY; y < endY; ++y ) {
-            const int32_t screenY = ( top + y ) * scale + originY;
-            if ( screenY >= outputHeight || screenY + scale <= 0 ) {
-                continue;
-            }
-
-            const uint8_t * in = background.data() + static_cast<ptrdiff_t>( y ) * scene.width + startX;
-            const uint8_t * source = in;
-
-            if ( scale == 2 ) {
-                // The most usual case.
-                uint8_t * out = line.data();
-                for ( int32_t x = 0; x < endX - startX; ++x ) {
-                    out[2 * x] = in[x];
-                    out[2 * x + 1] = in[x];
-                }
-                source = line.data();
-            }
-            else if ( scale > 1 ) {
-                uint8_t * out = line.data();
-                for ( int32_t x = 0; x < endX - startX; ++x, out += scale ) {
-                    std::memset( out, in[x], static_cast<size_t>( scale ) );
-                }
-                source = line.data();
-            }
-
-            for ( int32_t i = std::max( screenY, 0 ); i < std::min( screenY + scale, outputHeight ); ++i ) {
-                std::memcpy( output + static_cast<ptrdiff_t>( i ) * outputWidth + screenX + skip, source + skip, static_cast<size_t>( count ) );
-            }
+        for ( int32_t y = std::max( fromY * scale + originY, 0 ); y < endY; ++y ) {
+            const ptrdiff_t start = static_cast<ptrdiff_t>( y ) * outputWidth + startX;
+            std::memcpy( output + start, background.data() + start, static_cast<size_t>( endX - startX ) * sizeof( Color ) );
         }
     }
 
-    void View::Data::fillScreen( const int32_t fromX, const int32_t fromY, const int32_t toX, const int32_t toY, const uint8_t colorId )
+    void View::Data::fillScreen( const int32_t fromX, const int32_t fromY, const int32_t toX, const int32_t toY, const Color color )
     {
         const int32_t startX = std::max( fromX, 0 );
         const int32_t endX = std::min( toX, outputWidth );
         const int32_t endY = std::min( toY, outputHeight );
         for ( int32_t y = std::max( fromY, 0 ); y < endY; ++y ) {
-            uint8_t * row = output + static_cast<ptrdiff_t>( y ) * outputWidth;
+            Color * row = output + static_cast<ptrdiff_t>( y ) * outputWidth;
             for ( int32_t x = startX; x < endX; ++x ) {
-                row[x] = colorId;
+                row[x] = color | opaque;
             }
         }
     }
@@ -7318,9 +6713,9 @@ namespace Dungeon
         const int32_t endX = std::min( toX, outputWidth );
         const int32_t endY = std::min( toY, outputHeight );
         for ( int32_t y = std::max( fromY, 0 ); y < endY; ++y ) {
-            uint8_t * row = output + static_cast<ptrdiff_t>( y ) * outputWidth;
+            Color * row = output + static_cast<ptrdiff_t>( y ) * outputWidth;
             for ( int32_t x = startX; x < endX; ++x ) {
-                row[x] = getColorId( blend( palette.colors[row[x]], color, alpha ), x / scale, y / scale );
+                row[x] = blend( row[x], color, alpha );
             }
         }
     }
@@ -7330,7 +6725,7 @@ namespace Dungeon
         const int32_t screenX = toScreenX( x );
         const int32_t screenY = toScreenY( y );
         if ( alpha >= 250 ) {
-            fillScreen( screenX, screenY, screenX + blockWidth * scale, screenY + blockHeight * scale, getColorId( color, 1, 0 ) );
+            fillScreen( screenX, screenY, screenX + blockWidth * scale, screenY + blockHeight * scale, color );
         }
         else if ( alpha > 0 ) {
             blendScreen( screenX, screenY, screenX + blockWidth * scale, screenY + blockHeight * scale, color, alpha );
@@ -7396,7 +6791,6 @@ namespace Dungeon
                    && ( body == nullptr || !body->isEmpty( column + style.bodyX, row + style.bodyY ) );
         };
 
-        const uint8_t outlineId = getColorId( style.outline, 1, 0 );
         const bool isOutlineSolid = style.outlinePower >= 250;
 
         for ( int32_t row = -1; row <= spriteHeight; ++row ) {
@@ -7406,6 +6800,12 @@ namespace Dungeon
                 continue;
             }
             const int32_t shiftX = static_cast<int32_t>( std::lround( static_cast<float>( style.feetRow - row ) * style.lean * static_cast<float>( scale ) ) );
+            const float fog = style.fog * std::clamp( 1 - static_cast<float>( style.feetRow - row ) * style.scaleY * ( 0.5F / fogHeight ), 0.45F, 1.0F );
+            const auto cover = [this, fog]( const Color color, const int32_t screenX, const int32_t screenY ) {
+                return fog > 0 ? addFog( color, static_cast<float>( screenX - originX ) / static_cast<float>( scale ),
+                                         static_cast<float>( screenY - originY ) / static_cast<float>( scale ), fog )
+                               : color;
+            };
 
             for ( int32_t i = 0; i < spriteWidth + 2; ++i ) {
                 const Column & column = columns[static_cast<size_t>( i )];
@@ -7429,7 +6829,7 @@ namespace Dungeon
                     const uint32_t r = std::min( ( ( color >> 16U ) & 255U ) * column.light[0] >> 8U, 255U );
                     const uint32_t g = std::min( ( ( color >> 8U ) & 255U ) * column.light[1] >> 8U, 255U );
                     const uint32_t b = std::min( ( color & 255U ) * column.light[2] >> 8U, 255U );
-                    color = flatSurface | ( r << 16U ) | ( g << 8U ) | b;
+                    color = opaque | ( r << 16U ) | ( g << 8U ) | b;
 
                     if ( body != nullptr ) {
                         const int32_t bodyX = column.source + style.bodyX;
@@ -7442,13 +6842,13 @@ namespace Dungeon
                             color = blend( color, heat > 150 ? makeColor( 255, 190, 80 ) : makeColor( 220, 50, 16 ), std::min( heat + 40, 256U ) );
                         }
                     }
+                    color = cover( color, blockLeft, blockTop );
                     if ( style.flashPower > 0 ) {
                         color = blend( color, style.flash, style.flashPower );
                     }
 
                     if ( style.alpha >= 250 ) {
-                        // The dithering belongs to the sprite, so it moves together with it.
-                        fillScreen( blockLeft, blockTop, blockRight, blockBottom, getColorId( color, column.source, row ) );
+                        fillScreen( blockLeft, blockTop, blockRight, blockBottom, color );
                     }
                     else {
                         blendScreen( blockLeft, blockTop, blockRight, blockBottom, color, style.alpha );
@@ -7461,10 +6861,10 @@ namespace Dungeon
                           || ( i > 0 && isSolid( columns[static_cast<size_t>( i - 1 )].source, row ) )
                           || ( i <= spriteWidth && isSolid( columns[static_cast<size_t>( i + 1 )].source, row ) ) ) ) {
                     if ( isOutlineSolid ) {
-                        fillScreen( blockLeft, blockTop, blockRight, blockBottom, outlineId );
+                        fillScreen( blockLeft, blockTop, blockRight, blockBottom, cover( style.outline, blockLeft, blockTop ) );
                     }
                     else {
-                        blendScreen( blockLeft, blockTop, blockRight, blockBottom, style.outline, style.outlinePower );
+                        blendScreen( blockLeft, blockTop, blockRight, blockBottom, cover( style.outline, blockLeft, blockTop ), style.outlinePower );
                     }
                 }
             }
@@ -7493,7 +6893,7 @@ namespace Dungeon
                 const int32_t sceneX = static_cast<int32_t>( x ) + i - left;
                 const int32_t sceneY = static_cast<int32_t>( y ) - 1 - j - top;
                 if ( heat > 0.12F && scene.isInside( sceneX, sceneY ) ) {
-                    scene.at( sceneX, sceneY ) = darken( getTorchColor( heat ), static_cast<uint32_t>( power * 256 ) );
+                    scene.at( sceneX, sceneY ) = darken( getTorchColor( heat ), std::min( static_cast<uint32_t>( power * 256 ), 256U ) );
                 }
             }
         }
@@ -7958,6 +7358,7 @@ namespace Dungeon
         style.bodyX = offset;
         style.bodyY = sprite.y();
         style.feetRow = -sprite.y();
+        style.fog = visual.actor.isFlying ? 0.8F : 1.0F;
 
         pose.sprite = &sprite;
         pose.x = static_cast<double>( x + offsetX * style.scaleX );
@@ -8005,6 +7406,56 @@ namespace Dungeon
         pose.style.outline = makeColor( 150, 80, 230 );
         pose.style.outlinePower = 170;
         drawSprite( *pose.sprite, pose.x, pose.y, pose.style );
+    }
+
+    // Dust, spores and sparks which are always in the air. Every one has its own place on the floor, places are repeated far enough from each other.
+    void View::Data::drawMotes()
+    {
+        const GroundLook & look = getLook();
+        const double areaWidth = scene.width + 80;
+        const double areaHeight = scene.height + 80;
+        const double seconds = time / 1000;
+        const Color own = toColor( look.mote );
+        // They are smaller than pixels of creatures.
+        const int32_t size = std::max( scale * 2 / 3, 1 );
+
+        for ( int32_t i = 0; i < look.moteCount; ++i ) {
+            const double phase = static_cast<double>( getNoise( i, 1, 941 ) ) * 6.28;
+            const double speed = 0.6 + 0.8 * static_cast<double>( getNoise( i, 2, 941 ) );
+            const double x = static_cast<double>( getNoise( i, 3, 941 ) ) * areaWidth + std::sin( seconds * 0.7 * speed + phase ) * 16
+                             + static_cast<double>( look.fogSpeedX ) * seconds * 0.5 * speed;
+            const double y = static_cast<double>( getNoise( i, 4, 941 ) ) * areaHeight + std::sin( seconds * 0.9 * speed + phase * 2 ) * 7
+                             + static_cast<double>( look.moteSpeed ) * seconds * speed;
+            const double shiftX = left - 40;
+            const double shiftY = top - 40;
+            const double artX = shiftX + ( x - shiftX ) - std::floor( ( x - shiftX ) / areaWidth ) * areaWidth;
+            const double artY = shiftY + ( y - shiftY ) - std::floor( ( y - shiftY ) / areaHeight ) * areaHeight;
+
+            const Pos pos{ static_cast<int32_t>( std::floor( artX / tileSize ) ), static_cast<int32_t>( std::floor( artY / tileSize ) ) };
+            if ( !isInside( pos ) || isWallType( getType( pos ) ) ) {
+                continue;
+            }
+            const float visible = visibility[getIndex( pos )];
+            const float blink = 0.55F + 0.45F * static_cast<float>( std::sin( seconds * 1.7 * speed + phase * 3 ) );
+            Color color = own;
+            float power = visible * blink;
+            if ( !look.isMoteGlowing ) {
+                const Rgb light = getLight( static_cast<float>( artX ), static_cast<float>( artY ) );
+                color = toColor( { look.mote.r * light.r, look.mote.g * light.g, look.mote.b * light.b } );
+                power *= 0.75F;
+            }
+            const uint32_t alpha = static_cast<uint32_t>( power * 230 );
+            if ( alpha < 12 ) {
+                continue;
+            }
+            const int32_t screenX = toScreenX( artX );
+            const int32_t screenY = toScreenY( artY );
+            blendScreen( screenX, screenY, screenX + size, screenY + size, color, alpha );
+            if ( look.isMoteGlowing ) {
+                blendScreen( screenX - size, screenY, screenX + 2 * size, screenY + size, color, alpha / 4 );
+                blendScreen( screenX, screenY - size, screenX + size, screenY + 2 * size, color, alpha / 4 );
+            }
+        }
     }
 
     void View::Data::drawGrains()
@@ -8073,6 +7524,7 @@ namespace Dungeon
 
         SpriteStyle style;
         style.lightY = static_cast<float>( y ) + 6;
+        style.fog = 0.8F;
         style.minLight = 0.75F;
         style.outline = makeColor( 10, 6, 8 );
         style.outlinePower = 256;
@@ -8151,6 +7603,7 @@ namespace Dungeon
 
         SpriteStyle style;
         style.lightY = static_cast<float>( y ) + 6;
+        style.fog = 0.8F;
         style.minLight = 0.5F;
         style.outline = makeColor( 10, 6, 8 );
         style.outlinePower = 256;
@@ -8176,6 +7629,7 @@ namespace Dungeon
 
         SpriteStyle style;
         style.lightY = static_cast<float>( y ) + 6;
+        style.fog = 0.8F;
         style.minLight = 0.7F;
         style.outline = makeColor( 10, 6, 8 );
         style.outlinePower = 256;
@@ -8360,7 +7814,6 @@ namespace Dungeon
                     for ( size_t i = 0; i < auras.size(); ++i ) {
                         const double radius = 24 + 6 * static_cast<double>( i );
                         const double turn = time * ( i % 2 == 0 ? 0.0016 : -0.0016 );
-                        drawGlow( visual.x, visual.y + 8, 40, auras[i], 90 );
                         for ( int32_t dot = 0; dot < 36; ++dot ) {
                             // Three arcs with gaps, the head of every arc is the brightest.
                             const int32_t place = dot % 12;
@@ -8658,7 +8111,7 @@ namespace Dungeon
                         continue;
                     }
 
-                    fillScreen( startX + x * scale, startY + y * scale, startX + ( x + 1 ) * scale, startY + ( y + 1 ) * scale, getColorId( color, 1, 0 ) );
+                    fillScreen( startX + x * scale, startY + y * scale, startX + ( x + 1 ) * scale, startY + ( y + 1 ) * scale, color );
                 }
             }
         }
@@ -8710,6 +8163,15 @@ namespace Dungeon
     }
 
     // ---------------------------------------------------------------- Interface
+
+    uint8_t getNearestColorId( const uint32_t color, const int32_t x, const int32_t y )
+    {
+        const uint32_t value = ditherPattern[static_cast<size_t>( y & 3 )][static_cast<size_t>( x & 3 )];
+        const uint32_t r = std::clamp( ( ( color >> 16U ) & 255U ) + value, 4U, 259U ) - 4U;
+        const uint32_t g = std::clamp( ( ( color >> 8U ) & 255U ) + value, 4U, 259U ) - 4U;
+        const uint32_t b = std::clamp( ( color & 255U ) + value, 4U, 259U ) - 4U;
+        return getPalette().nearest[( ( r >> 2U ) << 12U ) | ( ( g >> 2U ) << 6U ) | ( b >> 2U )];
+    }
 
     View::View( World & world )
         : _data( std::make_unique<Data>( world ) )
@@ -8805,7 +8267,7 @@ namespace Dungeon
 
         void drawBlock( const double x, const double y, const int32_t blockWidth, const int32_t blockHeight, const uint32_t rgb, const uint32_t alpha ) override
         {
-            _data.drawBlock( x, y, blockWidth, blockHeight, flatSurface | rgb, alpha );
+            _data.drawBlock( x, y, blockWidth, blockHeight, opaque | rgb, alpha );
         }
 
         void drawItem( const int32_t itemId, const double x, const double y, const float size, const uint32_t alpha, const uint32_t flash ) override
@@ -8827,7 +8289,7 @@ namespace Dungeon
         Data & _data;
     };
 
-    void View::draw( fheroes2::Image & output, const int32_t scale, const double deltaTime )
+    void View::draw( Frame & frame, const int32_t scale, const double deltaTime )
     {
         Data & data = *_data;
 
@@ -8835,16 +8297,17 @@ namespace Dungeon
             data.reset();
         }
 
-        data.output = output.image();
-        data.outputWidth = output.width();
-        data.outputHeight = output.height();
+        assert( frame.pixels.size() == static_cast<size_t>( frame.width ) * static_cast<size_t>( frame.height ) );
+        data.output = frame.pixels.data();
+        data.outputWidth = frame.width;
+        data.outputHeight = frame.height;
         data.scale = std::max( scale, 1 );
 
-        // The width is a multiple of the block which is processed at once, see applyLight().
-        const int32_t sceneWidth = ( data.outputWidth / data.scale + 2 + blockSize - 1 ) / blockSize * blockSize;
+        const int32_t sceneWidth = data.outputWidth / data.scale + 2;
         const int32_t sceneHeight = data.outputHeight / data.scale + 2;
         if ( data.scene.width != sceneWidth || data.scene.height != sceneHeight ) {
             data.scene.resize( sceneWidth, sceneHeight );
+            data.haze.resize( sceneWidth, sceneHeight );
         }
 
         // The death of a boss is shown slowly.
@@ -8873,16 +8336,16 @@ namespace Dungeon
         data.updateCamera( fullTime );
 
         // The background: everything that belongs to the floor.
-        data.drawTiles();
-        data.drawShadows();
+        data.prepareTiles();
         data.collectLights();
         data.updateLight();
-        data.applyLight();
+        data.updateFog( time );
+        data.drawTiles();
+        data.drawShadows();
         data.drawMarks();
         data.drawFloorObjects();
         data.drawGlowingEffects();
-        data.convertBackground();
-        data.copyBackground( data.left, data.top, data.left + sceneWidth, data.top + sceneHeight );
+        data.drawBackground();
         Data::ScreenPainter painter( data );
         data.powerEffects.drawGround( painter );
 
@@ -8891,6 +8354,7 @@ namespace Dungeon
         data.drawGrains();
         data.drawChunks();
         data.drawEffects();
+        data.drawMotes();
         data.powerEffects.drawAir( painter );
         data.drawSigns();
         data.drawPrices();

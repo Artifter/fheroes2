@@ -1179,21 +1179,48 @@ namespace
                 }
             }
 
-            // We should clear the renderer to avoid graphical artifacts with most window compositors (in example, Android; Linux with X11 or Wayland)
-            // when the aspect ratio of the texture is different from that of the game window.
-            int returnCode = SDL_RenderClear( _renderer );
-            if ( returnCode < 0 ) {
-                ERROR_LOG( "Failed to clear renderer. The error value: " << returnCode << ", description: " << SDL_GetError() )
-                return;
+            _present();
+        }
+
+        bool renderTrueColors( const uint32_t * pixels ) override
+        {
+            if ( _surface == nullptr || _surface->format->BitsPerPixel != 32 ) {
+                return false;
             }
 
-            returnCode = SDL_RenderCopy( _renderer, _texture, nullptr, nullptr );
-            if ( returnCode < 0 ) {
-                ERROR_LOG( "Failed to copy render.The error value: " << returnCode << ", description: " << SDL_GetError() )
-                return;
+            assert( _renderer != nullptr && _texture != nullptr );
+
+            const uint32_t * source = pixels;
+            int32_t pitch = _surface->w * 4;
+
+            const SDL_PixelFormat & format = *_surface->format;
+            if ( format.Rmask != 0xFF0000U || format.Gmask != 0xFF00U || format.Bmask != 0xFFU ) {
+                // The order of colors is different.
+                if ( SDL_MUSTLOCK( _surface ) ) {
+                    SDL_LockSurface( _surface );
+                }
+                const uint32_t * in = pixels;
+                for ( int32_t y = 0; y < _surface->h; ++y ) {
+                    uint32_t * out = reinterpret_cast<uint32_t *>( static_cast<uint8_t *>( _surface->pixels ) + static_cast<ptrdiff_t>( y ) * _surface->pitch );
+                    for ( int32_t x = 0; x < _surface->w; ++x, ++in, ++out ) {
+                        *out = SDL_MapRGB( _surface->format, static_cast<uint8_t>( ( *in >> 16U ) & 255U ), static_cast<uint8_t>( ( *in >> 8U ) & 255U ),
+                                           static_cast<uint8_t>( *in & 255U ) );
+                    }
+                }
+                if ( SDL_MUSTLOCK( _surface ) ) {
+                    SDL_UnlockSurface( _surface );
+                }
+                source = static_cast<const uint32_t *>( _surface->pixels );
+                pitch = _surface->pitch;
             }
 
-            SDL_RenderPresent( _renderer );
+            const int returnCode = SDL_UpdateTexture( _texture, nullptr, source, pitch );
+            if ( returnCode < 0 ) {
+                ERROR_LOG( "Failed to update texture. The error value: " << returnCode << ", description: " << SDL_GetError() )
+            }
+
+            _present();
+            return true;
         }
 
         bool allocate( fheroes2::ResolutionInfo & resolutionInfo, bool isFullScreen ) override
@@ -1371,6 +1398,25 @@ namespace
         bool isMouseCursorActive() const override
         {
             return ( _window != nullptr ) && ( ( SDL_GetWindowFlags( _window ) & SDL_WINDOW_MOUSE_FOCUS ) == SDL_WINDOW_MOUSE_FOCUS );
+        }
+
+        void _present() const
+        {
+            // We should clear the renderer to avoid graphical artifacts with most window compositors (in example, Android; Linux with X11 or Wayland)
+            // when the aspect ratio of the texture is different from that of the game window.
+            int returnCode = SDL_RenderClear( _renderer );
+            if ( returnCode < 0 ) {
+                ERROR_LOG( "Failed to clear renderer. The error value: " << returnCode << ", description: " << SDL_GetError() )
+                return;
+            }
+
+            returnCode = SDL_RenderCopy( _renderer, _texture, nullptr, nullptr );
+            if ( returnCode < 0 ) {
+                ERROR_LOG( "Failed to copy render.The error value: " << returnCode << ", description: " << SDL_GetError() )
+                return;
+            }
+
+            SDL_RenderPresent( _renderer );
         }
 
         void _createPalette()
@@ -1585,6 +1631,50 @@ namespace fheroes2
         }
 
         _prevRoi = temp;
+    }
+
+    bool Display::renderTrueColors( uint32_t * pixels )
+    {
+        const Rect fullArea{ 0, 0, width(), height() };
+
+        // The cursor belongs to the image with the palette, so it has to be converted.
+        std::vector<std::pair<size_t, uint32_t>> backup;
+        if ( _cursor->isVisible() && _cursor->isSoftwareEmulation() && !_cursor->_image.empty() ) {
+            const Sprite & cursorImage = _cursor->_image;
+            Point position{ cursorImage.x(), cursorImage.y() };
+            if ( _cursor->_keepInScreenArea ) {
+                position.x = std::clamp<int32_t>( position.x, 0, width() - cursorImage.width() );
+                position.y = std::clamp<int32_t>( position.y, 0, height() - cursorImage.height() );
+            }
+
+            for ( int32_t y = std::max( 0, -position.y ); y < std::min( cursorImage.height(), height() - position.y ); ++y ) {
+                for ( int32_t x = std::max( 0, -position.x ); x < std::min( cursorImage.width(), width() - position.x ); ++x ) {
+                    const size_t source = static_cast<size_t>( y ) * static_cast<size_t>( cursorImage.width() ) + static_cast<size_t>( x );
+                    if ( !cursorImage.singleLayer() && cursorImage.transform()[source] != 0 ) {
+                        continue;
+                    }
+                    const RGB & rgb = currentRGBPalette[cursorImage.image()[source]];
+                    const size_t place = static_cast<size_t>( position.y + y ) * static_cast<size_t>( width() ) + static_cast<size_t>( position.x + x );
+                    backup.emplace_back( place, pixels[place] );
+                    pixels[place] = 0xFF000000U | ( static_cast<uint32_t>( rgb.r ) << 16U ) | ( static_cast<uint32_t>( rgb.g ) << 8U ) | rgb.b;
+                }
+            }
+        }
+
+        const bool isShown = _engine->renderTrueColors( pixels );
+
+        for ( const auto & [place, color] : backup ) {
+            pixels[place] = color;
+        }
+
+        if ( isShown ) {
+            if ( _postprocessing ) {
+                _postprocessing();
+            }
+            // The next usual picture must replace everything.
+            _prevRoi = fullArea;
+        }
+        return isShown;
     }
 
     void Display::updateNextRenderRoi( const Rect & roi )

@@ -21,12 +21,14 @@
 #include "dungeon_canvas.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdlib>
 #include <cstring>
 #include <utility>
 #include <vector>
 
+#include "image_palette.h"
 #include "localevent.h"
 #include "screen.h"
 #include "settings.h"
@@ -42,6 +44,10 @@ namespace
 
     fheroes2::Image canvas;
     int32_t canvasScale{ 1 };
+
+    Dungeon::Frame frame;
+    // The last picture on the screen was made from the frame and not only from the canvas.
+    bool isFrameShown{ false };
 
     // The content of the canvas right after grabScreen().
     std::vector<uint8_t> grabbedPixels;
@@ -135,8 +141,24 @@ int32_t Dungeon::getCanvasScale()
     return canvasScale;
 }
 
+Dungeon::Frame & Dungeon::getFrame()
+{
+    const fheroes2::Display & display = fheroes2::Display::instance();
+
+    if ( frame.width != display.width() || frame.height != display.height() ) {
+        frame.width = display.width();
+        frame.height = display.height();
+        frame.pixels.assign( static_cast<size_t>( frame.width ) * static_cast<size_t>( frame.height ), 0xFF000000U );
+    }
+
+    isFrameShown = true;
+    return frame;
+}
+
 void Dungeon::showCanvas()
 {
+    isFrameShown = false;
+
     fheroes2::Display & display = fheroes2::Display::instance();
 
     const int32_t width = display.width();
@@ -181,11 +203,15 @@ void Dungeon::grabScreen()
 
     uint8_t * out = canvas.image();
 
+    const bool isFrame = isFrameShown && frame.width == display.width() && frame.height == display.height();
+
     for ( int32_t y = 0; y < height; ++y ) {
-        const uint8_t * line = display.image() + static_cast<ptrdiff_t>( std::min( y * canvasScale + center, display.height() - 1 ) ) * display.width();
+        const ptrdiff_t start = static_cast<ptrdiff_t>( std::min( y * canvasScale + center, display.height() - 1 ) ) * display.width();
+        const uint8_t * line = display.image() + start;
 
         for ( int32_t x = 0; x < width; ++x, ++out ) {
-            *out = line[std::min( x * canvasScale + center, display.width() - 1 )];
+            const int32_t column = std::min( x * canvasScale + center, display.width() - 1 );
+            *out = isFrame ? getNearestColorId( frame.pixels[static_cast<size_t>( start + column )], x, y ) : line[column];
         }
     }
 
@@ -199,6 +225,9 @@ void Dungeon::mergeCanvas()
     const int32_t width = canvas.width();
     const int32_t height = canvas.height();
     assert( grabbedPixels.size() == static_cast<size_t>( width ) * height );
+    assert( frame.width == display.width() && frame.height == display.height() );
+
+    static const std::array<fheroes2::RGB, fheroes2::paletteSize> palette = fheroes2::getNormalizedRGBGamePalette();
 
     const uint8_t * in = canvas.image();
     const uint8_t * grabbed = grabbedPixels.data();
@@ -209,7 +238,7 @@ void Dungeon::mergeCanvas()
         }
 
         const int32_t top = y * canvasScale;
-        const int32_t bottom = std::min( top + canvasScale, display.height() );
+        const int32_t bottom = std::min( top + canvasScale, frame.height );
 
         for ( int32_t x = 0; x < width; ++x ) {
             if ( in[x] == grabbed[x] ) {
@@ -217,14 +246,28 @@ void Dungeon::mergeCanvas()
             }
 
             const int32_t left = x * canvasScale;
-            const int32_t right = std::min( left + canvasScale, display.width() );
+            const int32_t count = std::min( canvasScale, frame.width - left );
+            const fheroes2::RGB & rgb = palette[in[x]];
+            const uint32_t color = 0xFF000000U | ( static_cast<uint32_t>( rgb.r ) << 16U ) | ( static_cast<uint32_t>( rgb.g ) << 8U ) | rgb.b;
 
-            for ( int32_t line = top; line < bottom; ++line ) {
-                std::memset( display.image() + static_cast<ptrdiff_t>( line ) * display.width() + left, in[x], static_cast<size_t>( std::max( 0, right - left ) ) );
+            for ( int32_t line = top; count > 0 && line < bottom; ++line ) {
+                std::fill_n( frame.pixels.begin() + static_cast<ptrdiff_t>( line ) * frame.width + left, count, color );
             }
         }
     }
 
+    if ( display.renderTrueColors( frame.pixels.data() ) ) {
+        return;
+    }
+
+    // Only colors of the palette are available.
+    uint8_t * out = display.image();
+    for ( int32_t y = 0; y < frame.height; ++y ) {
+        const uint32_t * line = frame.pixels.data() + static_cast<ptrdiff_t>( y ) * frame.width;
+        for ( int32_t x = 0; x < frame.width; ++x, ++out ) {
+            *out = getNearestColorId( line[x], x / canvasScale, y / canvasScale );
+        }
+    }
     display.render();
 }
 

@@ -27,15 +27,21 @@
 #include "dungeon_world.h"
 #include "math_base.h"
 
-namespace fheroes2
-{
-    class Image;
-}
-
 namespace Dungeon
 {
     // Time of one step in milliseconds. While the player holds a key a new step starts exactly when the previous one ends, so the movement never stops.
     inline constexpr double stepDuration{ 150 };
+
+    // A picture in true colors: 0xFFRRGGBB.
+    struct Frame
+    {
+        int32_t width{ 0 };
+        int32_t height{ 0 };
+        std::vector<uint32_t> pixels;
+    };
+
+    // The most similar color of the palette of the game. Neighbouring pixels get a bit different values to hide steps between colors.
+    uint8_t getNearestColorId( const uint32_t color, const int32_t x, const int32_t y );
 
     // Draws the floor, creatures, light and all effects. It never changes the world.
     //
@@ -68,8 +74,8 @@ namespace Dungeon
         // steps. A negative value means that the hero stops after the current step.
         void setNextStepTime( const double time );
 
-        // Draws the whole screen in its real resolution. The output is a single layer image. The time is in milliseconds since the last call.
-        void draw( fheroes2::Image & output, const int32_t scale, const double deltaTime );
+        // Draws the whole screen in its real resolution. The time is in milliseconds since the last call.
+        void draw( Frame & frame, const int32_t scale, const double deltaTime );
 
         // The center of the tile on the screen.
         fheroes2::Point getTileCenter( const Pos & pos ) const;

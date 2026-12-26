@@ -163,6 +163,11 @@ namespace fheroes2
             // Do nothing.
         }
 
+        virtual bool renderTrueColors( const uint32_t * /*unused*/ )
+        {
+            return false;
+        }
+
         virtual bool allocate( ResolutionInfo & /*unused*/, bool /*unused*/ )
         {
             return false;
@@ -210,6 +215,10 @@ namespace fheroes2
 
         // Render a part of frame on screen.
         void render( const Rect & roi );
+
+        // Shows a picture in true colors (0xFFRRGGBB) instead of the image with the palette. It must have the size of the display. The image of the display is not
+        // changed. Returns false if the current mode of the screen supports only colors of the palette, nothing is shown in this case.
+        bool renderTrueColors( uint32_t * pixels );
 
         // Update the area which will be rendered on the next render() call.
         void updateNextRenderRoi( const Rect & roi );
