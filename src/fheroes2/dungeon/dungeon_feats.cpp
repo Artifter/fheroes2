@@ -82,6 +82,12 @@ namespace
         addItem( "gold", Artifact::ENDLESS_SACK_GOLD, gettext_noop( "Carry 400 gold." ) ).isDone
             = []( const World & world, const RunTracker & /* unused */ ) { return world.gold >= 400; };
 
+        {
+            FeatInfo & feat = addItem( "daily", Artifact::ENCHANTED_HOURGLASS, gettext_noop( "Finish a daily run, dead or alive." ) );
+            feat.target = 1;
+            feat.getTotal = []( const Records & records, const World * /* unused */ ) { return records.daily.isFinished ? 1 : 0; };
+        }
+
         addItem( "darkness", Artifact::SKULLCAP, gettext_noop( "Kill an enemy after your torch has gone out." ) ).isDone
             = []( const World & /* unused */, const RunTracker & tracker ) { return tracker.isKillInDarkness; };
 

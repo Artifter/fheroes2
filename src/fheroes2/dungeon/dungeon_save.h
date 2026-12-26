@@ -39,7 +39,12 @@ namespace Dungeon
         uint32_t seed{ 0 };
         // Artifacts that the player had not unlocked when the run began.
         std::vector<int32_t> lockedItems;
+        // The date of a daily run as a number, for example 20261231, or 0 for usual runs.
+        int32_t date{ 0 };
     };
+
+    // Everybody gets the same creature, the same dungeon and all artifacts on the same day.
+    RunSetup getDailySetup();
 
     // The same numbers mean that the state of the run is the same.
     uint32_t getChecksum( World & world );
@@ -75,6 +80,11 @@ namespace Dungeon
         }
 
         World & getWorld()
+        {
+            return *_world;
+        }
+
+        const World & getWorld() const
         {
             return *_world;
         }

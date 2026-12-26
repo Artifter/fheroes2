@@ -24,6 +24,7 @@
 #include <array>
 #include <cassert>
 #include <cstddef>
+#include <ctime>
 #include <iterator>
 #include <optional>
 
@@ -269,6 +270,20 @@ std::string Dungeon::getUserFilePath( const std::string & name )
     return System::concatPath( System::GetConfigDirectory( "fheroes2" ), name );
 }
 
+Dungeon::RunSetup Dungeon::getDailySetup()
+{
+    const tm today = System::GetTM( std::time( nullptr ) );
+
+    RunSetup setup;
+    setup.date = ( today.tm_year + 1900 ) * 10000 + ( today.tm_mon + 1 ) * 100 + today.tm_mday;
+
+    Rand::PCG32 generator( static_cast<uint64_t>( setup.date ) );
+    setup.heroType = static_cast<HeroType>( generator() % static_cast<uint32_t>( HeroType::COUNT ) );
+    setup.seed = generator();
+
+    return setup;
+}
+
 Dungeon::SavedRun::SavedRun( const RunSetup & setup )
     : _setup( setup )
     , _world( std::make_unique<World>( setup.heroType, setup.seed, setup.lockedItems ) )
@@ -277,6 +292,7 @@ Dungeon::SavedRun::SavedRun( const RunSetup & setup )
     data.push_back( formatVersion );
     data.push_back( static_cast<uint8_t>( setup.heroType ) );
     write32( data, setup.seed );
+    write32( data, static_cast<uint32_t>( setup.date ) );
     write32( data, static_cast<uint32_t>( setup.lockedItems.size() ) );
     for ( const int32_t itemId : setup.lockedItems ) {
         write32( data, static_cast<uint32_t>( itemId ) );
@@ -334,6 +350,7 @@ bool Dungeon::SavedRun::_replay( const std::vector<uint8_t> & data )
 
     const uint8_t heroType = reader.read8();
     _setup.seed = reader.read32();
+    _setup.date = static_cast<int32_t>( reader.read32() );
 
     const uint32_t lockedCount = reader.read32();
     for ( uint32_t i = 0; i < lockedCount && reader.isValid(); ++i ) {

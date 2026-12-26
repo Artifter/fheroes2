@@ -375,14 +375,14 @@ namespace
         }
     };
 
-    std::unique_ptr<SavedRun> startRun( const HeroType heroType )
+    RunSetup getNewSetup( const HeroType heroType )
     {
         RunSetup setup;
         setup.heroType = heroType;
         setup.seed = Rand::CurrentThreadRandomDevice()();
         setup.lockedItems = getLockedItems();
 
-        return std::make_unique<SavedRun>( setup );
+        return setup;
     }
 
     // Even a run without an end can have a good result.
@@ -407,22 +407,25 @@ void Dungeon::play()
     }
 
     while ( true ) {
-        const StartChoice choice = showHeroSelection( savedRun ? &savedRun->getWorld() : nullptr, notice );
+        const RunSetup dailySetup = getDailySetup();
+        const StartChoice choice = showHeroSelection( savedRun.get(), dailySetup, notice );
         notice.clear();
 
         if ( choice.type == StartType::QUIT ) {
             return;
         }
 
-        if ( choice.type == StartType::NEW_RUN ) {
+        if ( choice.type != StartType::CONTINUE ) {
             giveUp( savedRun );
-            savedRun = startRun( choice.heroType );
+            savedRun = std::make_unique<SavedRun>( choice.type == StartType::DAILY_RUN ? dailySetup : getNewSetup( choice.heroType ) );
         }
 
         RunResult result = Run( *savedRun ).play();
         while ( result == RunResult::RESTART ) {
             giveUp( savedRun );
-            savedRun = startRun( savedRun->getSetup().heroType );
+            // The daily run is always the same.
+            const RunSetup setup = savedRun->getSetup();
+            savedRun = std::make_unique<SavedRun>( setup.date != 0 ? setup : getNewSetup( setup.heroType ) );
             result = Run( *savedRun ).play();
         }
 

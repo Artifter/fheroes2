@@ -88,6 +88,13 @@ namespace
             readNumbers( config.StrParams( hero.name ), { &record.runs, &record.wins, &record.bestFloor, &record.fastestWin, &record.mostKills, &record.totalKills } );
         }
 
+        int32_t isVictory = 0;
+        int32_t isFinished = 0;
+        DailyRecord & daily = records.daily;
+        readNumbers( config.StrParams( "daily run" ), { &daily.date, &daily.floor, &daily.kills, &daily.turns, &isVictory, &isFinished } );
+        daily.isVictory = isVictory != 0;
+        daily.isFinished = isFinished != 0;
+
         for ( const std::string & part : StringSplit( config.StrParams( "goals" ), ',' ) ) {
             const std::string feat = StringTrim( part );
             if ( !feat.empty() ) {
@@ -118,6 +125,11 @@ void Dungeon::saveRecords()
         os << hero.name << " = " << record.runs << ", " << record.wins << ", " << record.bestFloor << ", " << record.fastestWin << ", " << record.mostKills << ", "
            << record.totalKills << std::endl;
     }
+
+    const DailyRecord & daily = records.daily;
+    os << std::endl << "# date, floor, kills, turns, is it a victory, is it finished" << std::endl;
+    os << "daily run = " << daily.date << ", " << daily.floor << ", " << daily.kills << ", " << daily.turns << ", " << ( daily.isVictory ? 1 : 0 ) << ", "
+       << ( daily.isFinished ? 1 : 0 ) << std::endl;
 
     os << std::endl << "# goals that were reached" << std::endl << "goals = ";
     for ( size_t i = 0; i < records.feats.size(); ++i ) {
@@ -168,6 +180,12 @@ Dungeon::RunReport Dungeon::registerRun( const RunSetup & setup, const World & w
             record.fastestWin = world.run.turns;
             report.isFastestWin = true;
         }
+    }
+
+    report.date = setup.date;
+    if ( setup.date > records.daily.date ) {
+        records.daily = { setup.date, world.depth, world.run.kills, world.run.turns, world.state == RunState::VICTORY, world.state != RunState::PLAYING };
+        report.isDailyResult = true;
     }
 
     // The first run beats nothing.

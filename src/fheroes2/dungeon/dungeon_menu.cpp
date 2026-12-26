@@ -40,6 +40,7 @@
 #include "dungeon_heroes.h"
 #include "dungeon_items.h"
 #include "dungeon_map.h"
+#include "dungeon_save.h"
 #include "game_assets.h"
 #include "icn.h"
 #include "image.h"
@@ -2264,7 +2265,7 @@ namespace
     }
 
     // The last choice of the player.
-    HeroType lastHeroType{ HeroType::PIKEMAN };
+    StartChoice lastChoice{ StartType::NEW_RUN, HeroType::PIKEMAN };
 
     // One of the choices on the first screen.
     struct Card
@@ -2289,7 +2290,7 @@ namespace
         return table;
     }
 
-    void drawCard( Image & canvas, const Card & card, const bool isSelected )
+    void drawCard( Image & canvas, const Card & card, const bool isSelected, const bool isSmallFont )
     {
         const Rect & area = card.area;
         drawPanel( canvas, area, isSelected ? colorGoldBright : colorStone, isSelected ? 6 : 11 );
@@ -2322,9 +2323,9 @@ namespace
             drawFittedImage( canvas, image, place );
         }
 
-        fheroes2::Text name( card.name, isSelected ? FontType::normalYellow() : FontType::normalWhite() );
+        fheroes2::Text name( card.name, { isSmallFont ? FontSize::SMALL : FontSize::NORMAL, isSelected ? FontColor::YELLOW : FontColor::WHITE } );
         name.fitToOneRow( area.width - 6 );
-        name.draw( area.x + ( area.width - name.width() ) / 2, area.y + area.height - 20, canvas );
+        name.draw( area.x + ( area.width - name.width() ) / 2, area.y + area.height - ( isSmallFont ? 17 : 20 ), canvas );
     }
 
     // These functions return the height of what they draw and only measure it if there is no image.
@@ -2406,12 +2407,60 @@ namespace
         return y - areaY;
     }
 
-    int32_t drawRunDescription( Image * image, const World & world, const FontType font, const int32_t areaX, const int32_t areaY, const int32_t areaWidth )
+    std::string getDailyName( const int32_t date )
+    {
+        const auto getTwoDigits = []( const int32_t number ) { return ( number < 10 ? "0" : "" ) + std::to_string( number ); };
+        return replaceText( _( "Daily run %{date}" ), "%{date}",
+                            std::to_string( date / 10000 ) + "-" + getTwoDigits( date / 100 % 100 ) + "-" + getTwoDigits( date % 100 ) );
+    }
+
+    int32_t drawDailyDescription( Image * image, const RunSetup & setup, const FontType font, const int32_t areaX, const int32_t areaY, const int32_t areaWidth )
+    {
+        const HeroInfo & hero = getHero( setup.heroType );
+        const FontType yellowFont{ font.size, FontColor::YELLOW };
+
+        const int32_t x = areaX + 12;
+        const int32_t width = areaWidth - 24;
+        int32_t y = areaY + 8;
+
+        if ( image != nullptr ) {
+            drawSprite( makeTextImage( _( hero.name ), largeGold() ), *image, x - 2, y );
+        }
+        y += 36;
+        y += drawWrappedText( image, getDailyName( setup.date ), FontType::normalYellow(), x, y, width ) + 6;
+        y += drawWrappedText( image, _( "Today everybody plays with this creature in the same dungeon. All artifacts are unlocked. Only the first try counts." ), font, x,
+                              y, width )
+             + 10;
+
+        if ( image != nullptr ) {
+            fill( *image, x, y, width, 1, colorGoldDark );
+        }
+        y += 8;
+        y += drawWrappedText( image, _( hero.attackDescription ), font, x, y, width ) + 5;
+        y += drawWrappedText( image, std::string( _( hero.abilityName ) ) + ": " + _( hero.abilityDescription ), font, x, y, width ) + 10;
+
+        const DailyRecord & record = getRecords().daily;
+        if ( record.date == setup.date ) {
+            std::string result = record.isVictory ? _( "Your result: victory in %{turns} turns, %{kills} kills." ) : _( "Your result: floor %{floor}, %{kills} kills." );
+            result = replaceNumber( replaceNumber( replaceNumber( result, "%{turns}", record.turns ), "%{floor}", record.floor ), "%{kills}", record.kills );
+
+            if ( image != nullptr ) {
+                fill( *image, x, y, width, 1, colorGoldDark );
+            }
+            y += 8;
+            y += drawWrappedText( image, result, yellowFont, x, y, width ) + 10;
+        }
+
+        return y - areaY;
+    }
+
+    int32_t drawRunDescription( Image * image, const SavedRun & run, const FontType font, const int32_t areaX, const int32_t areaY, const int32_t areaWidth )
     {
         const int32_t x = areaX + 12;
         const int32_t width = areaWidth - 24;
         int32_t y = areaY + 8;
 
+        const World & world = run.getWorld();
         const std::string health = std::to_string( world.hero.hp ) + "/" + std::to_string( world.hero.maxHp );
         if ( image != nullptr ) {
             drawSprite( makeTextImage( Monster( world.hero.monsterId ).GetName(), largeGold() ), *image, x - 2, y );
@@ -2419,6 +2468,10 @@ namespace
             drawText( *image, health, FontType::normalWhite(), x + width, y + 6, Align::RIGHT );
         }
         y += 36;
+
+        if ( run.getSetup().date != 0 ) {
+            y += drawWrappedText( image, getDailyName( run.getSetup().date ), FontType::normalYellow(), x, y, width ) + 2;
+        }
 
         const std::string floor = replaceNumber( replaceNumber( _( "Floor %{floor} of %{count}" ), "%{floor}", world.depth ), "%{count}", floorCount );
         y += drawWrappedText( image, floor + ". " + getThemeName( world.floor.theme ) + ".", FontType::normalYellow(), x, y, width ) + 6;
@@ -2527,7 +2580,7 @@ namespace
                 if ( isDone ) {
                     drawTick( canvas, area.x + area.width - 19, area.y + area.height / 2 - 5 );
                 }
-                else if ( feat.getTotal != nullptr ) {
+                else if ( feat.getTotal != nullptr && feat.target > 1 ) {
                     const std::string progress = std::to_string( std::min( feat.getTotal( getRecords(), nullptr ), feat.target ) ) + "/" + std::to_string( feat.target );
                     drawText( canvas, progress, yellowFont, area.x + area.width - 8, y, Align::RIGHT );
                 }
@@ -2537,8 +2590,8 @@ namespace
             const FeatInfo & feat = feats[static_cast<size_t>( selected )];
             const std::string reward
                 = getRewardName( feat ) + ". " + ( feat.hero ? _( getHero( *feat.hero ).attackDescription ) : _( getItem( feat.itemId ).description ) );
-            const int32_t rewardHeight = drawWrappedText( nullptr, reward, FontType::normalWhite(), 0, 0, width - 40 );
-            drawWrappedText( &canvas, reward, FontType::normalWhite(), 20, height - 56 - rewardHeight / 2, width - 40, Align::CENTER );
+            const int32_t rewardHeight = drawWrappedText( nullptr, reward, font, 0, 0, width - 40 );
+            drawWrappedText( &canvas, reward, font, 20, height - 56 - rewardHeight / 2, width - 40, Align::CENTER );
 
             drawButton( canvas, buttons.front(), true );
 
@@ -2549,7 +2602,7 @@ namespace
     }
 }
 
-Dungeon::StartChoice Dungeon::showHeroSelection( const World * savedWorld, const std::string & notice )
+Dungeon::StartChoice Dungeon::showHeroSelection( const SavedRun * savedRun, const RunSetup & dailySetup, const std::string & notice )
 {
     const std::vector<HeroInfo> & heroes = getHeroes();
 
@@ -2562,17 +2615,19 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const World * savedWorld, const
     const bool isBig = height >= 700;
 
     std::vector<Card> cards;
-    if ( savedWorld != nullptr ) {
-        cards.push_back( { StartType::CONTINUE, savedWorld->heroType, savedWorld->hero.monsterId, _( "Continue" ), nullptr, {} } );
+    if ( savedRun != nullptr ) {
+        const World & world = savedRun->getWorld();
+        cards.push_back( { StartType::CONTINUE, world.heroType, world.hero.monsterId, _( "Continue" ), nullptr, {} } );
     }
     for ( const HeroInfo & hero : heroes ) {
         cards.push_back( { StartType::NEW_RUN, hero.type, hero.monsterIds.front(), _( hero.name ), getLock( hero.type ), {} } );
     }
+    cards.push_back( { StartType::DAILY_RUN, dailySetup.heroType, getHero( dailySetup.heroType ).monsterIds.front(), _( "Daily run" ), nullptr, {} } );
 
     // The saved run is the first choice.
     size_t selected = 0;
-    for ( size_t i = 0; i < cards.size() && savedWorld == nullptr; ++i ) {
-        if ( cards[i].type == StartType::NEW_RUN && cards[i].heroType == lastHeroType ) {
+    for ( size_t i = 0; i < cards.size() && savedRun == nullptr; ++i ) {
+        if ( cards[i].type == lastChoice.type && ( cards[i].type == StartType::DAILY_RUN || cards[i].heroType == lastChoice.heroType ) ) {
             selected = i;
         }
     }
@@ -2587,6 +2642,10 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const World * savedWorld, const
     for ( int32_t i = 0; i < count; ++i ) {
         cards[static_cast<size_t>( i )].area = { cardsX + i * ( cardWidth + cardGap ), cardsY, cardWidth, cardHeight };
     }
+
+    // All names must look the same.
+    const bool isSmallFont
+        = std::any_of( cards.begin(), cards.end(), [cardWidth]( const Card & card ) { return getTextWidth( card.name, FontType::normalWhite() ) > cardWidth - 6; } );
 
     const int32_t scale = cardsY >= 480 ? 3 : 2;
     const int32_t infoWidth = std::min( 340, width / 2 - 20 );
@@ -2620,7 +2679,7 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const World * savedWorld, const
 
         if ( settings.update( loop ) ) {
             toggleFullScreen();
-            return showHeroSelection( savedWorld, notice );
+            return showHeroSelection( savedRun, dailySetup, notice );
         }
 
         if ( loop.isPressed( { Key::KEY_ESCAPE } ) ) {
@@ -2664,13 +2723,16 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const World * savedWorld, const
             isStarted = false;
         }
 
-        if ( isStarted && savedWorld != nullptr && card.type != StartType::CONTINUE && !isWarned ) {
+        if ( isStarted && savedRun != nullptr && card.type != StartType::CONTINUE && !isWarned ) {
             isWarned = true;
             isStarted = false;
         }
 
         if ( isStarted ) {
-            lastHeroType = card.heroType;
+            lastChoice = { card.type, card.heroType };
+            if ( card.type == StartType::CONTINUE ) {
+                lastChoice.type = savedRun->getSetup().date != 0 ? StartType::DAILY_RUN : StartType::NEW_RUN;
+            }
             AudioManager::PlaySound( fheroes2::getMonsterData( card.monsterId ).sounds.meleeAttack );
             return { card.type, card.heroType };
         }
@@ -2699,9 +2761,12 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const World * savedWorld, const
 
         // Description. Its height is measured first.
         const FontType textFont = isBig ? FontType::normalWhite() : FontType::smallWhite();
-        const auto drawDescription = [&card, &savedWorld, &textFont, infoWidth]( Image * image, const int32_t x, const int32_t y ) {
+        const auto drawDescription = [&card, savedRun, &dailySetup, &textFont, infoWidth]( Image * image, const int32_t x, const int32_t y ) {
             if ( card.type == StartType::CONTINUE ) {
-                return drawRunDescription( image, *savedWorld, textFont, x, y, infoWidth );
+                return drawRunDescription( image, *savedRun, textFont, x, y, infoWidth );
+            }
+            if ( card.type == StartType::DAILY_RUN ) {
+                return drawDailyDescription( image, dailySetup, textFont, x, y, infoWidth );
             }
             return drawHeroDescription( image, getHero( card.heroType ), card.lock, textFont, x, y, infoWidth );
         };
@@ -2712,7 +2777,7 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const World * savedWorld, const
         drawDescription( &canvas, infoArea.x, infoArea.y );
 
         for ( size_t i = 0; i < cards.size(); ++i ) {
-            drawCard( canvas, cards[i], i == selected );
+            drawCard( canvas, cards[i], i == selected, isSmallFont );
         }
 
         settings.draw( canvas, loop );
@@ -3036,7 +3101,14 @@ bool Dungeon::showResults( const World & world, const RunReport & report, const 
             const int32_t killerFrame = getStandingFrame( killerId );
             drawCreature( canvas, killerIcn, killerFrame, { stage.x + 30 * scale + getBodyCenter( killerIcn, killerFrame ) * scale, stage.y }, scale, nullptr, true );
         }
-        drawText( canvas, _( getHero( world.heroType ).name ), FontType::normalYellow(), stage.x, stage.y + 14, Align::CENTER );
+        std::string name = _( getHero( world.heroType ).name );
+        if ( report.date != 0 ) {
+            name += ". " + getDailyName( report.date );
+            if ( !report.isDailyResult ) {
+                name += std::string( " " ) + _( "(practice)" );
+            }
+        }
+        drawText( canvas, name, FontType::normalYellow(), stage.x, stage.y + 14, Align::CENTER );
         if ( !isVictory && !world.run.killer.empty() ) {
             int32_t y = stage.y + 33;
             y += drawWrappedText( &canvas, replaceText( _( "Killed by: %{name}" ), "%{name}", world.run.killer ), FontType::normalWhite(), stage.x - width / 5, y,

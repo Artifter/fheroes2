@@ -37,6 +37,8 @@ namespace fheroes2
 namespace Dungeon
 {
     struct FeatInfo;
+    struct RunSetup;
+    class SavedRun;
 
     // Everything that is drawn above the game: health, torch, gold, items, combo, minimap, log, big announcements, description of an item under the hero or under
     // the mouse cursor.
@@ -68,7 +70,8 @@ namespace Dungeon
     {
         QUIT,
         CONTINUE,
-        NEW_RUN
+        NEW_RUN,
+        DAILY_RUN
     };
 
     struct StartChoice
@@ -78,8 +81,8 @@ namespace Dungeon
         HeroType heroType{ HeroType::PIKEMAN };
     };
 
-    // 'savedWorld' is the run that can be continued or nullptr. The notice is shown under the title if it is not empty.
-    StartChoice showHeroSelection( const World * savedWorld, const std::string & notice );
+    // 'savedRun' is the run that can be continued or nullptr. The notice is shown under the title if it is not empty.
+    StartChoice showHeroSelection( const SavedRun * savedRun, const RunSetup & dailySetup, const std::string & notice );
 
     enum class PauseResult : uint8_t
     {
