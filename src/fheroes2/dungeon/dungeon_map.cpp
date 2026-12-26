@@ -53,6 +53,7 @@ namespace
     //   e  floor, an enemy likes it   *  floor, a good place for loot   x  floor that stays empty
     //   a  artifact                   c  goods of a shop
     //   H  the place of the hero      >  stairs                     B  boss
+    //   $  loot which is not easy to reach: nothing important is there
     //   =  crumbling floor            %  cracked wall               K  powder keg
     //   I  idol    C  cage    S  statue    R  scroll    F  melting pot
 
@@ -188,7 +189,97 @@ namespace
                        { RoomType::NORMAL, ANYWHERE, Taste::SWARM, { ".......", ".e#.#e.", "...*...", ".e#.#e.", "......." } },
                        { RoomType::NORMAL, ANYWHERE, Taste::STRONG, { ".....", ".e.e.", "..#..", ".e*..", "....." } },
 
+                       // ------------------------------------------------ Rooms where the place is a weapon
+
+                       // Powder in every corner: fight close to it or use it first.
+                       { RoomType::NORMAL, ANYWHERE, Taste::SWARM, { ".........", ".K.e.e.K.", ".........", "..#.*.#..", ".........", ".K.e.e.K.", "........." } },
+                       // One spark is enough for all of them.
+                       { RoomType::NORMAL,
+                         IN_CRYPT | IN_FURNACE,
+                         Taste::SWARM,
+                         { "...........", ".e.......e.", "..K..K..K..", "....e.e....", "..K..K..K..", ".e...*...e.", "..........." } },
+                       // Somebody has walled up a treasure and forgotten the powder.
+                       { RoomType::NORMAL, ANYWHERE, Taste::ANY, { ".........", "..e###.e.", "...%$#...", ".eK###...", "....*..e.", "........." } },
+                       // Three gates of blades, or the long way around.
+                       { RoomType::NORMAL,
+                         IN_CRYPT | IN_FURNACE,
+                         Taste::ANY,
+                         { "...1.2.1...", ".e.1.2.1.e.", "...1.2.1.*.", "...1.2.1...", ".e.1.2.1.e.", "..........." } },
+                       // A snail: there is only one way in and one way out.
+                       { RoomType::NORMAL,
+                         IN_CRYPT | IN_WARRENS,
+                         Taste::SWARM,
+                         { ".......#.", ".#####.#.", ".#...#.#.", ".#.#*#.#.", ".#.###.#.", ".#e.e..#.", ".#######.", "........." } },
+                       // Holes everywhere: every push counts.
+                       { RoomType::NORMAL,
+                         IN_CRYPT | IN_WARRENS,
+                         Taste::CHASM,
+                         { ".........", ".o.o.o.o.", "...e.....", ".o.o.o.o.", ".....*.e.", ".o.o.o.o.", ".e.......", ".o.o.o.o.", "........." } },
+                       // The bridges hold only once.
+                       { RoomType::NORMAL,
+                         ANYWHERE,
+                         Taste::CHASM,
+                         { "....ooo....", ".e..===..e.", "....ooo....", "....ooo....", ".*..===..e.", "....ooo....", "..........." } },
+                       // A swamp: everybody stands in water.
+                       { RoomType::NORMAL,
+                         IN_WARRENS,
+                         Taste::SWARM,
+                         { "~~~.~~~.~~~", "~e~~~.~~~e~", "~~.~~~~~.~~", ".~~~#*#~~~.", "~~.~~~~~.~~", "~e~~~.~~~e~", "~~~.~~~.~~~" } },
+                       // Stay in the middle, throw them to the walls.
+                       { RoomType::NORMAL,
+                         IN_WARRENS | IN_CRYPT,
+                         Taste::STRONG,
+                         { "^^^...^^^", "^...e...^", "^.......^", "..e.*.e..", "^.......^", "^...e...^", "^^^...^^^" } },
+                       // A keg is stuck in the only window of this wall.
+                       { RoomType::NORMAL, ANYWHERE, Taste::SHOOTERS, { ".....#.....", ".e...#...e.", ".....K.....", ".*...#...e.", ".....#.....", "..........." } },
+                       // Flames divide it into four parts.
+                       { RoomType::NORMAL,
+                         IN_FURNACE,
+                         Taste::SHOOTERS,
+                         { ".....f.....", ".e...f...e.", "...........", "fff..*..fff", "...........", ".e...f...e.", ".....f....." } },
+                       // Two bridges over a river of fire. There is something in the fire.
+                       { RoomType::NORMAL,
+                         IN_FURNACE,
+                         Taste::CHASM,
+                         { "...........", ".e.....e...", "ff.fffff.ff", "ff.ff$ff.ff", "ff.fffff.ff", "....e...e..", "..*........" } },
+                       // A mill: the blades turn around the middle.
+                       { RoomType::NORMAL,
+                         IN_FURNACE,
+                         Taste::ANY,
+                         { ".........", ".121.121.", ".2#...#2.", ".1..e..1.", "...e*e...", ".1..e..1.", ".2#...#2.", ".121.121.", "........." } },
+                       // Old columns: an explosion turns the cover into dust.
+                       { RoomType::NORMAL, IN_CRYPT, Taste::SHOOTERS, { ".........", ".#.%.#.%.", "..e...e..", ".%.#*#.#.", "..e...e..", ".#.%.#.%.", "........." } },
+                       // Archers behind a crack in the floor.
+                       { RoomType::NORMAL, ANYWHERE, Taste::SHOOTERS, { "...........", "....*......", "..ooo.ooo..", "...e...e...", "..........." } },
+                       // Walled up graves. The powder stands next to them.
+                       { RoomType::NORMAL, IN_CRYPT | IN_WARRENS, Taste::STRONG, { "#$#.....#$#", "#%#..e..#%#", "..K.....K..", "..e..*..e..", "..........." } },
+                       // Teeth in the walls.
+                       { RoomType::NORMAL,
+                         IN_WARRENS | IN_FURNACE,
+                         Taste::SWARM,
+                         { "^.^.^.^.^", ".........", "..e...e..", "....*....", "..e...e..", ".........", "^.^.^.^.^" } },
+                       // The fight itself destroys this place.
+                       { RoomType::NORMAL, ANYWHERE, Taste::CHASM, { ".........", ".==o.o==.", ".==o.o==.", ".e..*..e.", ".==o.o==.", ".==o.o==.", "........." } },
+                       // Powder on the edge.
+                       { RoomType::NORMAL,
+                         IN_FURNACE | IN_WARRENS,
+                         Taste::CHASM,
+                         { ".........", ".K.ooo.K.", "...ooo...", ".e..*..e.", "...ooo...", ".K.ooo.K.", "........." } },
+                       // A cooling pond with a burning shore.
+                       { RoomType::NORMAL, IN_FURNACE, Taste::STRONG, { ".........", ".f~~~~~f.", ".~~.e.~~.", ".~e.*.e~.", ".~~.e.~~.", ".f~~~~~f.", "........." } },
+
                        // ------------------------------------------------ Arenas
+
+                       // Powder for those who are quick enough.
+                       { RoomType::ARENA,
+                         ANYWHERE,
+                         Taste::ANY,
+                         { ".........", ".K.....K.", "...#.#...", "..e...e..", "....x....", "..e...e..", "...#.#...", ".K.....K.", "........." } },
+                       // Nobody can run in circles here for a long time.
+                       { RoomType::ARENA,
+                         ANYWHERE,
+                         Taste::ANY,
+                         { "...........", "..==...==..", "..==.e.==..", ".e...x...e.", "..==.e.==..", "..==...==..", "..........." } },
 
                        { RoomType::ARENA,
                          ANYWHERE,
@@ -1542,12 +1633,12 @@ namespace
         int32_t scroll = 0;
         for ( Fixture & fixture : _floor.fixtures ) {
             if ( fixture.type == FixtureType::CAGE || fixture.type == FixtureType::STATUE ) {
-                assert( !kinds.empty() );
-                fixture.value = kinds.back();
-                // Prisoners are always different.
-                if ( kinds.size() > 1 ) {
-                    kinds.pop_back();
-                }
+                // All of them are different. A champion must be strong.
+                const auto iter = std::find_if( kinds.begin(), kinds.end(),
+                                                [&fixture]( const int32_t kind ) { return fixture.type != FixtureType::STATUE || getEnemy( kind ).cost >= 4; } );
+                assert( iter != kinds.end() );
+                fixture.value = *iter;
+                kinds.erase( iter );
             }
             else if ( fixture.type == FixtureType::SCROLL ) {
                 fixture.value = scroll % static_cast<int32_t>( Scroll::COUNT );
@@ -1598,6 +1689,18 @@ namespace
             otherPlaces.emplace_back();
             if ( node.type != RoomType::NORMAL ) {
                 continue;
+            }
+
+            for ( const Pos & pos : _getTiles( roomId, '$' ) ) {
+                if ( _world.chance( 35 ) ) {
+                    _addPickup( PickupType::CHEST, pos, 0 );
+                }
+                else if ( _world.chance( 50 ) ) {
+                    _addPickup( PickupType::CONSUMABLE, pos, getConsumable() );
+                }
+                else {
+                    _addPickup( PickupType::GOLD, pos, getGold() * 2 );
+                }
             }
 
             for ( const Pos & pos : places ) {

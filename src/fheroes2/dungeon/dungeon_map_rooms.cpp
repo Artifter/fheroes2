@@ -486,7 +486,7 @@ namespace Dungeon
         for ( const Fixture & statue : statues ) {
             Actor champion = makeEnemy( statue.value, world.depth );
             makeElite( champion );
-            champion.maxHp += champion.maxHp / 3;
+            champion.maxHp += champion.maxHp * 2 / 3;
             champion.hp = champion.maxHp;
             champion.pos = statue.pos;
             champion.isAwake = true;
