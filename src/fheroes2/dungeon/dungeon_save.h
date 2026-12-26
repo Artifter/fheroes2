@@ -24,8 +24,10 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "dungeon_feats.h"
 #include "dungeon_world.h"
 
 namespace Dungeon
@@ -35,6 +37,8 @@ namespace Dungeon
     {
         HeroType heroType{ HeroType::PIKEMAN };
         uint32_t seed{ 0 };
+        // Artifacts that the player had not unlocked when the run began.
+        std::vector<int32_t> lockedItems;
     };
 
     // The same numbers mean that the state of the run is the same.
@@ -81,6 +85,17 @@ namespace Dungeon
         // Nobody is going to continue this run.
         void remove();
 
+        // Returns all events since the last call.
+        std::vector<Event> takeEvents()
+        {
+            return std::exchange( _events, {} );
+        }
+
+        const RunTracker & getTracker() const
+        {
+            return _tracker;
+        }
+
     private:
         SavedRun() = default;
 
@@ -88,6 +103,8 @@ namespace Dungeon
 
         RunSetup _setup;
         std::unique_ptr<World> _world;
+        RunTracker _tracker;
+        std::vector<Event> _events;
         std::ofstream _file;
     };
 }

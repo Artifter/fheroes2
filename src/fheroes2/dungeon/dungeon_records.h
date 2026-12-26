@@ -23,6 +23,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 #include "dungeon_world.h"
 
@@ -47,6 +49,8 @@ namespace Dungeon
     struct Records
     {
         std::array<HeroRecord, static_cast<size_t>( HeroType::COUNT )> heroes;
+        // Goals that were reached, see FeatInfo::id.
+        std::vector<std::string> feats;
 
         const HeroRecord & getHero( const HeroType type ) const
         {

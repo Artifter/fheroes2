@@ -24,6 +24,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <limits>
+#include <utility>
 
 #include "dungeon_enemies.h"
 #include "dungeon_heroes.h"
@@ -118,8 +119,9 @@ namespace Dungeon
         return cells[static_cast<size_t>( pos.y ) * width + pos.x];
     }
 
-    World::World( const HeroType type, const uint32_t seed )
+    World::World( const HeroType type, const uint32_t seed, std::vector<int32_t> locked /* = {} */ )
         : heroType( type )
+        , lockedItems( std::move( locked ) )
         , _generator( seed )
     {
         // Items can give other items, references to them must stay valid.

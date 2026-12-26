@@ -30,6 +30,7 @@
 
 #include "cursor.h"
 #include "dungeon_canvas.h"
+#include "dungeon_feats.h"
 #include "dungeon_menu.h"
 #include "dungeon_records.h"
 #include "dungeon_save.h"
@@ -201,7 +202,7 @@ namespace
                 if ( _world.state != RunState::PLAYING ) {
                     _endingTime += time;
                     if ( _endingTime > endingDuration ) {
-                        return showResults( _world, _report ) ? RunResult::RESTART : RunResult::CHOOSE_HERO;
+                        return showResults( _world, _report, _unlocked ) ? RunResult::RESTART : RunResult::CHOOSE_HERO;
                     }
                 }
             }
@@ -214,6 +215,8 @@ namespace
         Hud _hud;
 
         RunReport _report;
+        // Goals that were reached during this run.
+        std::vector<const FeatInfo *> _unlocked;
 
         std::optional<Action> _queuedAction;
         fheroes2::Key _heldKey{ fheroes2::Key::NONE };
@@ -228,11 +231,16 @@ namespace
             }
 
             _processEvents();
+
+            for ( const FeatInfo * feat : checkFeats( _world, _savedRun.getTracker() ) ) {
+                _hud.announce( *feat );
+                _unlocked.push_back( feat );
+            }
         }
 
         void _processEvents()
         {
-            std::vector<Event> events = _world.takeEvents();
+            std::vector<Event> events = _savedRun.takeEvents();
 
             const auto newFloor = std::find_if( events.begin(), events.end(), []( const Event & event ) { return event.type == EventType::NEW_FLOOR; } );
             if ( newFloor != events.end() ) {
@@ -372,6 +380,7 @@ namespace
         RunSetup setup;
         setup.heroType = heroType;
         setup.seed = Rand::CurrentThreadRandomDevice()();
+        setup.lockedItems = getLockedItems();
 
         return std::make_unique<SavedRun>( setup );
     }

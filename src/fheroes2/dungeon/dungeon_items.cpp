@@ -1005,7 +1005,7 @@ namespace
 
     bool isAvailable( const World & world, const ItemInfo & info )
     {
-        if ( world.hasItem( info.id ) ) {
+        if ( world.hasItem( info.id ) || std::find( world.lockedItems.begin(), world.lockedItems.end(), info.id ) != world.lockedItems.end() ) {
             return false;
         }
 

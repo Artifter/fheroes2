@@ -271,14 +271,20 @@ std::string Dungeon::getUserFilePath( const std::string & name )
 
 Dungeon::SavedRun::SavedRun( const RunSetup & setup )
     : _setup( setup )
-    , _world( std::make_unique<World>( setup.heroType, setup.seed ) )
+    , _world( std::make_unique<World>( setup.heroType, setup.seed, setup.lockedItems ) )
 {
     std::vector<uint8_t> data( fileMark.begin(), fileMark.end() );
     data.push_back( formatVersion );
     data.push_back( static_cast<uint8_t>( setup.heroType ) );
     write32( data, setup.seed );
+    write32( data, static_cast<uint32_t>( setup.lockedItems.size() ) );
+    for ( const int32_t itemId : setup.lockedItems ) {
+        write32( data, static_cast<uint32_t>( itemId ) );
+    }
     write32( data, ::getChecksum( data, data.size() ) );
     write32( data, Dungeon::getChecksum( *_world ) );
+
+    _events = _world->takeEvents();
 
     // The game works without this file as well, for example if the disk is full.
     _file.open( getSaveFilePath(), std::ios::binary | std::ios::trunc );
@@ -329,13 +335,18 @@ bool Dungeon::SavedRun::_replay( const std::vector<uint8_t> & data )
     const uint8_t heroType = reader.read8();
     _setup.seed = reader.read32();
 
+    const uint32_t lockedCount = reader.read32();
+    for ( uint32_t i = 0; i < lockedCount && reader.isValid(); ++i ) {
+        _setup.lockedItems.push_back( static_cast<int32_t>( reader.read32() ) );
+    }
+
     const size_t headerSize = reader.getPosition();
     if ( reader.read32() != ::getChecksum( data, std::min( headerSize, data.size() ) ) || !reader.isValid() || heroType >= static_cast<uint8_t>( HeroType::COUNT ) ) {
         return false;
     }
     _setup.heroType = static_cast<HeroType>( heroType );
 
-    _world = std::make_unique<World>( _setup.heroType, _setup.seed );
+    _world = std::make_unique<World>( _setup.heroType, _setup.seed, _setup.lockedItems );
 
     if ( reader.read32() != Dungeon::getChecksum( *_world ) || !reader.isValid() ) {
         return false;
@@ -350,7 +361,7 @@ bool Dungeon::SavedRun::_replay( const std::vector<uint8_t> & data )
         }
 
         _world->act( *action );
-        _world->takeEvents();
+        _tracker.update( *_world, _world->takeEvents() );
 
         if ( reader.read32() != Dungeon::getChecksum( *_world ) ) {
             return false;
@@ -380,6 +391,10 @@ bool Dungeon::SavedRun::act( const Action & action )
     writeData( _file, { packAction( action ) } );
 
     const bool isDone = _world->act( action );
+
+    std::vector<Event> events = _world->takeEvents();
+    _tracker.update( *_world, events );
+    std::move( events.begin(), events.end(), std::back_inserter( _events ) );
 
     if ( _world->state != RunState::PLAYING ) {
         remove();

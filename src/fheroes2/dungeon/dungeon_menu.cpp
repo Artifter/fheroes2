@@ -36,6 +36,7 @@
 #include "cursor.h"
 #include "dungeon_canvas.h"
 #include "dungeon_enemies.h"
+#include "dungeon_feats.h"
 #include "dungeon_heroes.h"
 #include "dungeon_items.h"
 #include "dungeon_map.h"
@@ -270,6 +271,21 @@ namespace
         static constexpr std::array<const char *, 10> pattern{ "..0000...........", ".011110..........", "01133110000000000", "01300113333333310", "01300111111111110",
                                                                "01133112222121210", "0211112000010101.", ".022220...010101.", "..0000....000000.", "................." };
         drawPattern( image, x, y, pattern, { 36, 113, 121, 108, 0 } );
+    }
+
+    void drawPadlock( Image & image, const int32_t x, const int32_t y )
+    {
+        static constexpr std::array<const char *, 15> pattern{ "...000000...", "..01111110..", ".0110000110.", ".010....010.", ".010....010.",
+                                                               "000000000000", "013333333320", "013111111120", "013110011120", "013110011120",
+                                                               "013111011120", "013110011120", "013111111120", "012222222220", "000000000000" };
+        drawPattern( image, x, y, pattern, { 36, 117, 124, 111, 0 } );
+    }
+
+    void drawTick( Image & image, const int32_t x, const int32_t y )
+    {
+        static constexpr std::array<const char *, 10> pattern{ ".........000", "........0110", ".......01110", "000...01110.", "0110.01110..",
+                                                               "0111011110..", ".01111110...", "..011110....", "...0110.....", "....00......" };
+        drawPattern( image, x, y, pattern, { 36, 111, 0, 0, 0 } );
     }
 
     // ---------------------------------------------------------------- Text
@@ -670,6 +686,8 @@ namespace
     constexpr double itemBannerTime{ 3400 };
     constexpr double floorBannerTime{ 2200 };
     constexpr double flashTime{ 450 };
+    constexpr double goalBannerTime{ 4200 };
+    constexpr double goalSlideTime{ 220 };
     constexpr double hurtDuration{ 380 };
     constexpr double comboPopTime{ 260 };
 
@@ -720,6 +738,10 @@ namespace
         bool isBannerRed{ false };
 
         std::map<int32_t, double> bossHp;
+
+        // Goals that were reached and still have to be shown one after another.
+        std::vector<const FeatInfo *> goals;
+        double goalTime{ 0 };
 
         Point cursor{ -1, -1 };
         double cursorTime{ 100000 };
@@ -1386,6 +1408,55 @@ namespace
     }
 }
 
+// ---------------------------------------------------------------- Goals
+
+namespace
+{
+    std::string getRewardName( const FeatInfo & feat )
+    {
+        return feat.hero ? _( getHero( *feat.hero ).name ) : _( getItem( feat.itemId ).name );
+    }
+
+    // The picture takes 34 x 34 pixels.
+    void drawReward( Image & canvas, const FeatInfo & feat, const int32_t x, const int32_t y, const bool isDark )
+    {
+        const Rect area{ x, y, 34, 34 };
+        fill( canvas, x, y, area.width, area.height, colorBlack );
+
+        if ( feat.hero ) {
+            const int32_t monsterId = getHero( *feat.hero ).monsterIds.front();
+            const std::vector<int> frames = AnimationReference( monsterId ).getAnimationVector( Monster_Info::STATIC );
+            drawFittedImage( canvas, Assets::getImage( fheroes2::getMonsterData( monsterId ).icnId, frames.empty() ? 0U : static_cast<uint32_t>( frames.front() ) ),
+                             { x + 2, y + 2, 30, 30 } );
+        }
+        else {
+            drawSprite( getSmallArtifact( feat.itemId ), canvas, x + 1, y + 1 );
+        }
+
+        if ( isDark ) {
+            applyTable( canvas, area, getDarkTable( feat.hero ? 4 : 7 ) );
+        }
+        drawFrame( canvas, area, isDark ? colorStone : colorGold );
+    }
+
+    // Slides down from the upper side of the screen between the health and the map.
+    void drawGoalBanner( Image & canvas, const FeatInfo & feat, const double openness )
+    {
+        const std::string title = replaceText( _( "Unlocked: %{name}" ), "%{name}", getRewardName( feat ) );
+        const std::string goal = _( feat.goal );
+
+        const int32_t textWidth = std::max( getTextWidth( title, FontType::normalYellow() ), getTextWidth( goal, FontType::smallWhite() ) );
+        const int32_t width = textWidth + 34 + 26;
+        constexpr int32_t height{ 46 };
+
+        const Rect area{ ( canvas.width() - width ) / 2, static_cast<int32_t>( std::lround( ( openness - 1 ) * ( height + margin ) ) ) + margin, width, height };
+        drawPanel( canvas, area, colorGold, 9 );
+        drawReward( canvas, feat, area.x + 6, area.y + 6, false );
+        drawText( canvas, title, FontType::normalYellow(), area.x + 48, area.y + 7 );
+        drawText( canvas, goal, FontType::smallWhite(), area.x + 48, area.y + 27 );
+    }
+}
+
 struct Hud::Data
 {
     explicit Data( const World & world_ )
@@ -1502,6 +1573,17 @@ void Hud::addEvents( const std::vector<Event> & events )
     if ( hud.log.size() > maxLines ) {
         hud.log.erase( hud.log.begin(), hud.log.end() - maxLines );
     }
+}
+
+void Hud::announce( const FeatInfo & feat )
+{
+    HudState & hud = _data->state;
+    hud.goals.push_back( &feat );
+    if ( hud.goals.size() == 1 ) {
+        hud.goalTime = goalBannerTime;
+    }
+
+    AudioManager::PlaySound( M82::NWHEROLV );
 }
 
 void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & tileUnderCursor )
@@ -1745,6 +1827,17 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
     }
     if ( !info.isEmpty() ) {
         drawInfo( canvas, world, info, bottom );
+    }
+
+    // ---------------- Goals
+    decrease( hud.goalTime, deltaTime );
+    if ( hud.goalTime <= 0 && !hud.goals.empty() ) {
+        hud.goals.erase( hud.goals.begin() );
+        hud.goalTime = hud.goals.empty() ? 0 : goalBannerTime;
+    }
+    if ( !hud.goals.empty() ) {
+        const double openness = std::min( { ( goalBannerTime - hud.goalTime ) / goalSlideTime, hud.goalTime / goalSlideTime, 1.0 } );
+        drawGoalBanner( canvas, *hud.goals.front(), openness );
     }
 
     // ---------------- Banner
@@ -2180,8 +2273,21 @@ namespace
         HeroType heroType{ HeroType::PIKEMAN };
         int32_t monsterId{ 0 };
         std::string name;
+        // The goal that has to be reached before this choice is possible or nullptr.
+        const FeatInfo * lock{ nullptr };
         Rect area;
     };
+
+    // Everything has the same color.
+    const ColorTable & getSilhouetteTable()
+    {
+        static const ColorTable table = []() {
+            ColorTable result;
+            result.fill( 33 );
+            return result;
+        }();
+        return table;
+    }
 
     void drawCard( Image & canvas, const Card & card, const bool isSelected )
     {
@@ -2197,8 +2303,14 @@ namespace
         const Rect place{ area.x + 5, area.y + 5, area.width - 10, area.height - 31 };
 
         if ( sprite.width() <= place.width && sprite.height() <= place.height ) {
-            drawCreature( canvas, icnId, frame, { area.x + area.width / 2 - getBodyCenter( icnId, frame ), area.y + area.height - 26 }, 1,
-                          isSelected ? nullptr : &getDarkTable( 5 ) );
+            const ColorTable * table = isSelected ? nullptr : &getDarkTable( 5 );
+            if ( card.lock != nullptr ) {
+                table = &getSilhouetteTable();
+            }
+            drawCreature( canvas, icnId, frame, { area.x + area.width / 2 - getBodyCenter( icnId, frame ), area.y + area.height - 26 }, 1, table );
+            if ( card.lock != nullptr ) {
+                drawPadlock( canvas, area.x + area.width / 2 - 6, area.y + area.height / 2 - 10 );
+            }
         }
         else {
             // Grown up creatures are too big.
@@ -2238,7 +2350,8 @@ namespace
         return static_cast<int32_t>( values.size() + 1 ) / 2 * lineHeight;
     }
 
-    int32_t drawHeroDescription( Image * image, const HeroInfo & hero, const FontType font, const int32_t areaX, const int32_t areaY, const int32_t areaWidth )
+    int32_t drawHeroDescription( Image * image, const HeroInfo & hero, const FeatInfo * lock, const FontType font, const int32_t areaX, const int32_t areaY,
+                                 const int32_t areaWidth )
     {
         const int32_t x = areaX + 12;
         const int32_t width = areaWidth - 24;
@@ -2250,6 +2363,17 @@ namespace
             drawText( *image, std::to_string( hero.stats.maxHp ), FontType::normalWhite(), x + width, y + 6, Align::RIGHT );
         }
         y += 36;
+
+        if ( lock != nullptr ) {
+            if ( image != nullptr ) {
+                drawPadlock( *image, x, y + 2 );
+            }
+            y += std::max( drawWrappedText( image, replaceText( _( "To unlock: %{goal}" ), "%{goal}", _( lock->goal ) ), FontType::normalYellow(), x + 20, y,
+                                            width - 20 ),
+                           18 )
+                 + 8;
+        }
+
         y += drawWrappedText( image, _( hero.attackDescription ), font, x, y, width ) + 12;
 
         if ( image != nullptr ) {
@@ -2322,6 +2446,109 @@ namespace
     }
 }
 
+namespace
+{
+    // The list of all goals with their rewards. Returns false if the application is going to be closed.
+    bool showGoals()
+    {
+        Image & canvas = getCanvas();
+        const int32_t width = canvas.width();
+        const int32_t height = canvas.height();
+
+        const std::vector<FeatInfo> & feats = getFeats();
+        const int32_t count = static_cast<int32_t>( feats.size() );
+        const FontType font = getTextFont( canvas );
+        const FontType yellowFont = getTextFont( canvas, FontColor::YELLOW );
+
+        constexpr int32_t columns{ 2 };
+        const int32_t rows = ( count + columns - 1 ) / columns;
+        const int32_t top = 46;
+        const int32_t rowHeight = std::min( ( height - top - 74 ) / std::max( rows, 1 ), 72 );
+        const int32_t columnWidth = std::min( ( width - 30 ) / columns, 480 );
+        const int32_t left = ( width - columns * columnWidth - 10 ) / 2;
+
+        const std::vector<Button> buttons = makeButtons( canvas, height - 38, { { _( "Back" ), "Esc" } } );
+        Background background( canvas, { { { width / 2, height / 3 }, width * 3 / 5 } }, 0 );
+
+        const auto getArea = [left, rows, rowHeight, columnWidth]( const int32_t index ) {
+            return Rect{ left + index / rows * ( columnWidth + 10 ), top + index % rows * rowHeight, columnWidth, rowHeight - 5 };
+        };
+
+        int32_t selected = 0;
+
+        MenuLoop loop;
+        while ( loop.next() ) {
+            if ( loop.isPressed( { Key::KEY_ESCAPE, Key::KEY_G, Key::KEY_TAB, Key::KEY_ENTER, Key::KEY_KP_ENTER, Key::KEY_SPACE } )
+                 || loop.isClicked( buttons.front().area ) ) {
+                return true;
+            }
+
+            if ( loop.isPressed( { Key::KEY_W, Key::KEY_UP } ) || loop.getWheel() < 0 ) {
+                selected = ( selected + count - 1 ) % count;
+            }
+            if ( loop.isPressed( { Key::KEY_S, Key::KEY_DOWN } ) || loop.getWheel() > 0 ) {
+                selected = ( selected + 1 ) % count;
+            }
+            if ( loop.isPressed( { Key::KEY_A, Key::KEY_LEFT, Key::KEY_D, Key::KEY_RIGHT } ) ) {
+                selected = std::min( ( selected + rows ) % ( rows * columns ), count - 1 );
+            }
+            for ( int32_t i = 0; i < count && loop.isMouseMoved(); ++i ) {
+                if ( loop.isHovered( getArea( i ) ) ) {
+                    selected = i;
+                }
+            }
+
+            background.draw( canvas, loop.getDeltaTime() );
+
+            const Image title = makeTextImage( _( "Goals" ), largeGold() );
+            drawSprite( title, canvas, ( width - title.width() ) / 2, 8 );
+
+            for ( int32_t i = 0; i < count; ++i ) {
+                const FeatInfo & feat = feats[static_cast<size_t>( i )];
+                const bool isDone = isFeatDone( feat );
+                const Rect area = getArea( i );
+                drawPanel( canvas, area, i == selected ? colorGoldBright : ( isDone ? colorGoldDark : colorStone ), 11 );
+
+                const int32_t pictureY = area.y + ( area.height - 34 ) / 2;
+                drawReward( canvas, feat, area.x + 6, pictureY, !isDone );
+                if ( !isDone ) {
+                    drawPadlock( canvas, area.x + 17, pictureY + 10 );
+                }
+
+                // The goal and its reward.
+                const int32_t textX = area.x + 48;
+                const int32_t textWidth = area.width - 48 - 22;
+                const int32_t lineHeight = getLineHeight( font );
+                const int32_t goalHeight = drawWrappedText( nullptr, _( feat.goal ), font, 0, 0, textWidth );
+                int32_t y = area.y + std::max( ( area.height - goalHeight - lineHeight - 1 ) / 2, 1 );
+                y += drawWrappedText( &canvas, _( feat.goal ), font, textX, y, textWidth ) + 1;
+                drawText( canvas, getRewardName( feat ), isDone ? yellowFont : FontType{ font.size, FontColor::GRAY }, textX, y );
+
+                if ( isDone ) {
+                    drawTick( canvas, area.x + area.width - 19, area.y + area.height / 2 - 5 );
+                }
+                else if ( feat.getTotal != nullptr ) {
+                    const std::string progress = std::to_string( std::min( feat.getTotal( getRecords(), nullptr ), feat.target ) ) + "/" + std::to_string( feat.target );
+                    drawText( canvas, progress, yellowFont, area.x + area.width - 8, y, Align::RIGHT );
+                }
+            }
+
+            // What the reward does.
+            const FeatInfo & feat = feats[static_cast<size_t>( selected )];
+            const std::string reward
+                = getRewardName( feat ) + ". " + ( feat.hero ? _( getHero( *feat.hero ).attackDescription ) : _( getItem( feat.itemId ).description ) );
+            const int32_t rewardHeight = drawWrappedText( nullptr, reward, FontType::normalWhite(), 0, 0, width - 40 );
+            drawWrappedText( &canvas, reward, FontType::normalWhite(), 20, height - 56 - rewardHeight / 2, width - 40, Align::CENTER );
+
+            drawButton( canvas, buttons.front(), true );
+
+            showCanvas();
+        }
+
+        return false;
+    }
+}
+
 Dungeon::StartChoice Dungeon::showHeroSelection( const World * savedWorld, const std::string & notice )
 {
     const std::vector<HeroInfo> & heroes = getHeroes();
@@ -2336,10 +2563,10 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const World * savedWorld, const
 
     std::vector<Card> cards;
     if ( savedWorld != nullptr ) {
-        cards.push_back( { StartType::CONTINUE, savedWorld->heroType, savedWorld->hero.monsterId, _( "Continue" ), {} } );
+        cards.push_back( { StartType::CONTINUE, savedWorld->heroType, savedWorld->hero.monsterId, _( "Continue" ), nullptr, {} } );
     }
     for ( const HeroInfo & hero : heroes ) {
-        cards.push_back( { StartType::NEW_RUN, hero.type, hero.monsterIds.front(), _( hero.name ), {} } );
+        cards.push_back( { StartType::NEW_RUN, hero.type, hero.monsterIds.front(), _( hero.name ), getLock( hero.type ), {} } );
     }
 
     // The saved run is the first choice.
@@ -2380,6 +2607,13 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const World * savedWorld, const
 
     SettingsBar settings( canvas );
 
+    const std::vector<FeatInfo> & feats = getFeats();
+    const std::string goalsText
+        = replaceNumber( replaceNumber( _( "Goals: %{done} of %{count}" ), "%{done}", static_cast<int32_t>( std::count_if( feats.begin(), feats.end(), isFeatDone ) ) ),
+                         "%{count}", static_cast<int32_t>( feats.size() ) );
+    const int32_t goalsWidth = 18 + getTextWidth( goalsText, FontType::smallWhite() );
+    const Rect goalsArea{ width - 10 - goalsWidth, 32, goalsWidth, 13 };
+
     MenuLoop loop;
     while ( loop.next() ) {
         const size_t previous = selected;
@@ -2391,6 +2625,12 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const World * savedWorld, const
 
         if ( loop.isPressed( { Key::KEY_ESCAPE } ) ) {
             return {};
+        }
+        if ( loop.isPressed( { Key::KEY_G, Key::KEY_TAB } ) || loop.isClicked( goalsArea ) ) {
+            if ( !showGoals() ) {
+                return {};
+            }
+            continue;
         }
         if ( loop.isPressed( { Key::KEY_A, Key::KEY_LEFT, Key::KEY_W, Key::KEY_UP } ) || loop.getWheel() < 0 ) {
             selected = ( selected + cards.size() - 1 ) % cards.size();
@@ -2417,6 +2657,11 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const World * savedWorld, const
             animationTime = 0;
             isWarned = false;
             AudioManager::PlaySound( fheroes2::getMonsterData( card.monsterId ).sounds.movement );
+        }
+
+        if ( isStarted && card.lock != nullptr ) {
+            AudioManager::PlaySound( M82::BADLUCK );
+            isStarted = false;
         }
 
         if ( isStarted && savedWorld != nullptr && card.type != StartType::CONTINUE && !isWarned ) {
@@ -2449,7 +2694,8 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const World * savedWorld, const
             const int32_t half = static_cast<int32_t>( 40 * scale * std::sqrt( 1 - y * y / 49.0 ) );
             applyTable( canvas, { stage.x - half, stage.y + y * scale / 2, 2 * half, std::max( scale / 2, 1 ) }, getDarkTable( 9 ) );
         }
-        drawCreature( canvas, animation->icnFile(), animation->frameId(), { stage.x - bodyCenter * scale, stage.y }, scale );
+        drawCreature( canvas, animation->icnFile(), animation->frameId(), { stage.x - bodyCenter * scale, stage.y }, scale,
+                      card.lock != nullptr ? &getSilhouetteTable() : nullptr );
 
         // Description. Its height is measured first.
         const FontType textFont = isBig ? FontType::normalWhite() : FontType::smallWhite();
@@ -2457,7 +2703,7 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const World * savedWorld, const
             if ( card.type == StartType::CONTINUE ) {
                 return drawRunDescription( image, *savedWorld, textFont, x, y, infoWidth );
             }
-            return drawHeroDescription( image, getHero( card.heroType ), textFont, x, y, infoWidth );
+            return drawHeroDescription( image, getHero( card.heroType ), card.lock, textFont, x, y, infoWidth );
         };
 
         const int32_t infoHeight = drawDescription( nullptr, 0, 0 );
@@ -2470,6 +2716,8 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const World * savedWorld, const
         }
 
         settings.draw( canvas, loop );
+        drawKeyName( canvas, "G", goalsArea.x + 7, goalsArea.y );
+        drawText( canvas, goalsText, loop.isHovered( goalsArea ) ? FontType::smallYellow() : FontType::smallWhite(), goalsArea.x + 18, goalsArea.y + 2 );
 
         if ( isWarned ) {
             drawText( canvas, _( "The saved run will be lost! Press Enter again to start a new one." ), FontType::normalYellow(), width / 2, height - 21, Align::CENTER );
@@ -2674,7 +2922,7 @@ PauseResult Dungeon::showPause( const World & world )
     return PauseResult::LEAVE;
 }
 
-bool Dungeon::showResults( const World & world, const RunReport & report )
+bool Dungeon::showResults( const World & world, const RunReport & report, const std::vector<const FeatInfo *> & reachedGoals )
 {
     const bool isVictory = world.state == RunState::VICTORY;
 
@@ -2726,6 +2974,21 @@ bool Dungeon::showResults( const World & world, const RunReport & report )
                                              { _( "Gold" ), world.run.goldCollected, 0, false },
                                              { _( "Damage dealt" ), world.run.damageDealt, 0, false } } };
 
+    // If nothing was reached there is still something to try next.
+    std::vector<const FeatInfo *> shownGoals = reachedGoals;
+    for ( const FeatInfo & feat : getFeats() ) {
+        if ( reachedGoals.empty() && shownGoals.size() < 2 && !isFeatDone( feat ) ) {
+            shownGoals.push_back( &feat );
+        }
+    }
+
+    // New creatures are more important if there is not enough space.
+    std::stable_sort( shownGoals.begin(), shownGoals.end(), []( const FeatInfo * left, const FeatInfo * right ) { return left->hero && !right->hero; } );
+    constexpr int32_t goalHeight{ 38 };
+    const int32_t goalsX = std::max( stage.x - 150, 10 );
+    shownGoals.resize( std::min( shownGoals.size(), static_cast<size_t>( std::max( ( height - 46 - stage.y - 70 ) / goalHeight, 1 ) ) ) );
+    const int32_t goalsTop = height - 46 - goalHeight * static_cast<int32_t>( shownGoals.size() );
+
     MenuLoop loop;
     while ( loop.next() ) {
         // The player was probably pressing keys when the hero died.
@@ -2733,7 +2996,7 @@ bool Dungeon::showResults( const World & world, const RunReport & report )
 
         if ( loop.isPressed( { Key::KEY_F4 } ) ) {
             toggleFullScreen();
-            return showResults( world, report );
+            return showResults( world, report, reachedGoals );
         }
 
         if ( loop.isPressed( { Key::KEY_R } ) || loop.isClicked( buttons[0].area ) ) {
@@ -2807,6 +3070,23 @@ bool Dungeon::showResults( const World & world, const RunReport & report )
             else if ( stats[i].record > 0 ) {
                 drawText( canvas, replaceNumber( _( "best %{number}" ), "%{number}", stats[i].record ), FontType::smallWhite(), noteRight, y + 3, Align::RIGHT );
             }
+        }
+
+        // ---------------- Goals
+        int32_t goalsY = goalsTop;
+        if ( reachedGoals.empty() && !shownGoals.empty() ) {
+            drawText( canvas, _( "Next goals" ), FontType::smallYellow(), goalsX, goalsY - 14 );
+        }
+        for ( const FeatInfo * feat : shownGoals ) {
+            const bool isReached = !reachedGoals.empty();
+            drawReward( canvas, *feat, goalsX, goalsY, !isReached );
+
+            const std::string text = isReached ? replaceText( _( "Unlocked: %{name}" ), "%{name}", getRewardName( *feat ) ) : _( feat->goal );
+            const FontType font = isReached ? FontType::normalYellow() : FontType::smallWhite();
+            const int32_t textWidth = std::min( width / 2 - 14 - goalsX, 330 ) - 42;
+            const int32_t textHeight = drawWrappedText( nullptr, text, font, 0, 0, textWidth );
+            drawWrappedText( &canvas, text, font, goalsX + 42, goalsY + ( 34 - textHeight ) / 2, textWidth );
+            goalsY += goalHeight;
         }
 
         const int32_t itemsY = statsArea.y + statsArea.height + 10;

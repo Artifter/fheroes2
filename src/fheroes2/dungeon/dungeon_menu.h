@@ -36,6 +36,8 @@ namespace fheroes2
 
 namespace Dungeon
 {
+    struct FeatInfo;
+
     // Everything that is drawn above the game: health, torch, gold, items, combo, minimap, log, big announcements, description of an item under the hero or under
     // the mouse cursor.
     class Hud
@@ -49,6 +51,8 @@ namespace Dungeon
 
         void onNewFloor();
         void addEvents( const std::vector<Event> & events );
+        // Shows for some time that a goal was reached.
+        void announce( const FeatInfo & feat );
 
         // 'tileUnderCursor' is the tile of the floor which the mouse points at.
         void draw( fheroes2::Image & canvas, const double deltaTime, const Pos & tileUnderCursor );
@@ -91,7 +95,7 @@ namespace Dungeon
 
     // Results of the run after a death or a victory. Returns true if the player wants to play again at once with the same creature.
     // Otherwise the hero selection is shown.
-    bool showResults( const World & world, const RunReport & report );
+    bool showResults( const World & world, const RunReport & report, const std::vector<const FeatInfo *> & reachedGoals );
 
     // ---------------------------------------------------------------- Sounds
 

@@ -88,6 +88,13 @@ namespace
             readNumbers( config.StrParams( hero.name ), { &record.runs, &record.wins, &record.bestFloor, &record.fastestWin, &record.mostKills, &record.totalKills } );
         }
 
+        for ( const std::string & part : StringSplit( config.StrParams( "goals" ), ',' ) ) {
+            const std::string feat = StringTrim( part );
+            if ( !feat.empty() ) {
+                records.feats.push_back( feat );
+            }
+        }
+
         return records;
     }
 }
@@ -111,6 +118,12 @@ void Dungeon::saveRecords()
         os << hero.name << " = " << record.runs << ", " << record.wins << ", " << record.bestFloor << ", " << record.fastestWin << ", " << record.mostKills << ", "
            << record.totalKills << std::endl;
     }
+
+    os << std::endl << "# goals that were reached" << std::endl << "goals = ";
+    for ( size_t i = 0; i < records.feats.size(); ++i ) {
+        os << ( i == 0 ? "" : ", " ) << records.feats[i];
+    }
+    os << std::endl;
 
     // The old file stays complete until the new one is ready.
     const std::string path = getRecordsFilePath();
