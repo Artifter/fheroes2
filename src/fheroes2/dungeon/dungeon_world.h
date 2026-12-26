@@ -687,8 +687,8 @@ namespace Dungeon
         void teleport( Actor & actor, const Pos & to );
 
         // Returns nullptr if there is no place around. IMPORTANT: this call can invalidate references to enemies, except for calls from Enemy::act: new enemies
-        // are added at the end of the turn.
-        void spawnEnemy( const int32_t kind, const Pos & pos, const bool isAlly = false );
+        // are added at the end of the turn. The usual health is used if 'health' is 0.
+        void spawnEnemy( const int32_t kind, const Pos & pos, const bool isAlly = false, const int32_t health = 0 );
         void addPickup( Pickup pickup );
         void addGold( const int32_t amount, const Pos & pos );
         void addItem( const int32_t itemId );

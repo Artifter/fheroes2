@@ -64,6 +64,9 @@ namespace Dungeon
     // Creates an enemy which is ready to be placed. Deeper floors make enemies stronger.
     Actor makeEnemy( const int32_t kind, const int32_t depth );
 
+    // Called before an enemy is hurt. Returns the rest of the damage: some enemies can block it. 0 means that nothing happens.
+    int32_t absorbDamage( World & world, Actor & target, const Damage & damage );
+
     // Turns a new enemy into a stronger one with an additional twist. It is never used for bosses.
     void makeElite( Actor & actor );
 

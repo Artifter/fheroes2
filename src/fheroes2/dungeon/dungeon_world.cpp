@@ -623,6 +623,12 @@ namespace Dungeon
             return damage.amount;
         }
 
+        damage.amount = absorbDamage( *this, target, damage );
+        if ( damage.amount <= 0 ) {
+            target.isAwake = true;
+            return 0;
+        }
+
         if ( target.has( Status::MARK ) ) {
             ++damage.amount;
         }
@@ -1090,7 +1096,7 @@ namespace Dungeon
         moveActor( actor, to, 3 );
     }
 
-    void World::spawnEnemy( const int32_t kind, const Pos & pos, const bool isAlly /* = false */ )
+    void World::spawnEnemy( const int32_t kind, const Pos & pos, const bool isAlly /* = false */, const int32_t health /* = 0 */ )
     {
         if ( enemies.size() + _newEnemies.size() > 80 ) {
             return;
@@ -1099,6 +1105,10 @@ namespace Dungeon
         Actor actor = makeEnemy( kind, depth );
         actor.isAlly = isAlly;
         actor.isAwake = true;
+        if ( health > 0 ) {
+            actor.hp = health;
+            actor.maxHp = health;
+        }
 
         // The closest free tile.
         for ( int32_t range = 0; range <= 3; ++range ) {
