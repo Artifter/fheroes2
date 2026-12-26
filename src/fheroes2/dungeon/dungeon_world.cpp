@@ -1714,17 +1714,15 @@ namespace Dungeon
         Actor * ally = getActorAt( target );
         Cell & cell = floor.at( target );
 
-<<<<<<< HEAD
         if ( ally != nullptr && ( isHostile( *ally ) || !isPassable( target, hero ) ) ) {
             // A ghost inside of a wall cannot be reached.
             return false;
         }
-=======
+
         const auto isInRoom = [this]( const RoomType type ) {
             const int16_t roomId = floor.at( hero.pos ).room;
             return roomId >= 0 && floor.rooms[static_cast<size_t>( roomId )].type == type;
         };
->>>>>>> agent-floors
 
         if ( ally != nullptr ) {
             // Friends give way.
