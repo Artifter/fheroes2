@@ -451,6 +451,8 @@ namespace Dungeon
         int32_t luck{ 0 };
         bool isFlying{ false };
         bool isFireproof{ false };
+        // Monster::MonsterType if the hero was turned into another creature, only for the image.
+        int32_t monsterId{ 0 };
     };
 
     inline constexpr int32_t maxTorch{ 100 };

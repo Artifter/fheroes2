@@ -28,6 +28,7 @@
 
 #include "artifact.h"
 #include "dungeon_enemies.h"
+#include "monster.h"
 #include "translations.h"
 
 namespace
@@ -230,10 +231,18 @@ namespace
         reportPower( world, item, pos );
     }
 
+    ItemInfo & findArtifact( std::vector<ItemInfo> & items, const int32_t artifactId )
+    {
+        const auto iter = std::find_if( items.begin(), items.end(), [artifactId]( const ItemInfo & info ) { return info.artifactId == artifactId; } );
+        assert( iter != items.end() );
+        return *iter;
+    }
+
     std::vector<ItemInfo> createItems()
     {
         std::vector<ItemInfo> items;
-        items.reserve( 60 );
+        // References to items must stay valid.
+        items.reserve( 100 );
 
         const auto add = [&items]( const int32_t artifactId, const Rarity rarity, const char * name, const char * description ) -> ItemInfo & {
             ItemInfo info;
@@ -1028,12 +1037,175 @@ namespace
             info.onAttack = []( World & /* unused */, OwnedItem & /* unused */, Attack & attack ) { ++attack.explosionRadius; };
         }
 
+        // ------------------------------------------------ Families
+
+        using FamilyMember = std::pair<int32_t, Family>;
+        for ( const auto & [artifactId, family] : { FamilyMember{ Artifact::ENDLESS_CORD_WOOD, Family::FIRE },
+                                                    { Artifact::EVERHOT_LAVA_ROCK, Family::FIRE },
+                                                    { Artifact::DRAGON_SWORD, Family::FIRE },
+                                                    { Artifact::ENDLESS_POUCH_SULFUR, Family::FIRE },
+                                                    { Artifact::FIRE_CLOAK, Family::FIRE },
+                                                    { Artifact::FOREMOST_SCROLL, Family::FIRE },
+                                                    { Artifact::KINETIC_PENDANT, Family::STORM },
+                                                    { Artifact::NOMAD_BOOTS_MOBILITY, Family::STORM },
+                                                    { Artifact::TRAVELER_BOOTS_MOBILITY, Family::STORM },
+                                                    { Artifact::THUNDER_MACE, Family::STORM },
+                                                    { Artifact::CASTER_BRACELET, Family::STORM },
+                                                    { Artifact::LIGHTNING_ROD, Family::STORM },
+                                                    { Artifact::ULTIMATE_STAFF, Family::STORM },
+                                                    { Artifact::BOOK_ELEMENTS, Family::STORM },
+                                                    { Artifact::ENDLESS_POUCH_GEMS, Family::ICE },
+                                                    { Artifact::STEALTH_SHIELD, Family::ICE },
+                                                    { Artifact::ENDLESS_POUCH_CRYSTAL, Family::ICE },
+                                                    { Artifact::EVERCOLD_ICICLE, Family::ICE },
+                                                    { Artifact::WHITE_PEARL, Family::ICE },
+                                                    { Artifact::GOLD_WATCH, Family::ICE },
+                                                    { Artifact::ENCHANTED_HOURGLASS, Family::ICE },
+                                                    { Artifact::SNAKE_RING, Family::DEATH },
+                                                    { Artifact::WITCHES_BROACH, Family::DEATH },
+                                                    { Artifact::HIDEOUS_MASK, Family::DEATH },
+                                                    { Artifact::PENDANT_DEATH, Family::DEATH },
+                                                    { Artifact::SKULLCAP, Family::DEATH },
+                                                    { Artifact::FIZBIN_MISFORTUNE, Family::DEATH },
+                                                    { Artifact::BLACK_PEARL, Family::DEATH },
+                                                    { Artifact::ANKH, Family::DEATH },
+                                                    { Artifact::GOLDEN_HORSESHOE, Family::GOLD },
+                                                    { Artifact::GAMBLER_LUCKY_COIN, Family::GOLD },
+                                                    { Artifact::FOUR_LEAF_CLOVER, Family::GOLD },
+                                                    { Artifact::ENDLESS_SACK_GOLD, Family::GOLD },
+                                                    { Artifact::TAX_LIEN, Family::GOLD },
+                                                    { Artifact::GOLDEN_GOOSE, Family::GOLD },
+                                                    { Artifact::GIANT_FLAIL, Family::DRAGON },
+                                                    { Artifact::MEDAL_COURAGE, Family::DRAGON },
+                                                    { Artifact::SPIKED_SHIELD, Family::DRAGON },
+                                                    { Artifact::POWER_AXE, Family::DRAGON },
+                                                    { Artifact::ULTIMATE_SWORD, Family::DRAGON },
+                                                    { Artifact::ULTIMATE_CLOAK, Family::DRAGON },
+                                                    { Artifact::ULTIMATE_SHIELD, Family::DRAGON } } ) {
+            findArtifact( items, artifactId ).family = family;
+        }
+
+        // ------------------------------------------------ Transformations. They must be the last ones.
+
+        const auto addTransformation = [&add]( const int32_t artifactId, const Family family, const char * name, const char * description ) -> ItemInfo & {
+            ItemInfo & info = add( artifactId, Rarity::LEGENDARY, name, description );
+            info.family = family;
+            info.isTransformation = true;
+            info.onPickup = []( World & world, OwnedItem & item ) {
+                reportPower( world, item, world.hero.pos );
+                world.addFloatingText( world.hero.pos, _( "You transform!" ) );
+            };
+            return info;
+        };
+
+        {
+            ItemInfo & info
+                = addTransformation( Artifact::ELEMENTAL_RING, Family::FIRE, gettext_noop( "Phoenix" ),
+                                     gettext_noop( "You fly and cannot burn. Once on every floor you rise from the ashes, and the explosion deals 8 damage." ) );
+            info.updateStats = []( HeroStats & stats, const World & /* unused */ ) { stats.isFlying = true; };
+            info.onHurt = stopBurning;
+            info.onTurn = []( World & world, OwnedItem & /* unused */ ) { world.hero[Status::BURNING] = 0; };
+            info.onNewFloor = []( World & /* unused */, OwnedItem & item ) { item.counter = 0; };
+            info.onDeath = []( World & world, OwnedItem & item ) {
+                if ( item.counter != 0 ) {
+                    return false;
+                }
+
+                item.counter = 1;
+                world.hero.hp = ( world.hero.maxHp + 1 ) / 2;
+                reportPower( world, item, world.hero.pos );
+                world.explode( world.hero.pos, 3, makeDamage( 8, Element::FIRE, 0 ), false );
+                return true;
+            };
+        }
+        {
+            ItemInfo & info = addTransformation( Artifact::LIGHTNING_HELM, Family::STORM, gettext_noop( "Storm Lord" ),
+                                                 gettext_noop( "Every 3rd turn lightning jumps from you to 2 enemies within 4 tiles, 2 damage each." ) );
+            info.onTurn = []( World & world, OwnedItem & item ) {
+                // The lightning waits for somebody to hit.
+                item.counter = std::min( item.counter + 1, 3 );
+                if ( item.counter < 3 || getIds( world.getEnemiesAround( world.hero.pos, 4 ) ).empty() ) {
+                    return;
+                }
+
+                item.counter = 0;
+                reportPower( world, item, world.hero.pos );
+                world.chainLightning( world.hero.pos, 2, makeDamage( 2, Element::LIGHTNING, 0 ) );
+            };
+        }
+        {
+            ItemInfo & info = addTransformation( Artifact::ICE_CLOAK, Family::ICE, gettext_noop( "Frost King" ),
+                                                 gettext_noop( "Every 5th turn a wave of cold hurts everyone within 2 tiles for 2 damage and freezes them." ) );
+            info.onTurn = []( World & world, OwnedItem & item ) {
+                item.counter = std::min( item.counter + 1, 5 );
+
+                const std::vector<Actor *> enemies = world.getEnemiesAround( world.hero.pos, 2 );
+                if ( item.counter < 5 || getIds( enemies ).empty() ) {
+                    return;
+                }
+
+                item.counter = 0;
+                reportPower( world, item, world.hero.pos );
+                hurtAll( world, enemies, makeDamage( 2, Element::ICE, 0 ) );
+                addStatusToAll( world, enemies, Status::FROZEN, 2 );
+            };
+        }
+        {
+            ItemInfo & info = addTransformation( Artifact::SPIKED_HELM, Family::DEATH, gettext_noop( "Lich" ),
+                                                 gettext_noop( "The souls of the dead hunt the nearest enemy for 4 damage. Every 4th soul will stop 1 damage to you." ) );
+            info.onKill = []( World & world, OwnedItem & item, const Actor & target, const Damage & damage ) {
+                if ( countUp( item, 4 ) && world.shield < 3 ) {
+                    ++world.shield;
+                    reportPower( world, item, world.hero.pos );
+                }
+
+                const Actor * next = world.getNearestEnemy( target.pos, 6, target.id );
+                if ( isChainTooLong( damage ) || next == nullptr ) {
+                    return;
+                }
+
+                const Pos from = target.pos;
+                reportPower( world, item, from );
+                reportProjectile( world, from, next->pos, Projectile::MAGIC );
+                if ( Actor * enemy = getEnemyById( world, next->id ); enemy != nullptr ) {
+                    world.hurt( *enemy, makeDamage( 4, Element::HOLY, damage.depth, getDirection( from, enemy->pos ) ) );
+                }
+            };
+        }
+        {
+            ItemInfo & info = addTransformation( Artifact::ENDLESS_BAG_GOLD, Family::GOLD, gettext_noop( "King Midas" ),
+                                                 gettext_noop( "Every 6th hit turns the enemy into gold: it dies at once and leaves 10 gold. Bosses lose 10 health." ) );
+            info.onHit = []( World & world, OwnedItem & item, Actor & target, const Damage & damage ) {
+                if ( isChainTooLong( damage ) || !isEnemy( target ) || !countUp( item, 6 ) ) {
+                    return;
+                }
+
+                const Pos pos = target.pos;
+                reportPower( world, item, pos );
+                if ( !target.isBoss ) {
+                    world.addGold( 10, pos );
+                }
+                world.hurt( target, makeDamage( target.isBoss ? 10 : 999, Element::HOLY, damage.depth ) );
+            };
+        }
+        {
+            ItemInfo & info = addTransformation( Artifact::DIVINE_BREASTPLATE, Family::DRAGON, gettext_noop( "Dragon" ),
+                                                 gettext_noop( "You are a real dragon: you fly, and every attack breathes fire 5 tiles far for 4 damage." ) );
+            info.updateStats = []( HeroStats & stats, const World & /* unused */ ) {
+                stats.isFlying = true;
+                stats.monsterId = Monster::RED_DRAGON;
+            };
+            // The same fire as from the Dragon Sword but without waiting.
+            info.onAttack = []( World & /* unused */, OwnedItem & item, Attack & /* unused */ ) { item.counter = 2; };
+            info.onTurn = findArtifact( items, Artifact::DRAGON_SWORD ).onTurn;
+        }
+
         return items;
     }
 
     bool isAvailable( const World & world, const ItemInfo & info )
     {
-        if ( world.hasItem( info.id ) ) {
+        if ( info.isTransformation || world.hasItem( info.id ) ) {
             return false;
         }
 
@@ -1085,7 +1257,9 @@ namespace Dungeon
                 }
             }
 
-            return world.random( 1, static_cast<int32_t>( getItems().size() ) );
+            const int32_t count
+                = static_cast<int32_t>( std::count_if( getItems().begin(), getItems().end(), []( const ItemInfo & info ) { return !info.isTransformation; } ) );
+            return world.random( 1, count );
         }
 
         int32_t roll = world.random( 1, total );
@@ -1117,5 +1291,44 @@ namespace Dungeon
         }
 
         return 25;
+    }
+
+    const char * getFamilyName( const Family family )
+    {
+        switch ( family ) {
+        case Family::FIRE:
+            return gettext_noop( "Fire" );
+        case Family::STORM:
+            return gettext_noop( "Storm" );
+        case Family::ICE:
+            return gettext_noop( "Ice" );
+        case Family::DEATH:
+            return gettext_noop( "Death" );
+        case Family::GOLD:
+            return gettext_noop( "Gold" );
+        case Family::DRAGON:
+            return gettext_noop( "Dragon" );
+        default:
+            return "";
+        }
+    }
+
+    int32_t countFamily( const World & world, const Family family )
+    {
+        return static_cast<int32_t>( std::count_if( world.items.begin(), world.items.end(), [family]( const OwnedItem & item ) {
+            const ItemInfo & info = getItem( item.itemId );
+            return info.family == family && !info.isTransformation;
+        } ) );
+    }
+
+    int32_t getTransformation( const Family family )
+    {
+        for ( const ItemInfo & info : getItems() ) {
+            if ( info.isTransformation && info.family == family ) {
+                return info.id;
+            }
+        }
+
+        return 0;
     }
 }

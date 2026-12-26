@@ -1217,6 +1217,13 @@ namespace Dungeon
         if ( info.onPickup != nullptr ) {
             info.onPickup( *this, items.back() );
         }
+
+        if ( info.family != Family::NONE && !info.isTransformation && countFamily( *this, info.family ) >= transformationSize ) {
+            const int32_t transformationId = getTransformation( info.family );
+            if ( transformationId > 0 && !hasItem( transformationId ) ) {
+                addItem( transformationId );
+            }
+        }
     }
 
     bool World::hasItem( const int32_t itemId ) const
@@ -1242,6 +1249,10 @@ namespace Dungeon
             if ( itemInfo.updateStats != nullptr ) {
                 itemInfo.updateStats( stats, *this );
             }
+        }
+
+        if ( stats.monsterId > 0 ) {
+            hero.monsterId = stats.monsterId;
         }
 
         stats.maxHp = std::max( 1, stats.maxHp - sacrificedHealth );

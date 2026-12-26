@@ -1987,6 +1987,25 @@ namespace Dungeon
             }
         }
 
+        // The aura of a transformed hero.
+        Color getFamilyColor( const Family family )
+        {
+            switch ( family ) {
+            case Family::FIRE:
+                return makeColor( 255, 130, 30 );
+            case Family::STORM:
+                return makeColor( 110, 150, 255 );
+            case Family::ICE:
+                return makeColor( 150, 235, 255 );
+            case Family::DEATH:
+                return makeColor( 120, 230, 110 );
+            case Family::GOLD:
+                return makeColor( 255, 220, 70 );
+            default:
+                return makeColor( 235, 50, 30 );
+            }
+        }
+
         Color getConsumableColor( const int32_t kind )
         {
             switch ( static_cast<Consumable>( kind ) ) {
@@ -2054,6 +2073,8 @@ namespace Dungeon
         std::vector<Cell> cells;
         std::vector<Pickup> pickups;
         std::vector<Bomb> bombs;
+        // One color for every transformation of the hero.
+        std::vector<Color> auras;
 
         // They change smoothly: 0 .. 1.
         std::vector<float> visibility;
@@ -2394,6 +2415,14 @@ namespace Dungeon
         updateCells( true );
         pickups = world.floor.pickups;
         bombs = world.bombs;
+
+        auras.clear();
+        for ( const OwnedItem & item : world.items ) {
+            const ItemInfo & info = getItem( item.itemId );
+            if ( info.isTransformation ) {
+                auras.push_back( getFamilyColor( info.family ) );
+            }
+        }
 
         std::vector<const Actor *> actors;
         actors.push_back( &world.hero );
@@ -3702,6 +3731,12 @@ namespace Dungeon
                 if ( visual.actor.has( Status::POISON ) && effectRandom.get( 0, 1 ) < seconds * 9 ) {
                     addParticles( visual.x + effectRandom.get( -12, 12 ), visual.y + 6, effectRandom.get( 4, creatureHeight * 0.8F ), 1, 14, makeColor( 160, 230, 90 ),
                                   makeColor( 40, 110, 30 ), 0.7F, ParticleKind::SPARK, -46, 2 );
+                }
+                if ( visual.actor.id == heroId && !auras.empty() && effectRandom.get( 0, 1 ) < seconds * 14 ) {
+                    // Transformed heroes shine with the colors of all their families.
+                    const Color aura = auras[static_cast<size_t>( effectRandom.get( 0, static_cast<float>( auras.size() ) - 0.01F ) )];
+                    addParticles( visual.x + effectRandom.get( -16, 16 ), visual.y + effectRandom.get( 4, 10 ), effectRandom.get( 0, creatureHeight * 0.5F ), 1, 12,
+                                  addLight( aura, makeColor( 60, 60, 60 ), 256 ), darken( aura, 110 ), 0.8F, ParticleKind::SPARK, -80, 2 );
                 }
                 if ( visual.actor.isElite && effectRandom.get( 0, 1 ) < seconds * 10 ) {
                     addParticles( visual.x + effectRandom.get( -14, 14 ), visual.y + 8, 2, 1, 14, makeColor( 255, 214, 110 ), makeColor( 170, 60, 20 ), 0.7F,
@@ -5969,7 +6004,14 @@ namespace Dungeon
                 style.outline = darken( makeColor( 255, 200, 60 ), pulse );
                 style.outlinePower = 256;
             }
-            else if ( visual.actor.id != heroId ) {
+            else if ( visual.actor.id == heroId ) {
+                if ( !auras.empty() ) {
+                    // The colors of several transformations take turns.
+                    style.outline = darken( auras[static_cast<size_t>( time / 1100 ) % auras.size()], pulse );
+                    style.outlinePower = 256;
+                }
+            }
+            else {
                 // A dark line separates creatures from the background.
                 style.outline = makeColor( 8, 4, 8 );
                 style.outlinePower = 130;

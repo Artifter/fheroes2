@@ -754,6 +754,31 @@ namespace
         }
     };
 
+    // The description of an artifact with its family, for example "... (Fire: 2 of 3)".
+    std::string getDescription( const World & world, const int32_t itemId )
+    {
+        const ItemInfo & item = getItem( itemId );
+        std::string text = _( item.description );
+        if ( item.family == Family::NONE || item.isTransformation ) {
+            return text;
+        }
+
+        const int32_t count = countFamily( world, item.family );
+        const int32_t transformationId = getTransformation( item.family );
+
+        text += " (";
+        text += _( getFamilyName( item.family ) );
+        text += ": ";
+        if ( world.hasItem( transformationId ) ) {
+            text += _( getItem( transformationId ).name );
+        }
+        else {
+            text += replaceNumber( replaceNumber( _( "%{number} of %{count}" ), "%{number}", count ), "%{count}", transformationSize );
+        }
+        text += ')';
+        return text;
+    }
+
     Info getPickupInfo( const World & world, const Pickup & pickup )
     {
         Info info;
@@ -765,7 +790,7 @@ namespace
             const ItemInfo & item = getItem( pickup.itemId );
             info.image = &getBigArtifact( pickup.itemId );
             info.title = _( item.name );
-            info.text = _( item.description );
+            info.text = getDescription( world, item.id );
 
             // Other ones disappear. There is nothing to choose from if it is the last one.
             const bool isChoice = pickup.group != 0 && std::any_of( world.floor.pickups.begin(), world.floor.pickups.end(), [&pickup]( const Pickup & other ) {
@@ -1451,7 +1476,7 @@ void Hud::addEvents( const std::vector<Event> & events )
                 const ItemInfo & item = getItem( event.itemId );
                 hud.bannerItemId = event.itemId;
                 hud.bannerTitle = _( item.name );
-                hud.bannerText = _( item.description );
+                hud.bannerText = getDescription( world, item.id );
                 hud.bannerTime = itemBannerTime;
                 hud.bannerDuration = itemBannerTime;
                 hud.isBannerRed = false;
@@ -1614,7 +1639,7 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
             const ItemInfo & item = getItem( itemId );
             info.image = &getBigArtifact( itemId );
             info.title = _( item.name );
-            info.text = _( item.description );
+            info.text = getDescription( world, item.id );
         }
     }
 
@@ -2385,7 +2410,7 @@ PauseResult Dungeon::showPause( const World & world )
         int32_t result = 40;
         for ( const OwnedItem & item : world.items ) {
             const int32_t textWidth = ( itemsArea.width - 20 ) / columnCount - 48;
-            result = std::max( result, getLineHeight( font ) + 7 + drawWrappedText( nullptr, _( getItem( item.itemId ).description ), font, 0, 0, textWidth ) );
+            result = std::max( result, getLineHeight( font ) + 7 + drawWrappedText( nullptr, getDescription( world, item.itemId ), font, 0, 0, textWidth ) );
         }
         return result;
     };
@@ -2482,7 +2507,7 @@ PauseResult Dungeon::showPause( const World & world )
             fheroes2::Text name( _( item.name ), FontType{ itemFont.size, FontColor::YELLOW } );
             name.fitToOneRow( textWidth );
             name.draw( x + 40, y, canvas );
-            drawWrappedText( &canvas, _( item.description ), itemFont, x + 40, y + getLineHeight( itemFont ) + 1, textWidth );
+            drawWrappedText( &canvas, getDescription( world, item.id ), itemFont, x + 40, y + getLineHeight( itemFont ) + 1, textWidth );
         }
 
         if ( maxStart > 0 ) {
