@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -30,6 +31,8 @@
 #include "cursor.h"
 #include "dungeon_canvas.h"
 #include "dungeon_menu.h"
+#include "dungeon_records.h"
+#include "dungeon_save.h"
 #include "dungeon_view.h"
 #include "dungeon_world.h"
 #include "image.h"
@@ -38,6 +41,7 @@
 #include "rand.h"
 #include "screen.h"
 #include "timing.h"
+#include "translations.h"
 
 namespace
 {
@@ -104,12 +108,15 @@ namespace
     class Run
     {
     public:
-        explicit Run( const HeroType heroType )
-            : _world( heroType, Rand::CurrentThreadRandomDevice()() )
+        explicit Run( SavedRun & savedRun )
+            : _savedRun( savedRun )
+            , _world( savedRun.getWorld() )
             , _view( _world )
             , _hud( _world )
         {
             _processEvents();
+            // A continued run starts in the middle of a floor, so there is no event about it.
+            playFloorMusic( _world );
         }
 
         RunResult play()
@@ -202,16 +209,19 @@ namespace
                 if ( _world.state != RunState::PLAYING ) {
                     _endingTime += time;
                     if ( _endingTime > endingDuration ) {
-                        return showResults( _world ) ? RunResult::RESTART : RunResult::CHOOSE_HERO;
+                        return showResults( _world, _report ) ? RunResult::RESTART : RunResult::CHOOSE_HERO;
                     }
                 }
             }
         }
 
     private:
-        World _world;
+        SavedRun & _savedRun;
+        World & _world;
         View _view;
         Hud _hud;
+
+        RunReport _report;
 
         std::optional<Action> _queuedAction;
         fheroes2::Key _heldKey{ fheroes2::Key::NONE };
@@ -220,7 +230,11 @@ namespace
 
         void _act( const Action & action )
         {
-            _world.act( action );
+            _savedRun.act( action );
+            if ( _world.state != RunState::PLAYING ) {
+                _report = registerRun( _savedRun.getSetup(), _world );
+            }
+
             _processEvents();
         }
 
@@ -288,7 +302,7 @@ namespace
             const Pos target = _world.hero.pos + action->direction;
             const Cell & cell = _world.floor.at( target );
             if ( _world.isOpaque( target ) || cell.type == TileType::CHASM || cell.type == TileType::SPIKES || cell.type == TileType::CLOSED_BARS
-                 || cell.type == TileType::LOCKED_DOOR || cell.fire > 0 || _world.getActorAt( target ) != nullptr ) {
+                 || cell.type == TileType::LOCKED_DOOR || cell.type == TileType::OBJECT || cell.fire > 0 || _world.getActorAt( target ) != nullptr ) {
                 return false;
             }
 
@@ -307,7 +321,8 @@ namespace
             }
 
             return std::none_of( _world.floor.pickups.begin(), _world.floor.pickups.end(), [&target]( const Pickup & pickup ) {
-                return pickup.pos == target && ( pickup.goldPrice > 0 || pickup.healthPrice > 0 || pickup.group != 0 );
+                return pickup.pos == target
+                       && ( pickup.goldPrice > 0 || pickup.healthPrice > 0 || pickup.group != 0 || ( pickup.type == PickupType::CHEST && pickup.value == 2 ) );
             } );
         }
 
@@ -360,24 +375,63 @@ namespace
             mergeCanvas();
         }
     };
+
+    std::unique_ptr<SavedRun> startRun( const HeroType heroType )
+    {
+        RunSetup setup;
+        setup.heroType = heroType;
+        setup.seed = Rand::CurrentThreadRandomDevice()();
+
+        return std::make_unique<SavedRun>( setup );
+    }
+
+    // Even a run without an end can have a good result.
+    void giveUp( const std::unique_ptr<SavedRun> & savedRun )
+    {
+        if ( savedRun && savedRun->getWorld().state == RunState::PLAYING && savedRun->getWorld().run.turns > 0 ) {
+            registerRun( savedRun->getSetup(), savedRun->getWorld() );
+        }
+    }
 }
 
 void Dungeon::play()
 {
     Cursor::Get().SetThemes( Cursor::POINTER );
 
-    std::optional<HeroType> heroType = showHeroSelection();
+    SavedRun::LoadResult loadResult = SavedRun::LoadResult::NOTHING;
+    std::unique_ptr<SavedRun> savedRun = SavedRun::load( loadResult );
 
-    while ( heroType ) {
-        Run run( *heroType );
-        const RunResult result = run.play();
+    std::string notice;
+    if ( loadResult == SavedRun::LoadResult::UNUSABLE ) {
+        notice = _( "The saved run belongs to another version of the game." );
+    }
 
-        if ( result == RunResult::QUIT ) {
-            break;
+    while ( true ) {
+        const StartChoice choice = showHeroSelection( savedRun ? &savedRun->getWorld() : nullptr, notice );
+        notice.clear();
+
+        if ( choice.type == StartType::QUIT ) {
+            return;
         }
 
-        if ( result == RunResult::CHOOSE_HERO ) {
-            heroType = showHeroSelection();
+        if ( choice.type == StartType::NEW_RUN ) {
+            giveUp( savedRun );
+            savedRun = startRun( choice.heroType );
+        }
+
+        RunResult result = Run( *savedRun ).play();
+        while ( result == RunResult::RESTART ) {
+            giveUp( savedRun );
+            savedRun = startRun( savedRun->getSetup().heroType );
+            result = Run( *savedRun ).play();
+        }
+
+        if ( result == RunResult::QUIT ) {
+            return;
+        }
+
+        if ( savedRun->getWorld().state != RunState::PLAYING ) {
+            savedRun.reset();
         }
     }
 }
