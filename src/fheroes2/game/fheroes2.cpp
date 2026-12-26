@@ -47,8 +47,8 @@
 #endif
 
 #include "component_base.h"
+#include "dungeon.h"
 #include "exception.h"
-#include "game.h"
 #include "game_init.h"
 #include "game_invalid_assets.h"
 #include "logging.h"
@@ -79,11 +79,9 @@ int main( int argc, char ** argv )
         Game::initPalette();
         Game::initTranslations();
         Game::initEventHandler();
-        Game::initAnimation();
-        Game::initHotKeys();
 
         try {
-            Game::runMainGameLoop();
+            Dungeon::play();
         }
         catch ( const fheroes2::InvalidDataResources & ex ) {
             ERROR_LOG( ex.what() )

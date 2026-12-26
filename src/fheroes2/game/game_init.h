@@ -42,10 +42,6 @@ namespace Game
 
     void initEventHandler();
 
-    void initAnimation();
-
-    void initHotKeys();
-
     std::unique_ptr<ComponentBase> createHardwareComponent();
 
     std::unique_ptr<ComponentBase> createCoreComponent();

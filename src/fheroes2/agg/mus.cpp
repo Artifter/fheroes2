@@ -27,8 +27,6 @@
 #include <cassert>
 #include <string>
 
-#include "ground.h"
-#include "race.h"
 #include "rand.h"
 
 namespace
@@ -136,63 +134,6 @@ namespace MUS
         // Did you add a new type of music?
         assert( 0 );
         return {};
-    }
-
-    int FromGround( const int groundType )
-    {
-        switch ( groundType ) {
-        case Maps::Ground::DESERT:
-            return DESERT;
-        case Maps::Ground::SNOW:
-            return SNOW;
-        case Maps::Ground::SWAMP:
-            return SWAMP;
-        case Maps::Ground::WASTELAND:
-            return WASTELAND;
-        case Maps::Ground::BEACH:
-            return OCEAN;
-        case Maps::Ground::LAVA:
-            return LAVA;
-        case Maps::Ground::DIRT:
-            return DIRT;
-        case Maps::Ground::GRASS:
-            return GRASS;
-        case Maps::Ground::WATER:
-            return OCEAN;
-        default:
-            // Did you add a new ground type? Add the track for it!
-            assert( 0 );
-            break;
-        }
-
-        return UNKNOWN;
-    }
-
-    int FromRace( const int race )
-    {
-        switch ( race ) {
-        case Race::KNGT:
-            return KNIGHT_CASTLE;
-        case Race::BARB:
-            return BARBARIAN_CASTLE;
-        case Race::SORC:
-            return SORCERESS_CASTLE;
-        case Race::WRLK:
-            return WARLOCK_CASTLE;
-        case Race::WZRD:
-            return WIZARD_CASTLE;
-        case Race::NECR:
-            return NECROMANCER_CASTLE;
-        case Race::NEUT:
-            // TODO: the Neutral castle does not have its own music theme so the Wizard castle theme is used as a placeholder.
-            return WIZARD_CASTLE;
-        default:
-            // Did you add a new race? Add an appropriate music theme for it!
-            assert( 0 );
-            break;
-        }
-
-        return UNKNOWN;
     }
 
     int GetBattleRandom()

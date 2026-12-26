@@ -20,10 +20,8 @@
 
 #pragma once
 
-#include "game_mode.h"
-
 namespace Dungeon
 {
-    // Runs the whole game mode: hero selection, floors and results. Returns the next mode of the application.
-    fheroes2::GameMode play();
+    // Runs the whole game: hero selection, floors and results. Returns when the player wants to quit.
+    void play();
 }

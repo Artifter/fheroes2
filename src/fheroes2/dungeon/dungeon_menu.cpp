@@ -50,6 +50,7 @@
 #include "monster_anim.h"
 #include "monster_info.h"
 #include "mus.h"
+#include "settings.h"
 #include "timing.h"
 #include "tools.h"
 #include "translations.h"
@@ -1872,6 +1873,11 @@ namespace
             return _wheel;
         }
 
+        const Point & getCursor() const
+        {
+            return _cursor;
+        }
+
         // In milliseconds.
         double getDeltaTime() const
         {
@@ -1937,6 +1943,101 @@ namespace
 
         return buttons;
     }
+
+    // Volume and full screen mode. It takes the upper corners of the canvas.
+    class SettingsBar
+    {
+    public:
+        explicit SettingsBar( const Image & canvas )
+            : _music( makeVolumeArea( 10, _( "Music" ) ) )
+            , _sound( makeVolumeArea( _music.x + _music.width + 12, _( "Sound" ) ) )
+        {
+            const int32_t width = keyWidth + getTextWidth( _( "Full screen" ), FontType::smallWhite() );
+            _screen = { canvas.width() - 10 - width, _music.y, width, _music.height };
+        }
+
+        // Returns true if the full screen mode has to be switched. Positions on the canvas are not valid after this.
+        bool update( const MenuLoop & loop )
+        {
+            Settings & conf = Settings::Get();
+
+            int32_t music = conf.MusicVolume();
+            if ( loop.isPressed( { Key::KEY_M } ) ) {
+                music = ( music + 1 ) % ( maxVolume + 1 );
+            }
+            else if ( loop.isClicked( _music ) ) {
+                music = getClickedVolume( _music, loop.getCursor().x, music );
+            }
+            if ( music != conf.MusicVolume() ) {
+                conf.SetMusicVolume( music );
+                Music::setVolume( 100 * conf.MusicVolume() / maxVolume );
+                conf.Save( Settings::configFileName );
+            }
+
+            int32_t sound = conf.SoundVolume();
+            if ( loop.isPressed( { Key::KEY_N } ) ) {
+                sound = ( sound + 1 ) % ( maxVolume + 1 );
+            }
+            else if ( loop.isClicked( _sound ) ) {
+                sound = getClickedVolume( _sound, loop.getCursor().x, sound );
+            }
+            if ( sound != conf.SoundVolume() ) {
+                conf.SetSoundVolume( sound );
+                Mixer::setVolume( 100 * conf.SoundVolume() / maxVolume );
+                conf.Save( Settings::configFileName );
+                AudioManager::PlaySound( M82::EXPERNCE );
+            }
+
+            return loop.isPressed( { Key::KEY_F4, Key::KEY_F } ) || loop.isClicked( _screen );
+        }
+
+        void draw( Image & canvas, const MenuLoop & loop ) const
+        {
+            const Settings & conf = Settings::Get();
+
+            drawVolume( canvas, _music, "M", _( "Music" ), conf.MusicVolume(), loop.isHovered( _music ) );
+            drawVolume( canvas, _sound, "N", _( "Sound" ), conf.SoundVolume(), loop.isHovered( _sound ) );
+
+            drawKeyName( canvas, "F", _screen.x + 7, _screen.y );
+            drawText( canvas, _( "Full screen" ), loop.isHovered( _screen ) ? FontType::smallYellow() : FontType::smallWhite(), _screen.x + keyWidth, _screen.y + 2 );
+        }
+
+    private:
+        static constexpr int32_t maxVolume{ 10 };
+        static constexpr int32_t keyWidth{ 18 };
+        static constexpr int32_t stepWidth{ 4 };
+
+        Rect _music;
+        Rect _sound;
+        Rect _screen;
+
+        static Rect makeVolumeArea( const int32_t x, const std::string & name )
+        {
+            return { x, 12, keyWidth + getTextWidth( name, FontType::smallWhite() ) + 5 + maxVolume * stepWidth, 13 };
+        }
+
+        static int32_t getClickedVolume( const Rect & area, const int32_t x, const int32_t current )
+        {
+            const int32_t barX = area.x + area.width - maxVolume * stepWidth;
+            if ( x < barX ) {
+                // This is the name: silence or the default volume.
+                return current > 0 ? 0 : 6;
+            }
+
+            return std::clamp( ( x - barX ) / stepWidth + 1, 1, maxVolume );
+        }
+
+        static void drawVolume( Image & canvas, const Rect & area, const std::string & key, const std::string & name, const int32_t volume, const bool isHovered )
+        {
+            drawKeyName( canvas, key, area.x + 7, area.y );
+            drawText( canvas, name, isHovered ? FontType::smallYellow() : FontType::smallWhite(), area.x + keyWidth, area.y + 2 );
+
+            for ( int32_t i = 0; i < maxVolume; ++i ) {
+                const int32_t height = 3 + i * 8 / maxVolume;
+                fill( canvas, area.x + area.width - ( maxVolume - i ) * stepWidth, area.y + 12 - height, stepWidth - 1, height, i < volume ? colorGold : colorBlack );
+            }
+        }
+    };
 
     // A stone wall with the light of torches on it.
     class Background
@@ -2120,9 +2221,17 @@ std::optional<HeroType> Dungeon::showHeroSelection()
     auto animation = std::make_unique<fheroes2::RandomMonsterAnimation>( Monster( heroes[selected].monsterIds.front() ), false );
     double animationTime = 0;
 
+    SettingsBar settings( canvas );
+
     MenuLoop loop;
     while ( loop.next() ) {
         const size_t previous = selected;
+
+        if ( settings.update( loop ) ) {
+            lastHeroIndex = selected;
+            toggleFullScreen();
+            return showHeroSelection();
+        }
 
         if ( loop.isPressed( { Key::KEY_ESCAPE } ) ) {
             return {};
@@ -2232,7 +2341,9 @@ std::optional<HeroType> Dungeon::showHeroSelection()
                       Align::CENTER );
         }
 
-        drawText( canvas, _( "A / D or mouse: choose     Enter: start     Esc: back" ), FontType::smallWhite(), width / 2, height - 18, Align::CENTER );
+        settings.draw( canvas, loop );
+
+        drawText( canvas, _( "A / D or mouse: choose     Enter: start     Esc: quit" ), FontType::smallWhite(), width / 2, height - 18, Align::CENTER );
 
         showCanvas();
     }
@@ -2256,6 +2367,8 @@ PauseResult Dungeon::showPause( const World & world )
     back.resize( width, height );
     fheroes2::Copy( canvas, back );
     applyTable( back, { 0, 0, width, height }, getDarkTable( 11 ) );
+    // Nothing may disturb the settings and the title.
+    fill( back, 0, 0, width, 38, colorBlack );
 
     const std::vector<Button> buttons = makeButtons( canvas, height - 38, { { _( "Continue" ), "Esc" }, { _( "Restart" ), "R" }, { _( "Leave" ), "Q" } } );
 
@@ -2292,8 +2405,13 @@ PauseResult Dungeon::showPause( const World & world )
     int32_t start = 0;
     size_t selected = 0;
 
+    SettingsBar settings( canvas );
+
     MenuLoop loop;
     while ( loop.next() ) {
+        if ( settings.update( loop ) ) {
+            return PauseResult::TOGGLE_FULL_SCREEN;
+        }
         if ( loop.isPressed( { Key::KEY_ESCAPE, Key::KEY_SPACE, Key::KEY_P, Key::KEY_TAB } ) || loop.isClicked( buttons[0].area ) ) {
             return PauseResult::CONTINUE;
         }
@@ -2304,7 +2422,14 @@ PauseResult Dungeon::showPause( const World & world )
             return PauseResult::LEAVE;
         }
         if ( loop.isPressed( { Key::KEY_ENTER, Key::KEY_KP_ENTER } ) ) {
-            return static_cast<PauseResult>( selected );
+            switch ( selected ) {
+            case 1:
+                return PauseResult::RESTART;
+            case 2:
+                return PauseResult::LEAVE;
+            default:
+                return PauseResult::CONTINUE;
+            }
         }
 
         if ( loop.isPressed( { Key::KEY_A, Key::KEY_LEFT } ) ) {
@@ -2331,6 +2456,7 @@ PauseResult Dungeon::showPause( const World & world )
 
         const Image title = makeTextImage( _( "Pause" ), largeGold() );
         drawSprite( title, canvas, ( width - title.width() ) / 2, 8 );
+        settings.draw( canvas, loop );
 
         // ---------------- Items
         drawPanel( canvas, itemsArea, colorGoldDark, 11 );
@@ -2461,6 +2587,11 @@ bool Dungeon::showResults( const World & world )
     while ( loop.next() ) {
         // The player was probably pressing keys when the hero died.
         const bool isReady = loop.getTime() > 450;
+
+        if ( loop.isPressed( { Key::KEY_F4 } ) ) {
+            toggleFullScreen();
+            return showResults( world );
+        }
 
         if ( loop.isPressed( { Key::KEY_R } ) || loop.isClicked( buttons[0].area ) ) {
             return true;

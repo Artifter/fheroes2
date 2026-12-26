@@ -1034,11 +1034,29 @@ namespace
 
         fheroes2::Rect getActiveWindowROI() const override
         {
+#if !defined( TARGET_NINTENDO_SWITCH )
+            if ( _window != nullptr ) {
+                // The size and the position of the window can be changed by the user at any time.
+                fheroes2::Rect roi;
+                SDL_GetWindowPosition( _window, &roi.x, &roi.y );
+                SDL_GetWindowSize( _window, &roi.width, &roi.height );
+                return roi;
+            }
+#endif
+
             return _activeWindowROI;
         }
 
         fheroes2::Size getCurrentScreenResolution() const override
         {
+            if ( _window == nullptr ) {
+                // Nothing has been shown yet.
+                SDL_DisplayMode displayMode{};
+                if ( SDL_GetDesktopDisplayMode( 0, &displayMode ) == 0 ) {
+                    return { displayMode.w, displayMode.h };
+                }
+            }
+
             return _currentScreenResolution;
         }
 
@@ -1473,11 +1491,14 @@ namespace fheroes2
 
     void Display::setResolution( ResolutionInfo info )
     {
-        if ( width() > 0 && height() > 0 && info.gameWidth == width() && info.gameHeight == height() && info.screenWidth == _screenSize.width
-             && info.screenHeight == _screenSize.height ) // nothing to resize
-            return;
+        setResolution( info, _engine->isFullScreen() );
+    }
 
-        const bool isFullScreen = _engine->isFullScreen();
+    void Display::setResolution( ResolutionInfo info, const bool isFullScreen )
+    {
+        if ( width() > 0 && height() > 0 && info.gameWidth == width() && info.gameHeight == height() && info.screenWidth == _screenSize.width
+             && info.screenHeight == _screenSize.height && isFullScreen == _engine->isFullScreen() ) // nothing to resize
+            return;
 
         // deallocate engine resources
         _engine->clear();

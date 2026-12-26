@@ -556,7 +556,7 @@ namespace Dungeon
             const AnimationReference reference( monsterId );
 
             images.icnId = data.icnId;
-            images.isWide = fheroes2::isAbilityPresent( data.battleStats.abilities, fheroes2::MonsterAbilityType::DOUBLE_HEX_SIZE );
+            images.isWide = data.isWide;
 
             const int32_t count = static_cast<int32_t>( Assets::getImageCount( images.icnId ) );
             const auto getFrames = [&reference, count]( const int state ) {

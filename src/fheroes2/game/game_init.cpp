@@ -34,14 +34,11 @@
 #include "core.h"
 #include "cursor.h"
 #include "dir.h"
+#include "dungeon_canvas.h"
 #include "embedded_image.h"
 #include "exception.h"
 #include "game_assets.h"
-#include "game_delays.h"
-#include "game_exit.h"
-#include "game_hotkeys.h"
 #include "game_invalid_assets.h"
-#include "game_mode.h"
 #include "h2d.h"
 #include "icn.h"
 #include "image_palette.h"
@@ -65,7 +62,7 @@ namespace
     const std::string_view rootDir{ "fheroes2" };
     const std::string_view filesDir{ "files" };
 
-    const char * const appCaption{ "fheroes2 engine, version: " ENGINE_VERSION };
+    const char * const appCaption{ "The Dungeon (fheroes2 engine, version: " ENGINE_VERSION ")" };
 
     class DisplayInitializer final : public ComponentBase
     {
@@ -75,28 +72,15 @@ namespace
             Settings & conf = Settings::Get();
 
             fheroes2::Display & display = fheroes2::Display::instance();
-            fheroes2::ResolutionInfo bestResolution{ conf.currentResolutionInfo() };
-
-            if ( conf.isFirstGameRun() && System::isHandheldDevice() ) {
-                // We do not show resolution dialog for first run on handheld devices. In this case it is wise to set 'widest' resolution by default.
-                const std::vector<fheroes2::ResolutionInfo> resolutions = fheroes2::engine().getAvailableResolutions();
-
-                for ( const fheroes2::ResolutionInfo & info : resolutions ) {
-                    if ( info.gameWidth > bestResolution.gameWidth && info.gameHeight == bestResolution.gameHeight ) {
-                        bestResolution = info;
-                    }
-                }
-            }
-
-            auto & engine = fheroes2::engine();
-            if ( engine.isFullScreen() != conf.FullScreen() ) {
-                engine.toggleFullScreen();
-            }
+            fheroes2::BaseRenderEngine & engine = fheroes2::engine();
 
             display.setWindowPos( conf.getSavedWindowPos() );
-            display.setResolution( bestResolution );
+            Dungeon::setupScreen( conf.FullScreen() );
 
             engine.setTitle( appCaption );
+
+            // Every frame must be shown for the same time to make the movement smooth.
+            engine.setVSync( true );
 
             auto & cursor = fheroes2::cursor();
             if ( cursor.isSoftwareEmulationForced() ) {
@@ -113,11 +97,6 @@ namespace
             display.subscribe( [&renderProcessor]( std::vector<uint8_t> & palette ) { return renderProcessor.preRenderAction( palette ); },
                                [&renderProcessor]() { renderProcessor.postRenderAction(); } );
 
-            // Initialize system info renderer.
-            _systemInfoRenderer = std::make_unique<fheroes2::SystemInfoRenderer>();
-
-            renderProcessor.registerRenderers( [sysInfoRenderer = _systemInfoRenderer.get()]() { sysInfoRenderer->preRender(); },
-                                               [sysInfoRenderer = _systemInfoRenderer.get()]() { sysInfoRenderer->postRender(); } );
             renderProcessor.startColorCycling();
 
             // Update mouse cursor when switching between software emulation and OS mouse modes.
@@ -134,13 +113,11 @@ namespace
 
         ~DisplayInitializer() override
         {
-            fheroes2::RenderProcessor::instance().unregisterRenderers();
+            Dungeon::rememberWindow();
+            Settings::Get().Save( Settings::configFileName );
+
             fheroes2::Display::instance().release();
         }
-
-    private:
-        // This member must not be initialized before Display.
-        std::unique_ptr<fheroes2::SystemInfoRenderer> _systemInfoRenderer;
     };
 
     class DataInitializer final : public ComponentBase
@@ -203,10 +180,9 @@ namespace Game
         }
 
         const std::string dataFiles = System::concatPath( dataDir, filesDir );
-        const std::string dataFilesSave = System::concatPath( dataFiles, "save" );
 
-        // This call will also create dataDir and dataFiles
-        System::MakeDirectory( dataFilesSave );
+        // This call will also create dataDir
+        System::MakeDirectory( dataFiles );
     }
 
     void initConfigDir( const char * appPath )
@@ -221,12 +197,17 @@ namespace Game
         const std::string configurationFileName{ Settings::configFileName };
         const std::string confFile = Settings::GetLastFile( "", configurationFileName );
 
-        if ( System::IsFile( confFile ) && conf.Read( confFile ) ) {
-            LocalEvent::Get().SetControllerPointerSpeed( conf.controllerPointerSpeed() );
-        }
-        else {
+        if ( !System::IsFile( confFile ) || !conf.Read( confFile ) ) {
+            // This is the first run. Common options, such as the language and the volume, are taken from the original game if it was used before.
+            const std::string originalConfFile = Settings::GetLastFile( "", "fheroes2.cfg" );
+            if ( System::IsFile( originalConfFile ) ) {
+                conf.Read( originalConfFile );
+            }
+
             conf.Save( configurationFileName );
         }
+
+        LocalEvent::Get().SetControllerPointerSpeed( conf.controllerPointerSpeed() );
 
         DEBUG_LOG( DBG_GAME, DBG_INFO, conf.getOptionsString() )
     }
@@ -248,18 +229,7 @@ namespace Game
         // set global events
         LocalEvent & eventHandler = LocalEvent::Get();
         eventHandler.setGlobalMouseMotionEventHook( Cursor::updateCursorPosition );
-        eventHandler.setGlobalKeyDownEventHook( globalKeyDownEvent );
-        eventHandler.setQuitEventProcessingHook( []() { return ( processExitEvent() == fheroes2::GameMode::QUIT_GAME ); } );
-    }
-
-    void initAnimation()
-    {
-        initAnimateDelays();
-    }
-
-    void initHotKeys()
-    {
-        HotKeysLoad( Settings::GetLastFile( "", hotkeyFileName ) );
+        eventHandler.setQuitEventProcessingHook( []() { return true; } );
     }
 
     std::unique_ptr<ComponentBase> createHardwareComponent()

@@ -46,7 +46,11 @@ fheroes2.pot: $(SOURCES)
 	sed -i~ -e 's/, c-format//' fheroes2.pot
 
 %.o: %.cpp
-	$(CXX) -c -MD $< $(addprefix -I, $(SOURCEDIRS)) $(CCFLAGS) $(CXXFLAGS) $(CPPFLAGS)
+	$(CXX) -c -MD -MP $< $(addprefix -I, $(SOURCEDIRS)) $(CCFLAGS) $(CXXFLAGS) $(CPPFLAGS)
+
+# A source file that was removed or moved must not stop the build: everything that used it is simply compiled again.
+%.h: ;
+%.cpp: ;
 
 include $(wildcard *.d)
 

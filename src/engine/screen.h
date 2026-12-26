@@ -219,6 +219,9 @@ namespace fheroes2
 
         void setResolution( ResolutionInfo info );
 
+        // Creates the window again only once, even if both the resolution and the full screen mode have to be changed.
+        void setResolution( ResolutionInfo info, const bool isFullScreen );
+
         // Call this method only if you need to reset renderer to update its parameters (e.g. screen scaling).
         void resetRenderer();
 

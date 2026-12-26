@@ -29,7 +29,6 @@
 #include <utility>
 
 #include "agg.h"
-#include "battle_cell.h"
 #include "logging.h"
 #include "monster.h"
 #include "monster_info.h"
@@ -37,6 +36,9 @@
 
 namespace
 {
+    // All offsets of the original animations are made for a hexagonal battlefield with cells of this width.
+    constexpr int cellWidth{ 44 };
+
     template <typename T>
     T getValue( const uint8_t * data, const size_t base, const size_t offset = 0 )
     {
@@ -286,12 +288,12 @@ namespace Bin_Info
         case Monster::ROYAL_MUMMY:
         case Monster::VAMPIRE_LORD:
         case Monster::POWER_LICH:
-            speedDiff = static_cast<int>( Monster( monsterID ).GetSpeed() ) - Monster( monsterID - 1 ).GetSpeed();
+            speedDiff = static_cast<int>( fheroes2::getMonsterData( monsterID ).speed ) - static_cast<int>( fheroes2::getMonsterData( monsterID - 1 ).speed );
             break;
         case Monster::EARTH_ELEMENT:
         case Monster::AIR_ELEMENT:
         case Monster::WATER_ELEMENT:
-            speedDiff = static_cast<int>( Monster( monsterID ).GetSpeed() ) - Monster( Monster::FIRE_ELEMENT ).GetSpeed();
+            speedDiff = static_cast<int>( fheroes2::getMonsterData( monsterID ).speed ) - static_cast<int>( fheroes2::getMonsterData( Monster::FIRE_ELEMENT ).speed );
             break;
         default:
             break;
@@ -332,9 +334,9 @@ namespace Bin_Info
         if ( ( monsterID == Monster::IRON_GOLEM || monsterID == Monster::STEEL_GOLEM )
              && ( frameXOffset[MOVE_START].size() == 4 && frameXOffset[MOVE_MAIN].size() == 7 && animationFrames[MOVE_MAIN].size() == 7 ) ) { // the original golem info
             frameXOffset[MOVE_START][0] = 0;
-            frameXOffset[MOVE_START][1] = Battle::Cell::widthPx * 1 / 8;
-            frameXOffset[MOVE_START][2] = Battle::Cell::widthPx * 2 / 8 + 3;
-            frameXOffset[MOVE_START][3] = Battle::Cell::widthPx * 3 / 8;
+            frameXOffset[MOVE_START][1] = cellWidth * 1 / 8;
+            frameXOffset[MOVE_START][2] = cellWidth * 2 / 8 + 3;
+            frameXOffset[MOVE_START][3] = cellWidth * 3 / 8;
 
             // 'MOVE_MAIN' animation is missing 1/4 of animation start. 'MOVE_START' (for first and one cell move) has this 1/4 of animation,
             // but 'MOVE_TILE_START` (for movement after the first cell) is empty, so we move all frames except the last frame from 'MOVE_MAIN'
@@ -349,11 +351,11 @@ namespace Bin_Info
             frameXOffset[MOVE_MAIN].erase( frameXOffset[MOVE_MAIN].begin(), frameXOffset[MOVE_MAIN].end() - 1 );
 
             // Correct the 'x' offset by half of cell.
-            frameXOffset[MOVE_MAIN][0] += Battle::Cell::widthPx / 2;
+            frameXOffset[MOVE_MAIN][0] += cellWidth / 2;
             for ( size_t id = 0; id < frameXOffset[MOVE_TILE_START].size(); ++id ) {
-                frameXOffset[MOVE_START][id + 4] += Battle::Cell::widthPx / 2;
+                frameXOffset[MOVE_START][id + 4] += cellWidth / 2;
                 // For 'MOVE_TILE_START' also include the correction, made in "agg_image.cpp".
-                frameXOffset[MOVE_TILE_START][id] += Battle::Cell::widthPx / 2 - ( 6 - static_cast<int32_t>( id ) ) * Battle::Cell::widthPx / 28;
+                frameXOffset[MOVE_TILE_START][id] += cellWidth / 2 - ( 6 - static_cast<int32_t>( id ) ) * cellWidth / 28;
                 // For 'MOVE_TILE_START' animation frames IDs use new frames, made in "agg_image.cpp", which starts from ID = 40.
                 animationFrames[MOVE_TILE_START][id] = 40 + static_cast<int32_t>( id );
             }
@@ -469,12 +471,12 @@ namespace Bin_Info
             // X offset fix for Swordsman.
             if ( frameXOffset[MOVE_START].size() == 2 && frameXOffset[MOVE_STOP].size() == 1 ) {
                 frameXOffset[MOVE_START][0] = 0;
-                frameXOffset[MOVE_START][1] = Battle::Cell::widthPx * 1 / 8;
+                frameXOffset[MOVE_START][1] = cellWidth * 1 / 8;
                 for ( int & xOffset : frameXOffset[MOVE_MAIN] ) {
-                    xOffset += Battle::Cell::widthPx / 4 + 3;
+                    xOffset += cellWidth / 4 + 3;
                 }
 
-                frameXOffset[MOVE_STOP][0] = Battle::Cell::widthPx;
+                frameXOffset[MOVE_STOP][0] = cellWidth;
             }
 
             // Add extra movement frame to make the animation more smooth.

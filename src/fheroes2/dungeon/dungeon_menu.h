@@ -59,14 +59,16 @@ namespace Dungeon
 
     // All these functions have their own event loops and draw on the canvas.
 
-    // Returns nothing if the player wants to go back to the main menu.
+    // Returns nothing if the player wants to quit the game.
     std::optional<HeroType> showHeroSelection();
 
     enum class PauseResult : uint8_t
     {
         CONTINUE,
         RESTART,
-        LEAVE
+        LEAVE,
+        // The menu has to be shown again after this.
+        TOGGLE_FULL_SCREEN
     };
 
     // The list of all items with descriptions, controls and the choice what to do. The game is visible behind it.

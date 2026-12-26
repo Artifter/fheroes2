@@ -37,7 +37,6 @@
 #include "math_base.h"
 #include "rand.h"
 #include "screen.h"
-#include "settings.h"
 #include "timing.h"
 
 namespace
@@ -62,7 +61,7 @@ namespace
     {
         RESTART,
         CHOOSE_HERO,
-        LEAVE
+        QUIT
     };
 
     std::optional<Action> getAction( const fheroes2::Key key, const Pos & facing )
@@ -119,7 +118,7 @@ namespace
             while ( true ) {
                 // This call must not draw anything by itself, otherwise some frames would be shown twice and the movement would not be smooth.
                 if ( !le.HandleEvents( false, true ) ) {
-                    return RunResult::LEAVE;
+                    return RunResult::QUIT;
                 }
 
                 // The operating system repeats key events with its own speed. They must be ignored, otherwise the hero would run too fast and without any control.
@@ -127,17 +126,29 @@ namespace
                     const fheroes2::Key key = le.getPressedKeyValue();
 
                     if ( key == fheroes2::Key::KEY_ESCAPE || key == fheroes2::Key::KEY_P || key == fheroes2::Key::KEY_TAB ) {
-                        switch ( showPause( _world ) ) {
-                        case PauseResult::RESTART:
+                        PauseResult result = showPause( _world );
+                        while ( result == PauseResult::TOGGLE_FULL_SCREEN ) {
+                            // The game is visible behind the menu.
+                            toggleFullScreen();
+                            _draw( 0 );
+                            result = showPause( _world );
+                        }
+
+                        if ( result == PauseResult::RESTART ) {
                             return RunResult::RESTART;
-                        case PauseResult::LEAVE:
-                            return RunResult::LEAVE;
-                        default:
-                            break;
+                        }
+                        if ( result == PauseResult::LEAVE ) {
+                            return RunResult::CHOOSE_HERO;
                         }
 
                         _heldKey = fheroes2::Key::NONE;
                         _queuedAction.reset();
+                        frameTimer.reset();
+                        continue;
+                    }
+
+                    if ( key == fheroes2::Key::KEY_F4 ) {
+                        toggleFullScreen();
                         frameTimer.reset();
                         continue;
                     }
@@ -343,15 +354,9 @@ namespace
     };
 }
 
-fheroes2::GameMode Dungeon::play()
+void Dungeon::play()
 {
-    const ScreenMode screenMode;
-    resetCanvas();
-
     Cursor::Get().SetThemes( Cursor::POINTER );
-
-    // Every frame must be shown for the same time to make the movement smooth.
-    fheroes2::engine().setVSync( true );
 
     std::optional<HeroType> heroType = showHeroSelection();
 
@@ -359,7 +364,7 @@ fheroes2::GameMode Dungeon::play()
         Run run( *heroType );
         const RunResult result = run.play();
 
-        if ( result == RunResult::LEAVE ) {
+        if ( result == RunResult::QUIT ) {
             break;
         }
 
@@ -367,11 +372,4 @@ fheroes2::GameMode Dungeon::play()
             heroType = showHeroSelection();
         }
     }
-
-    fheroes2::engine().setVSync( Settings::Get().isVSyncEnabled() );
-
-    // Nothing of the dungeon should stay on the borders of the main menu.
-    fheroes2::Display::instance().fill( 0 );
-
-    return fheroes2::GameMode::MAIN_MENU;
 }

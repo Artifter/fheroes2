@@ -24,27 +24,19 @@
 
 #include "image.h"
 #include "math_base.h"
-#include "screen.h"
 
 namespace Dungeon
 {
-    // Chooses the resolution for the dungeon in the same way as The Binding of Isaac does it: the game is drawn in the real resolution of the window (or of the
-    // whole screen in the full screen mode), and the art is enlarged by the biggest whole number which still shows enough of the floor around the hero. So the
-    // visible part of the floor is almost the same on every screen, pixels stay sharp and everything can move by less than one pixel of the art.
-    //
-    // The previous resolution is restored when this object is destroyed.
-    class ScreenMode
-    {
-    public:
-        ScreenMode();
-        ~ScreenMode();
+    // Chooses the resolution in the same way as The Binding of Isaac does it: the game is drawn in the real resolution of the window (or of the whole screen in the
+    // full screen mode), and the art is enlarged by the biggest whole number which still shows enough of the floor around the hero. So the visible part of the
+    // floor is almost the same on every screen, pixels stay sharp and everything can move by less than one pixel of the art.
+    void setupScreen( const bool isFullScreen );
 
-        ScreenMode( const ScreenMode & ) = delete;
-        ScreenMode & operator=( const ScreenMode & ) = delete;
+    // All positions on the canvas must be calculated again after this call.
+    void toggleFullScreen();
 
-    private:
-        fheroes2::ResolutionInfo _previous;
-    };
+    // Stores the size and the position of the window in the settings to use them next time.
+    void rememberWindow();
 
     // All menus and panels are drawn on a separate image which is shown with big pixels on big screens. The floor is drawn directly on the screen, because it has
     // to move smoothly: see View.
@@ -53,9 +45,6 @@ namespace Dungeon
 
     // How many times every pixel of the canvas is enlarged on the screen: 1, 2, 3...
     int32_t getCanvasScale();
-
-    // Creates the canvas for the current resolution. It must be called when the game mode starts.
-    void resetCanvas();
 
     // Shows the canvas on the screen.
     void showCanvas();

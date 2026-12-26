@@ -24,11 +24,12 @@
 #include <cassert>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 #include <vector>
 
-#include "game_assets.h"
 #include "localevent.h"
 #include "screen.h"
+#include "settings.h"
 
 namespace
 {
@@ -44,50 +45,84 @@ namespace
 
     // The content of the canvas right after grabScreen().
     std::vector<uint8_t> grabbedPixels;
+
+    void resetCanvas()
+    {
+        const fheroes2::Display & display = fheroes2::Display::instance();
+
+        canvasScale = std::clamp( std::min( display.height() / minCanvasHeight, display.width() / minCanvasWidth ), 1, 6 );
+
+        canvas._disableTransformLayer();
+        canvas.resize( ( display.width() + canvasScale - 1 ) / canvasScale, ( display.height() + canvasScale - 1 ) / canvasScale );
+        canvas.fill( 0 );
+    }
 }
 
-Dungeon::ScreenMode::ScreenMode()
+void Dungeon::setupScreen( const bool isFullScreen )
 {
+    Settings & conf = Settings::Get();
     fheroes2::Display & display = fheroes2::Display::instance();
     const fheroes2::BaseRenderEngine & engine = fheroes2::engine();
 
-    _previous = { display.width(), display.height(), display.screenSize().width, display.screenSize().height };
+    const fheroes2::Size desktop = engine.getCurrentScreenResolution();
 
-    const fheroes2::Size area = engine.isFullScreen() ? engine.getCurrentScreenResolution() : display.screenSize();
-    if ( area.width <= 0 || area.height <= 0 ) {
-        return;
+    // The window must not cover the whole desktop.
+    fheroes2::Size area{ desktop.width * 95 / 100, desktop.height * 90 / 100 };
+    if ( isFullScreen ) {
+        area = desktop;
+    }
+    else if ( conf.getWindowSize().width >= fheroes2::Display::DEFAULT_WIDTH && conf.getWindowSize().height >= fheroes2::Display::DEFAULT_HEIGHT ) {
+        area = { std::min( conf.getWindowSize().width, desktop.width ), std::min( conf.getWindowSize().height, desktop.height ) };
     }
 
     fheroes2::ResolutionInfo best;
+    bool isBestFilling = false;
 
     for ( const fheroes2::ResolutionInfo & info : engine.getAvailableResolutions() ) {
         if ( info.gameWidth != info.screenWidth || info.gameHeight != info.screenHeight || info.gameWidth > area.width || info.gameHeight > area.height
-             || info.gameHeight > maxScreenHeight || info.gameHeight <= best.gameHeight ) {
+             || info.gameHeight > maxScreenHeight ) {
             continue;
         }
 
-        // The picture must fill the whole area. A difference of one or two percents is not visible.
+        // The picture should fill the whole area. A difference of one or two percents is not visible.
         const int64_t ratioDifference = std::abs( static_cast<int64_t>( info.gameWidth ) * area.height - static_cast<int64_t>( area.width ) * info.gameHeight );
-        if ( ratioDifference * 50 <= static_cast<int64_t>( area.width ) * info.gameHeight ) {
+        const bool isFilling = isFullScreen && ratioDifference * 50 <= static_cast<int64_t>( area.width ) * info.gameHeight;
+
+        if ( std::make_pair( isFilling, info.gameWidth * info.gameHeight ) > std::make_pair( isBestFilling, best.gameWidth * best.gameHeight ) ) {
             best = info;
+            isBestFilling = isFilling;
         }
     }
 
-    // It makes no sense to recreate the window if the picture does not become sharper.
-    if ( best.gameHeight > display.height() ) {
-        display.setResolution( best );
-        Assets::resetScaledBackgroundImages();
+    if ( best.gameWidth <= 0 || best.gameHeight <= 0 ) {
+        best = { fheroes2::Display::DEFAULT_WIDTH, fheroes2::Display::DEFAULT_HEIGHT };
     }
+
+    display.setResolution( best, isFullScreen );
+    conf.setFullScreen( isFullScreen );
+
+    resetCanvas();
 }
 
-Dungeon::ScreenMode::~ScreenMode()
+void Dungeon::rememberWindow()
 {
-    fheroes2::Display & display = fheroes2::Display::instance();
-
-    if ( display.width() != _previous.gameWidth || display.height() != _previous.gameHeight ) {
-        display.setResolution( _previous );
-        Assets::resetScaledBackgroundImages();
+    if ( fheroes2::engine().isFullScreen() ) {
+        return;
     }
+
+    Settings & conf = Settings::Get();
+    const fheroes2::Rect window = fheroes2::engine().getActiveWindowROI();
+
+    conf.setWindowSize( { window.width, window.height } );
+    conf.setStartWindowPos( fheroes2::Display::instance().getWindowPos() );
+}
+
+void Dungeon::toggleFullScreen()
+{
+    rememberWindow();
+    setupScreen( !fheroes2::engine().isFullScreen() );
+
+    Settings::Get().Save( Settings::configFileName );
 }
 
 fheroes2::Image & Dungeon::getCanvas()
@@ -98,17 +133,6 @@ fheroes2::Image & Dungeon::getCanvas()
 int32_t Dungeon::getCanvasScale()
 {
     return canvasScale;
-}
-
-void Dungeon::resetCanvas()
-{
-    const fheroes2::Display & display = fheroes2::Display::instance();
-
-    canvasScale = std::clamp( std::min( display.height() / minCanvasHeight, display.width() / minCanvasWidth ), 1, 6 );
-
-    canvas._disableTransformLayer();
-    canvas.resize( ( display.width() + canvasScale - 1 ) / canvasScale, ( display.height() + canvasScale - 1 ) / canvasScale );
-    canvas.fill( 0 );
 }
 
 void Dungeon::showCanvas()

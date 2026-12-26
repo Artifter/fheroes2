@@ -25,8 +25,6 @@
 
 #include <cstdint>
 
-enum class PlayerColor : uint8_t;
-
 namespace ICN
 {
     enum : int32_t
@@ -1177,12 +1175,4 @@ namespace ICN
     };
 
     const char * getIcnFileName( const int icnId );
-    uint32_t getAnimatedIcnIndex( const int icnId, const uint32_t startIndex, const uint32_t currentFrameNumber, const bool quantity = false );
-    int getHeroPortraitIcnId( const int heroId );
-
-    int getCaptainIcnId( const int race );
-    int getBuildingIcnId( const int race );
-    int getCastleIcnId( const int race );
-
-    int getFlagIcnId( const PlayerColor color );
 }

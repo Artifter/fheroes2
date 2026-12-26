@@ -40,7 +40,4 @@ namespace Assets
 
     // This function must be called only at the time of setting up a new language.
     void updateLanguageDependentResources( const fheroes2::SupportedLanguage language, const bool loadOriginalAlphabet );
-
-    void resetAllScaledImages();
-    void resetScaledBackgroundImages();
 }
