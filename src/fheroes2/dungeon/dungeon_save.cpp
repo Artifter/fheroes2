@@ -37,7 +37,7 @@ namespace
 
     constexpr std::array<uint8_t, 4> fileMark{ 'D', 'R', 'U', 'N' };
     // Must be changed together with the format of the file. Changes of the rules do not matter: they are found by checksums.
-    constexpr uint8_t formatVersion{ 1 };
+    constexpr uint8_t formatVersion{ 2 };
 
     // Nobody plays that long.
     constexpr size_t maxFileSize{ 16 * 1024 * 1024 };
@@ -165,26 +165,29 @@ namespace
         return checksum.get();
     }
 
-    // An action takes one byte: 2 bits for the type, 3 bits for the direction and 3 bits for the value.
-    uint8_t packAction( const Action & action )
-    {
-        const auto direction = std::find( directions4.begin(), directions4.end(), action.direction );
-        const size_t directionIndex = direction != directions4.end() ? static_cast<size_t>( direction - directions4.begin() ) + 1 : 0;
-        assert( directionIndex != 0 || action.direction == Pos{} );
-        assert( action.value >= 0 && action.value < 8 );
+    constexpr size_t actionSize{ 2 };
 
-        return static_cast<uint8_t>( static_cast<size_t>( action.type ) | ( directionIndex << 2 ) | ( static_cast<size_t>( action.value ) << 5 ) );
+    // The first byte is the type and the value, the second one is the direction.
+    std::vector<uint8_t> packAction( const Action & action )
+    {
+        const auto direction = std::find( directions8.begin(), directions8.end(), action.direction );
+        const size_t directionIndex = direction != directions8.end() ? static_cast<size_t>( direction - directions8.begin() ) + 1 : 0;
+        assert( directionIndex != 0 || action.direction == Pos{} );
+        assert( action.value >= 0 && action.value < 16 );
+
+        return { static_cast<uint8_t>( static_cast<size_t>( action.type ) | ( static_cast<size_t>( action.value ) << 4 ) ), static_cast<uint8_t>( directionIndex ) };
     }
 
-    std::optional<Action> unpackAction( const uint8_t packed )
+    std::optional<Action> unpackAction( Reader & reader )
     {
-        const size_t directionIndex = ( packed >> 2 ) & 7;
-        const int32_t value = packed >> 5;
-        if ( directionIndex > directions4.size() || value >= static_cast<int32_t>( Consumable::COUNT ) ) {
+        const uint8_t packed = reader.read8();
+        const size_t directionIndex = reader.read8();
+        const int32_t value = packed >> 4;
+        if ( directionIndex > directions8.size() || value >= static_cast<int32_t>( Consumable::COUNT ) ) {
             return {};
         }
 
-        return Action{ static_cast<ActionType>( packed & 3 ), directionIndex == 0 ? Pos{} : directions4[directionIndex - 1], value };
+        return Action{ static_cast<ActionType>( packed & 15 ), directionIndex == 0 ? Pos{} : directions8[directionIndex - 1], value };
     }
 
     void writeData( std::ofstream & file, const std::vector<uint8_t> & data )
@@ -371,8 +374,8 @@ bool Dungeon::SavedRun::_replay( const std::vector<uint8_t> & data )
 
     // The last action is incomplete if the game crashed during this turn. It is better not to repeat it.
     size_t validSize = reader.getPosition();
-    while ( reader.has( 1 + checksumSize ) ) {
-        const std::optional<Action> action = unpackAction( reader.read8() );
+    while ( reader.has( actionSize + checksumSize ) ) {
+        const std::optional<Action> action = unpackAction( reader );
         if ( !action ) {
             return false;
         }
@@ -405,7 +408,7 @@ bool Dungeon::SavedRun::_replay( const std::vector<uint8_t> & data )
 bool Dungeon::SavedRun::act( const Action & action )
 {
     // If the game crashes now, this action will have no checksum.
-    writeData( _file, { packAction( action ) } );
+    writeData( _file, packAction( action ) );
 
     const bool isDone = _world->act( action );
 
