@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <map>
 #include <memory>
@@ -564,9 +565,9 @@ namespace Dungeon
                   { { 10, 12, 18 }, { 44, 48, 60 }, { 92, 96, 110 } },
                   { 0.17F, 0.20F, 0.28F },
                   { 0.24F, 0.27F, 0.36F },
-                  { 1.80F, 1.20F, 0.55F },
-                  { 1.24F, 0.74F, 0.35F },
-                  { 0.62F, 0.34F, 0.20F },
+                  { 1.36F, 1.04F, 0.68F },
+                  { 1.08F, 0.74F, 0.44F },
+                  { 0.58F, 0.35F, 0.23F },
                   { { 6, 22, 30 }, { 24, 70, 84 }, { 120, 190, 196 } } },
                 // Warrens: warm earth, rough rocks and roots.
                 { { { 34, 20, 10 }, { 118, 82, 50 }, { 192, 150, 104 } },
@@ -576,9 +577,9 @@ namespace Dungeon
                   { { 16, 11, 7 }, { 56, 42, 28 }, { 104, 82, 56 } },
                   { 0.17F, 0.19F, 0.20F },
                   { 0.29F, 0.30F, 0.29F },
-                  { 1.70F, 1.24F, 0.66F },
-                  { 1.20F, 0.82F, 0.44F },
-                  { 0.60F, 0.38F, 0.22F },
+                  { 1.24F, 1.04F, 0.76F },
+                  { 1.02F, 0.78F, 0.52F },
+                  { 0.54F, 0.38F, 0.27F },
                   { { 8, 24, 20 }, { 34, 74, 58 }, { 130, 180, 140 } } },
                 // Furnace: black basalt with hot cracks.
                 { { { 20, 15, 16 }, { 88, 76, 74 }, { 164, 146, 138 } },
@@ -588,9 +589,9 @@ namespace Dungeon
                   { { 12, 8, 9 }, { 48, 36, 36 }, { 98, 78, 74 } },
                   { 0.28F, 0.13F, 0.13F },
                   { 0.42F, 0.24F, 0.21F },
-                  { 1.80F, 1.22F, 0.66F },
-                  { 1.26F, 0.82F, 0.50F },
-                  { 0.72F, 0.36F, 0.24F },
+                  { 1.42F, 1.08F, 0.74F },
+                  { 1.12F, 0.78F, 0.52F },
+                  { 0.64F, 0.36F, 0.26F },
                   { { 18, 18, 26 }, { 58, 58, 80 }, { 160, 150, 160 } } },
             } };
 
@@ -1830,11 +1831,24 @@ namespace Dungeon
     namespace
     {
         // A tile map of brightness from one static light, it is needed to stop the light at walls.
+        // How far the light goes in every direction. It makes shadows which move smoothly together with the light.
+        struct ShadowMap
+        {
+            static constexpr int32_t rayCount{ 512 };
+
+            float x{ 0 };
+            float y{ 0 };
+            // The first value is repeated at the end.
+            std::array<float, static_cast<size_t>( rayCount ) + 1> distances{};
+        };
+
+        // Shadows of a light which does not move. There is a value for every node of the light, see 'lightStep'.
         struct LightMask
         {
-            int32_t left{ 0 };
-            int32_t top{ 0 };
-            int32_t size{ 0 };
+            int32_t firstColumn{ 0 };
+            int32_t firstRow{ 0 };
+            int32_t columns{ 0 };
+            int32_t rows{ 0 };
             std::vector<float> values;
         };
 
@@ -1846,8 +1860,6 @@ namespace Dungeon
             float radius{ 100 };
             Rgb color;
             const LightMask * mask{ nullptr };
-            // Lights which are not affected by the sight of the hero.
-            bool isAlwaysVisible{ false };
         };
 
         struct SpriteStyle
@@ -2068,6 +2080,8 @@ namespace Dungeon
         std::vector<uint8_t> isGroundReady;
 
         std::map<int32_t, LightMask> masks;
+        // For lights which move, they are made for every frame.
+        std::deque<LightMask> temporaryMasks;
 
         // ------------------------------------------------------------ Creatures and effects
 
@@ -2141,6 +2155,10 @@ namespace Dungeon
         // The little flame which flies near the hero.
         float flameX{ 0 };
         float flameY{ 0 };
+        // The place on the floor under the flame where the light comes from.
+        float torchLightX{ 0 };
+        float torchLightY{ 0 };
+        float torchShift{ 0 };
 
         // Everything that belongs to the floor, in pixels of the art and in true colors.
         Surface scene;
@@ -2238,7 +2256,10 @@ namespace Dungeon
         void addLabel( const float x, const float y, const std::string & text, const Color color, const bool isBig );
         void addDamageLabel( const float x, const float y, const int32_t amount, const Color color, const bool isBig );
 
-        const LightMask & getMask( const Pos & pos, const int32_t radius );
+        ShadowMap makeShadowMap( const float x, const float y, const float radius ) const;
+        float getShadow( const ShadowMap & map, const float x, const float y ) const;
+        LightMask makeMask( const float x, const float y, const float radius ) const;
+        const LightMask & getMask( const Pos & pos, const float x, const float y, const float radius );
         void collectLights();
         void updateLight();
         void applyLight();
@@ -4248,6 +4269,9 @@ namespace Dungeon
             lookY = 0;
             flameX = static_cast<float>( heroX );
             flameY = static_cast<float>( heroY );
+            torchLightX = flameX;
+            torchLightY = flameY;
+            torchShift = 0;
             isCameraReady = true;
         }
 
@@ -4292,9 +4316,9 @@ namespace Dungeon
         torchRadius += ( radius - torchRadius ) * radiusSpeed;
         torchPower += ( ( isBurning ? 1.0 : ( world.state == RunState::DEAD ? 0.35 : 0.42 ) ) - torchPower ) * radiusSpeed;
 
-        // A sum of several waves and random bursts looks like a living flame.
-        flicker = 1.0 + 0.036 * std::sin( time * 0.0113 ) + 0.032 * std::sin( time * 0.0271 + 1.3 ) + 0.026 * std::sin( time * 0.0531 + 0.4 )
-                  + 0.14 * ( static_cast<double>( getSmoothNoise( static_cast<float>( std::fmod( time / 60, 1024.0 ) ), 0.5F, 1024, 5 ) ) - 0.5 );
+        // A sum of slow waves and random bursts looks like a living flame. Quick or strong changes would make the whole picture blink.
+        flicker = 1.0 + 0.018 * std::sin( time * 0.0061 ) + 0.013 * std::sin( time * 0.0143 + 1.3 )
+                  + 0.07 * ( static_cast<double>( getSmoothNoise( static_cast<float>( std::fmod( time / 130, 1024.0 ) ), 0.5F, 1024, 5 ) ) - 0.5 );
         if ( world.torch > 0 && world.torch < 20 ) {
             // It is about to go out.
             flicker -= std::max( 0.0, std::sin( time * 0.009 ) * std::sin( time * 0.0231 ) ) * 0.22;
@@ -4308,6 +4332,17 @@ namespace Dungeon
             const float flameSpeed = static_cast<float>( 1.0 - std::exp( -deltaTime / 75.0 ) );
             flameX += ( hero->x + side + static_cast<float>( std::sin( time * 0.0021 ) * 2.5 ) - flameX ) * flameSpeed;
             flameY += ( hero->y - flameY ) * flameSpeed;
+
+            // The light swings less than the flame, otherwise all shadows would jump when the hero turns around. It never gets into walls.
+            const float lightSpeed = static_cast<float>( 1.0 - std::exp( -deltaTime / 170.0 ) );
+            torchShift += ( side * 0.6F - torchShift ) * lightSpeed;
+            constexpr float margin{ 9 };
+            const float reach = std::fabs( torchShift ) + margin;
+            const float direction = torchShift < 0 ? -1.0F : 1.0F;
+            const ShadowMap map = makeShadowMap( hero->x, hero->y, reach + 1 );
+            const float freeWay = map.distances[direction < 0 ? static_cast<size_t>( ShadowMap::rayCount ) / 2 : 0];
+            torchLightX = hero->x + direction * std::min( std::fabs( torchShift ), std::max( freeWay - margin, 0.0F ) );
+            torchLightY = hero->y + 4;
             if ( isBurning && effectRandom.get( 0, 1 ) < static_cast<float>( deltaTime / 1000 ) * 9 ) {
                 addParticles( flameX, flameY + 1, 58, 1, 26, makeColor( 255, 226, 120 ), makeColor( 210, 60, 10 ), 0.9F, ParticleKind::SPARK, -60, 1 );
             }
@@ -4316,45 +4351,173 @@ namespace Dungeon
 
     // ---------------------------------------------------------------- Light
 
-    const LightMask & View::Data::getMask( const Pos & pos, const int32_t radius )
+    ShadowMap View::Data::makeShadowMap( const float x, const float y, const float radius ) const
     {
-        const int32_t key = ( pos.y * width + pos.x ) * 16 + radius;
-        const auto [iter, isNew] = masks.try_emplace( key );
-        LightMask & mask = iter->second;
-        if ( !isNew ) {
-            return mask;
+        ShadowMap map;
+        map.x = x;
+        map.y = y;
+
+        const auto getTile = []( const float value ) { return static_cast<int32_t>( std::floor( value / static_cast<float>( tileSize ) ) ); };
+
+        for ( int32_t i = 0; i < ShadowMap::rayCount; ++i ) {
+            const double angle = pi * 2 * i / ShadowMap::rayCount;
+            const float directionX = static_cast<float>( std::cos( angle ) );
+            const float directionY = static_cast<float>( std::sin( angle ) );
+            const int32_t stepX = directionX < 0 ? -1 : 1;
+            const int32_t stepY = directionY < 0 ? -1 : 1;
+
+            // From one border of tiles to another.
+            const float tileLengthX = static_cast<float>( tileSize ) / std::max( std::fabs( directionX ), 0.0001F );
+            const float tileLengthY = static_cast<float>( tileSize ) / std::max( std::fabs( directionY ), 0.0001F );
+            Pos tile{ getTile( x ), getTile( y ) };
+            const float partX = x / static_cast<float>( tileSize ) - static_cast<float>( tile.x );
+            const float partY = y / static_cast<float>( tileSize ) - static_cast<float>( tile.y );
+            float nextX = ( stepX > 0 ? 1 - partX : partX ) * tileLengthX;
+            float nextY = ( stepY > 0 ? 1 - partY : partY ) * tileLengthY;
+
+            float distance = 0;
+            while ( distance < radius ) {
+                if ( nextX < nextY ) {
+                    distance = nextX;
+                    nextX += tileLengthX;
+                    tile.x += stepX;
+                }
+                else {
+                    distance = nextY;
+                    nextY += tileLengthY;
+                    tile.y += stepY;
+                }
+                if ( isBlockingLight( getType( tile ) ) ) {
+                    break;
+                }
+            }
+            map.distances[static_cast<size_t>( i )] = std::min( distance, radius );
         }
+        map.distances.back() = map.distances.front();
 
-        mask.left = pos.x - radius;
-        mask.top = pos.y - radius;
-        mask.size = radius * 2 + 1;
-        mask.values.assign( static_cast<size_t>( mask.size ) * static_cast<size_t>( mask.size ), 0.0F );
+        return map;
+    }
 
-        for ( int32_t y = 0; y < mask.size; ++y ) {
-            for ( int32_t x = 0; x < mask.size; ++x ) {
-                const Pos target{ mask.left + x, mask.top + y };
+    // 1 is a completely lit place, 0 is a shadow.
+    float View::Data::getShadow( const ShadowMap & map, const float x, const float y ) const
+    {
+        float targetX = x;
+        float targetY = y;
+        float power = 1;
 
-                // Walk along the line, walls are lit but the light does not go through them.
-                const int32_t steps = std::max( std::abs( target.x - pos.x ), std::abs( target.y - pos.y ) ) * 2;
-                bool isLit = true;
-                for ( int32_t i = 1; i < steps && isLit; ++i ) {
-                    const Pos point{ static_cast<int32_t>( std::lround( pos.x + static_cast<double>( target.x - pos.x ) * i / steps ) ),
-                                     static_cast<int32_t>( std::lround( pos.y + static_cast<double>( target.y - pos.y ) * i / steps ) ) };
-                    isLit = point == target || point == pos || !isBlockingLight( getType( point ) );
+        constexpr float size{ static_cast<float>( tileSize ) };
+        const Pos tile{ static_cast<int32_t>( std::floor( x / size ) ), static_cast<int32_t>( std::floor( y / size ) ) };
+        if ( isBlockingLight( getType( tile ) ) ) {
+            // The nearest open side of the wall is lit instead of its inner part.
+            const float tileX = static_cast<float>( tile.x ) * size;
+            const float tileY = static_cast<float>( tile.y ) * size;
+            const auto isOpen = [this, &tile]( const int32_t dx, const int32_t dy ) { return !isBlockingLight( getType( { tile.x + dx, tile.y + dy } ) ); };
+
+            constexpr float gap{ 2 };
+            // The light becomes weaker on the top of the wall.
+            constexpr float depth{ 58 };
+
+            if ( isOpen( 0, 1 ) ) {
+                // This is the front side, it is seen in its full height. It is dark if the light is behind it.
+                targetY = tileY + size + gap;
+                power = std::clamp( ( map.y - tileY - size ) / 16 + 0.4F, 0.25F, 1.0F );
+            }
+            else {
+                float shortest = depth;
+                const auto check = [&shortest, &targetX, &targetY]( const float distance, const float sideX, const float sideY ) {
+                    if ( distance < shortest ) {
+                        shortest = distance;
+                        targetX = sideX;
+                        targetY = sideY;
+                    }
+                };
+
+                const float fromLeft = x - tileX;
+                const float fromTop = y - tileY;
+                if ( isOpen( 0, -1 ) ) {
+                    check( fromTop, x, tileY - gap );
                 }
-
-                if ( isLit ) {
-                    mask.values[static_cast<size_t>( y ) * static_cast<size_t>( mask.size ) + static_cast<size_t>( x )] = 1;
+                if ( isOpen( -1, 0 ) ) {
+                    check( fromLeft, tileX - gap, y );
                 }
+                if ( isOpen( 1, 0 ) ) {
+                    check( size - fromLeft, tileX + size + gap, y );
+                }
+                for ( const int32_t dx : { -1, 1 } ) {
+                    for ( const int32_t dy : { -1, 1 } ) {
+                        if ( isOpen( dx, dy ) ) {
+                            const float cornerX = dx < 0 ? fromLeft : size - fromLeft;
+                            const float cornerY = dy < 0 ? fromTop : size - fromTop;
+                            check( std::hypot( cornerX, cornerY ), dx < 0 ? tileX - gap : tileX + size + gap, dy < 0 ? tileY - gap : tileY + size + gap );
+                        }
+                    }
+                }
+                if ( shortest >= depth ) {
+                    return 0;
+                }
+                power = 1 - shortest / depth;
             }
         }
 
+        const float dx = targetX - map.x;
+        const float dy = targetY - map.y;
+        const float distance = std::hypot( dx, dy );
+        if ( distance < 12 ) {
+            return power;
+        }
+
+        // The flame has a size, so shadows have soft borders: several neighbouring rays are checked.
+        constexpr int32_t mask{ ShadowMap::rayCount - 1 };
+        const float ray = std::atan2( dy, dx ) * static_cast<float>( ShadowMap::rayCount / ( pi * 2 ) );
+        const float spread = 1.5F + 90.0F / std::max( distance, 30.0F );
+        float lit = 0;
+        for ( const float shift : { -2.0F, -1.0F, 0.0F, 1.0F, 2.0F } ) {
+            const float position = ray + shift * spread;
+            const float base = std::floor( position );
+            const int32_t index = static_cast<int32_t>( base ) & mask;
+            const float reach = map.distances[static_cast<size_t>( index )]
+                                + ( map.distances[static_cast<size_t>( index ) + 1] - map.distances[static_cast<size_t>( index )] ) * ( position - base );
+            lit += std::clamp( ( reach - distance ) / 14 + 1.0F, 0.0F, 1.0F );
+        }
+        return power * lit / 5;
+    }
+
+    LightMask View::Data::makeMask( const float x, const float y, const float radius ) const
+    {
+        const ShadowMap map = makeShadowMap( x, y, radius );
+
+        LightMask mask;
+        mask.firstColumn = static_cast<int32_t>( std::floor( ( x - radius ) / static_cast<float>( lightStep ) ) );
+        mask.firstRow = static_cast<int32_t>( std::floor( ( y - radius ) / static_cast<float>( lightStep ) ) );
+        mask.columns = static_cast<int32_t>( radius ) * 2 / lightStep + 3;
+        mask.rows = mask.columns;
+        mask.values.reserve( static_cast<size_t>( mask.columns ) * static_cast<size_t>( mask.rows ) );
+        for ( int32_t j = 0; j < mask.rows; ++j ) {
+            for ( int32_t i = 0; i < mask.columns; ++i ) {
+                mask.values.push_back(
+                    getShadow( map, static_cast<float>( ( mask.firstColumn + i ) * lightStep ), static_cast<float>( ( mask.firstRow + j ) * lightStep ) ) );
+            }
+        }
         return mask;
+    }
+
+    const LightMask & View::Data::getMask( const Pos & pos, const float x, const float y, const float radius )
+    {
+        // Lights in the middle of the same tile share one mask, it must be big enough for all of them.
+        constexpr float commonRadius{ 136 };
+        const bool isBig = radius > commonRadius;
+        const int32_t key = ( pos.y * width + pos.x ) * 2 + ( isBig ? 1 : 0 );
+        const auto iter = masks.find( key );
+        if ( iter != masks.end() ) {
+            return iter->second;
+        }
+        return masks.emplace( key, makeMask( x, y, isBig ? 240.0F : commonRadius ) ).first->second;
     }
 
     void View::Data::collectLights()
     {
         lights.clear();
+        temporaryMasks.clear();
 
         const int32_t firstX = std::max( left / tileSize - 5, 0 );
         const int32_t firstY = std::max( top / tileSize - 5, 0 );
@@ -4362,8 +4525,7 @@ namespace Dungeon
         const int32_t lastY = std::min( ( top + scene.height ) / tileSize + 5, height - 1 );
 
         const auto addSource = [this]( const float x, const float y, const float radius, const Rgb & color, const Pos & pos ) {
-            const int32_t maskRadius = std::min( static_cast<int32_t>( radius ) / tileSize + 1, 7 );
-            lights.push_back( { x, y, radius, color, &getMask( pos, maskRadius ), false } );
+            lights.push_back( { x, y, radius, color, &getMask( pos, x, y, radius ) } );
         };
 
         for ( int32_t y = firstY; y <= lastY; ++y ) {
@@ -4377,13 +4539,16 @@ namespace Dungeon
                 // Every flame has its own rhythm.
                 const float phase = static_cast<float>( getHash( x, y, 1 ) % 628 ) / 100.0F;
                 const float wave
-                    = 1.0F + 0.05F * std::sin( static_cast<float>( time ) * 0.013F + phase ) + 0.04F * std::sin( static_cast<float>( time ) * 0.031F + phase * 3 );
+                    = 1.0F + 0.03F * std::sin( static_cast<float>( time ) * 0.0067F + phase ) + 0.025F * std::sin( static_cast<float>( time ) * 0.0157F + phase * 3 );
                 const float centerX = getCenterX( pos );
                 const float centerY = getCenterY( pos );
 
                 if ( cell.torch == WallTorch::BURNING ) {
                     const bool isFront = !isWallType( getType( { x, y + 1 } ) );
-                    addSource( centerX, centerY + ( isFront ? 22.0F : 0.0F ), 215.0F * wave, Rgb{ 1.05F, 0.66F, 0.32F } * wave, isFront ? Pos{ x, y + 1 } : pos );
+                    const bool isAtLeft = !isFront && !isWallType( getType( { x - 1, y } ) );
+                    // The light must not be inside of the wall.
+                    const float sideX = isFront ? 0.0F : ( isAtLeft ? -30.0F : 30.0F );
+                    addSource( centerX + sideX, centerY + ( isFront ? 34.0F : 0.0F ), 215.0F * wave, Rgb{ 1.00F, 0.68F, 0.38F } * wave, pos );
                 }
                 if ( cell.fire > 0 ) {
                     addSource( centerX, centerY, 120.0F * wave, Rgb{ 0.95F, 0.46F, 0.16F } * wave, pos );
@@ -4423,11 +4588,16 @@ namespace Dungeon
             if ( !isVisible( pos ) || visual.deathTime >= 0 ) {
                 continue;
             }
+            // These lights move, so their shadows do it too.
+            const auto addMovingSource = [this, &visual]( const float radius, const Rgb & color ) {
+                temporaryMasks.push_back( makeMask( visual.x, visual.y, radius ) );
+                lights.push_back( { visual.x, visual.y, radius, color, &temporaryMasks.back() } );
+            };
             if ( visual.actor.has( Status::BURNING ) || visual.actor.monsterId == Monster::FIRE_ELEMENT || visual.actor.monsterId == Monster::PHOENIX ) {
-                addSource( visual.x, visual.y, 105, { 0.90F, 0.44F, 0.16F }, pos );
+                addMovingSource( 105, { 0.90F, 0.46F, 0.20F } );
             }
             else if ( visual.actor.has( Status::FROZEN ) ) {
-                addSource( visual.x, visual.y, 70, { 0.16F, 0.40F, 0.52F }, pos );
+                addMovingSource( 70, { 0.16F, 0.40F, 0.52F } );
             }
         }
 
@@ -4449,17 +4619,17 @@ namespace Dungeon
                 continue;
             }
             lights.push_back(
-                { flight.fromX + ( flight.toX - flight.fromX ) * progress, flight.fromY + ( flight.toY - flight.fromY ) * progress + 12, 130, color, nullptr, false } );
+                { flight.fromX + ( flight.toX - flight.fromX ) * progress, flight.fromY + ( flight.toY - flight.fromY ) * progress + 12, 130, color, nullptr } );
         }
 
         for ( const Flash & flash : flashes ) {
             const float progress = static_cast<float>( flash.time / flash.duration );
-            lights.push_back( { flash.x, flash.y, flash.radius, flash.color * ( ( 1 - progress ) * ( 1 - progress ) ), nullptr, false } );
+            lights.push_back( { flash.x, flash.y, flash.radius, flash.color * ( ( 1 - progress ) * ( 1 - progress ) ), nullptr } );
         }
 
         for ( const Bomb & bomb : bombs ) {
             const float pulse = 0.6F + 0.4F * std::sin( static_cast<float>( time ) * ( bomb.turns <= 1 ? 0.03F : 0.014F ) );
-            lights.push_back( { getCenterX( bomb.pos ), getCenterY( bomb.pos ), 85, Rgb{ 1.0F, 0.32F, 0.12F } * pulse, nullptr, false } );
+            lights.push_back( { getCenterX( bomb.pos ), getCenterY( bomb.pos ), 85, Rgb{ 1.0F, 0.32F, 0.12F } * pulse, nullptr } );
         }
     }
 
@@ -4480,10 +4650,8 @@ namespace Dungeon
         const int32_t firstY = ( top >> lightShift ) * lightStep;
 
         const Mood & mood = getMood( theme );
-        const Visual * hero = getVisual( heroId );
-        const float heroX = hero != nullptr ? hero->x : static_cast<float>( cameraX );
-        const float heroY = hero != nullptr ? hero->y : static_cast<float>( cameraY );
-        const float radius = static_cast<float>( ( torchRadius + 0.9 ) * tileSize * ( 0.98 + ( flicker - 1.0 ) * 0.55 ) );
+        const float radius = static_cast<float>( ( torchRadius + 0.9 ) * tileSize * ( 1.0 + ( flicker - 1.0 ) * 0.3 ) );
+        const ShadowMap torchMap = makeShadowMap( torchLightX, torchLightY, radius + 1 );
         const float power = static_cast<float>( torchPower * flicker );
 
         const auto getTileValue = [this]( const std::vector<float> & values, const int32_t x, const int32_t y ) {
@@ -4520,16 +4688,17 @@ namespace Dungeon
                 float directionX = -0.10F;
                 float directionY = -0.14F;
 
-                const float dx = heroX - static_cast<float>( x );
-                const float dy = heroY - static_cast<float>( y );
+                const float dx = torchLightX - static_cast<float>( x );
+                const float dy = torchLightY - static_cast<float>( y );
                 const float distance = std::sqrt( dx * dx + dy * dy );
                 const float relative = distance / radius;
-                if ( relative < 1.0F && visible > 0.01F ) {
+                if ( relative < 1.0F && explored > 0.01F ) {
+                    const float shadow = getShadow( torchMap, static_cast<float>( x ), static_cast<float>( y ) );
                     // A bright core and a wide smooth pool of light around it.
-                    const float falloff = ( 1 - relative * relative ) * ( 0.86F + 0.34F * std::exp( -distance * distance / 9000.0F ) );
+                    const float falloff = ( 1 - relative * relative ) * ( 0.80F + 0.30F * std::exp( -distance * distance / 12000.0F ) );
                     const Rgb color = relative < 0.45F ? mix( mood.torchNear, mood.torchMiddle, relative / 0.45F )
                                                        : mix( mood.torchMiddle, mood.torchFar, ( relative - 0.45F ) / 0.55F );
-                    const float value = falloff * visible * power;
+                    const float value = falloff * shadow * explored * power;
                     light = light + color * value;
                     const float strength = value * 1.1F / std::max( distance, 34.0F );
                     directionX += dx * strength;
@@ -4571,18 +4740,12 @@ namespace Dungeon
 
                     if ( source.mask != nullptr ) {
                         const LightMask & mask = *source.mask;
-                        const float maskX = static_cast<float>( x - tileSize / 2 ) / static_cast<float>( tileSize ) - static_cast<float>( mask.left );
-                        const float maskY = static_cast<float>( y - tileSize / 2 ) / static_cast<float>( tileSize ) - static_cast<float>( mask.top );
-                        const int32_t column = static_cast<int32_t>( std::floor( maskX ) );
-                        const int32_t row = static_cast<int32_t>( std::floor( maskY ) );
-                        if ( column < 0 || row < 0 || column + 1 >= mask.size || row + 1 >= mask.size ) {
+                        const int32_t column = ( left >> lightShift ) + i - mask.firstColumn;
+                        const int32_t row = ( top >> lightShift ) + j - mask.firstRow;
+                        if ( column < 0 || row < 0 || column >= mask.columns || row >= mask.rows ) {
                             continue;
                         }
-                        const float partX = maskX - static_cast<float>( column );
-                        const float partY = maskY - static_cast<float>( row );
-                        const float * values = mask.values.data() + static_cast<ptrdiff_t>( row ) * mask.size + column;
-                        value *= ( values[0] * ( 1 - partX ) + values[1] * partX ) * ( 1 - partY )
-                                 + ( values[mask.size] * ( 1 - partX ) + values[mask.size + 1] * partX ) * partY;
+                        value *= mask.values[static_cast<size_t>( row ) * static_cast<size_t>( mask.columns ) + static_cast<size_t>( column )];
                     }
 
                     const float falloff = 1 - squared / squaredRadius;
@@ -5075,9 +5238,6 @@ namespace Dungeon
 
     void View::Data::drawShadows()
     {
-        const Visual * hero = getVisual( heroId );
-        const float heroX = hero != nullptr ? hero->x : 0;
-        const float heroY = hero != nullptr ? hero->y : 0;
         const float torch = static_cast<float>( ( torchRadius + 0.9 ) * tileSize );
 
         const auto addShadow = [this]( const float centerX, const float centerY, const float radiusX, const float radiusY, const float directionX, const float directionY,
@@ -5115,13 +5275,14 @@ namespace Dungeon
 
             const CreatureImages & images = getCreatureImages( visual.actor.monsterId );
             const float size = std::clamp( static_cast<float>( images.width ) * 0.36F, 11.0F, 40.0F );
-            const float dx = visual.x - heroX;
-            const float dy = visual.y - heroY;
-            const float distance = std::hypot( dx, dy );
+            const float dx = visual.x - torchLightX;
+            const float dy = visual.y - torchLightY;
+            const float distance = std::max( std::hypot( dx, dy ), 1.0F );
             const float footY = visual.y + 13;
 
-            if ( visual.actor.id == heroId || distance < 4 ) {
-                addShadow( visual.x, footY, size, size * 0.42F, 0, 0, 0, 0.5F );
+            if ( visual.actor.id == heroId ) {
+                // It slides smoothly from one side to another when the hero turns around.
+                addShadow( visual.x, footY, size, size * 0.42F, dx < 0 ? -1.0F : 1.0F, 0, std::min( std::fabs( dx ) * 0.5F, 12.0F ), 0.5F );
                 continue;
             }
 
@@ -5995,6 +6156,14 @@ namespace Dungeon
     {
         Pose pose;
         if ( visual.deathTime < visual.deathDuration && getPose( visual, pose ) ) {
+            const Pos pos{ static_cast<int32_t>( visual.x ) / tileSize, static_cast<int32_t>( visual.y ) / tileSize };
+            if ( visual.actor.id != heroId && isInside( pos ) ) {
+                const float sight = std::min( visibility[getIndex( pos )] * 1.2F, 1.0F );
+                pose.style.alpha = static_cast<uint32_t>( static_cast<float>( pose.style.alpha ) * sight );
+                if ( sight < 1.0F ) {
+                    pose.style.outlinePower = static_cast<uint32_t>( static_cast<float>( pose.style.outlinePower ) * sight );
+                }
+            }
             drawSprite( *pose.sprite, pose.x, pose.y, pose.style );
         }
     }
@@ -6100,7 +6269,8 @@ namespace Dungeon
         order.reserve( visuals.size() );
         for ( const Visual & visual : visuals ) {
             const Pos pos{ static_cast<int32_t>( visual.x ) / tileSize, static_cast<int32_t>( visual.y ) / tileSize };
-            if ( visual.actor.id == heroId || isVisible( pos ) ) {
+            // Creatures fade away when they leave the light.
+            if ( visual.actor.id == heroId || isVisible( pos ) || ( isInside( pos ) && visibility[getIndex( pos )] > 0.05F ) ) {
                 order.push_back( &visual );
             }
         }
