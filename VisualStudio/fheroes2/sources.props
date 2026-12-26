@@ -38,9 +38,11 @@
     <ClCompile Include="src\fheroes2\dungeon\dungeon_art.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_art_wolf.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_canvas.cpp" />
+    <ClCompile Include="src\fheroes2\dungeon\dungeon_dev.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_effects.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_enemies.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_feats.cpp" />
+    <ClCompile Include="src\fheroes2\dungeon\dungeon_gallery.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_ground.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_heroes.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_hud_art.cpp" />
@@ -53,6 +55,9 @@
     <ClCompile Include="src\fheroes2\dungeon\dungeon_save.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_shots.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_torch.cpp" />
+    <ClCompile Include="src\fheroes2\dungeon\dungeon_story.cpp" />
+    <ClCompile Include="src\fheroes2\dungeon\dungeon_story_pictures.cpp" />
+    <ClCompile Include="src\fheroes2\dungeon\dungeon_selftest.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_view.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_world.cpp" />
     <ClCompile Include="src\fheroes2\game\fheroes2.cpp" />
@@ -113,9 +118,11 @@
     <ClInclude Include="src\fheroes2\dungeon\dungeon.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_art.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_canvas.h" />
+    <ClInclude Include="src\fheroes2\dungeon\dungeon_dev.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_effects.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_enemies.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_feats.h" />
+    <ClInclude Include="src\fheroes2\dungeon\dungeon_gallery.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_ground.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_heroes.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_hud_art.h" />
@@ -128,6 +135,9 @@
     <ClInclude Include="src\fheroes2\dungeon\dungeon_save.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_shots.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_torch.h" />
+    <ClInclude Include="src\fheroes2\dungeon\dungeon_story.h" />
+    <ClInclude Include="src\fheroes2\dungeon\dungeon_story_pictures.h" />
+    <ClInclude Include="src\fheroes2\dungeon\dungeon_selftest.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_view.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_world.h" />
     <ClInclude Include="src\fheroes2\game\game_assets.h" />

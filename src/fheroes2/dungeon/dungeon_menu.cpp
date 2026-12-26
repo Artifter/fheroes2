@@ -47,6 +47,7 @@
 #include "dungeon_map.h"
 #include "dungeon_map_rooms.h"
 #include "dungeon_save.h"
+#include "dungeon_story.h"
 #include "game_assets.h"
 #include "icn.h"
 #include "image.h"
@@ -787,6 +788,17 @@ namespace
     {
         const ItemInfo & item = getItem( itemId );
         std::string text = _( item.description );
+        if ( const int32_t combinationId = getNextCombination( world, itemId ); combinationId > 0 && !world.hasItem( itemId ) ) {
+            text += ' ';
+            text += _( "Together with %{name}:" );
+            const size_t position = text.find( "%{name}" );
+            if ( position != std::string::npos ) {
+                text.replace( position, 7, _( getItem( getPartner( combinationId, itemId ) ).name ) );
+            }
+            text += ' ';
+            text += _( getItem( combinationId ).name );
+            text += '!';
+        }
         if ( item.family == Family::NONE || item.isTransformation ) {
             return text;
         }
@@ -880,6 +892,9 @@ namespace
         }
         else if ( !actor.isAwake ) {
             info.text = _( "Asleep. It has not noticed you yet." );
+        }
+        else if ( getRecords().isRealTime && enemy.fastDescription[0] != 0 ) {
+            info.text = _( enemy.fastDescription );
         }
         else if ( enemy.description[0] != 0 ) {
             info.text = _( enemy.description );
@@ -1317,6 +1332,10 @@ namespace
                         case RoomType::CRUMBLING:
                         case RoomType::LIBRARY:
                         case RoomType::FORGE:
+                        case RoomType::BLADES:
+                        case RoomType::COLLAPSE:
+                        case RoomType::FLAMES:
+                        case RoomType::SIEGE:
                             color = cell.isVisible ? 138 : 142;
                             break;
                         case RoomType::BOSS:
@@ -1501,12 +1520,15 @@ struct Hud::Data
 {
     explicit Data( const World & world_ )
         : world( world_ )
+        , narrator( world_ )
     {
         // Do nothing.
     }
 
     const World & world;
     HudState state;
+    // The warlock who watches all this.
+    Narrator narrator;
 };
 
 Hud::Hud( World & world )
@@ -1543,6 +1565,8 @@ void Hud::addEvents( const std::vector<Event> & events )
 {
     HudState & hud = _data->state;
     const World & world = _data->world;
+
+    _data->narrator.addEvents( events );
 
     for ( const Event & event : events ) {
         switch ( event.type ) {
@@ -1944,6 +1968,15 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
         drawInfo( canvas, world, info, bottom );
     }
 
+    // ---------------- The voice of the warlock
+    // It is between the health and the map. Two texts at the same time are too much.
+    const FontType warningFont = isBig ? FontType::normalWhite() : FontType::smallWhite();
+    const int32_t voiceX = std::max( layout.hearts.x + ( std::min( hearts, HudArt::heartsInRow ) * 14 + 5 ) * size + getTextWidth( healthText, warningFont ),
+                                     layout.gauge.x + layout.gauge.width + 7 * size + getTextWidth( _( "Find fire!" ), warningFont ) )
+                           + 10 * size;
+    const int32_t voiceRight = mapArea.x - 8 - ( floorEvent.empty() ? 0 : getTextWidth( floorEvent, FontType::normalYellow() ) + 10 );
+    _data->narrator.draw( canvas, { voiceX, margin, voiceRight - voiceX, 60 }, deltaTime, hud.bannerTime > 0 || !hud.goals.empty() );
+
     // ---------------- Goals
     decrease( hud.goalTime, deltaTime );
     if ( hud.goalTime <= 0 && !hud.goals.empty() ) {
@@ -2163,6 +2196,10 @@ namespace
         {
             const int32_t width = keyWidth + getTextWidth( _( "Full screen" ), FontType::smallWhite() );
             _screen = { canvas.width() - 10 - width, _music.y, width, _music.height };
+
+            const int32_t voiceWidth
+                = keyWidth + std::max( getTextWidth( _( "Warlock talks" ), FontType::smallWhite() ), getTextWidth( _( "Warlock is silent" ), FontType::smallWhite() ) );
+            _voice = { _screen.x - 14 - voiceWidth, _music.y, voiceWidth, _music.height };
         }
 
         // Returns true if the full screen mode has to be switched. Positions on the canvas are not valid after this.
@@ -2197,6 +2234,11 @@ namespace
                 AudioManager::PlaySound( M82::EXPERNCE );
             }
 
+            if ( loop.isPressed( { Key::KEY_V } ) || loop.isClicked( _voice ) ) {
+                getRecords().isWarlockSilent = !getRecords().isWarlockSilent;
+                saveRecords();
+            }
+
             return loop.isPressed( { Key::KEY_F4, Key::KEY_F } ) || loop.isClicked( _screen );
         }
 
@@ -2206,6 +2248,10 @@ namespace
 
             drawVolume( canvas, _music, "M", _( "Music" ), conf.MusicVolume(), loop.isHovered( _music ) );
             drawVolume( canvas, _sound, "N", _( "Sound" ), conf.SoundVolume(), loop.isHovered( _sound ) );
+
+            drawKeyName( canvas, "V", _voice.x + 7, _voice.y );
+            drawText( canvas, getRecords().isWarlockSilent ? _( "Warlock is silent" ) : _( "Warlock talks" ),
+                      loop.isHovered( _voice ) ? FontType::smallYellow() : FontType::smallWhite(), _voice.x + keyWidth, _voice.y + 2 );
 
             drawKeyName( canvas, "F", _screen.x + 7, _screen.y );
             drawText( canvas, _( "Full screen" ), loop.isHovered( _screen ) ? FontType::smallYellow() : FontType::smallWhite(), _screen.x + keyWidth, _screen.y + 2 );
@@ -2219,6 +2265,8 @@ namespace
         Rect _music;
         Rect _sound;
         Rect _screen;
+        // The comments of the warlock during runs.
+        Rect _voice;
 
         static Rect makeVolumeArea( const int32_t x, const std::string & name )
         {
@@ -2481,6 +2529,9 @@ namespace
         }
         y += 36;
 
+        // What the warlock thinks about it.
+        y += drawWrappedText( image, getServantRemark( hero.type ), { font.size, FontColor::YELLOW }, x, y, width ) + 8;
+
         if ( lock != nullptr ) {
             if ( image != nullptr ) {
                 drawPadlock( *image, x, y + 2 );
@@ -2507,7 +2558,7 @@ namespace
             evolution += Monster( hero.monsterIds[i] ).GetName();
         }
         if ( !evolution.empty() ) {
-            evolution = replaceText( _( "Every boss makes you grow: %{names}." ), "%{names}", evolution );
+            evolution = replaceText( _( "Grows after every boss: %{names}." ), "%{names}", evolution );
             y += drawWrappedText( image, evolution, { font.size, FontColor::YELLOW }, x, y, width ) + 10;
         }
 
@@ -2544,7 +2595,7 @@ namespace
         }
         y += 36;
         y += drawWrappedText( image, getDailyName( setup.date ), FontType::normalYellow(), x, y, width ) + 6;
-        y += drawWrappedText( image, _( "Today everybody plays with this creature in the same dungeon. All artifacts are unlocked. Only the first try counts." ), font, x,
+        y += drawWrappedText( image, _( "Today every warlock sends the same creature into the same dungeon. All artifacts are unlocked. Only the first try counts." ), font, x,
                               y, width )
              + 10;
 
@@ -2731,7 +2782,7 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const SavedRun * savedRun, cons
     const std::vector<HeroInfo> & heroes = getHeroes();
 
     Cursor::Get().SetThemes( Cursor::POINTER );
-    AudioManager::PlayMusicAsync( MUS::NECROMANCER_CASTLE, Music::PlaybackMode::RESUME_AND_PLAY_INFINITE );
+    AudioManager::PlayMusicAsync( MUS::WARLOCK_CASTLE, Music::PlaybackMode::RESUME_AND_PLAY_INFINITE );
 
     Image & canvas = getCanvas();
     const int32_t width = canvas.width();
@@ -2797,9 +2848,16 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const SavedRun * savedRun, cons
     const int32_t goalsWidth = 18 + getTextWidth( goalsText, FontType::smallWhite() );
     const Rect goalsArea{ width - 10 - goalsWidth, 32, goalsWidth, 13 };
 
+    const char * storyText = _( "The story" );
+    const int32_t storyWidth = 18 + getTextWidth( storyText, FontType::smallWhite() );
+    const Rect storyArea{ goalsArea.x - 14 - storyWidth, goalsArea.y, storyWidth, 13 };
+
     const char * realTimeText = _( "Real time: monsters never wait" );
     const char * turnsText = _( "Turns: monsters move after you" );
     const Rect clockArea{ 10, 32, 18 + std::max( getTextWidth( realTimeText, FontType::smallWhite() ), getTextWidth( turnsText, FontType::smallWhite() ) ), 13 };
+
+    // The developer panel.
+    const Rect devArea{ width - 48, height - 20, 40, 13 };
 
     MenuLoop loop;
     while ( loop.next() ) {
@@ -2823,11 +2881,22 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const SavedRun * savedRun, cons
             }
             continue;
         }
+        if ( loop.isPressed( { Key::KEY_J } ) || loop.isClicked( storyArea ) ) {
+            if ( !showJournal() ) {
+                return {};
+            }
+            // The size of the canvas could have been changed there.
+            return showHeroSelection( savedRun, dailySetup, notice );
+        }
         if ( loop.isPressed( { Key::KEY_A, Key::KEY_LEFT, Key::KEY_W, Key::KEY_UP } ) || loop.getWheel() < 0 ) {
             selected = ( selected + cards.size() - 1 ) % cards.size();
         }
         if ( loop.isPressed( { Key::KEY_D, Key::KEY_RIGHT, Key::KEY_S, Key::KEY_DOWN } ) || loop.getWheel() > 0 ) {
             selected = ( selected + 1 ) % cards.size();
+        }
+
+        if ( loop.isPressed( { Key::KEY_F1, Key::KEY_BACKQUOTE } ) || loop.isClicked( devArea ) ) {
+            return { StartType::TEST_RUN, cards[selected].heroType };
         }
 
         bool isStarted = loop.isPressed( { Key::KEY_ENTER, Key::KEY_KP_ENTER, Key::KEY_SPACE } ) || loop.isClicked( startArea );
@@ -2879,7 +2948,7 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const SavedRun * savedRun, cons
 
         const Image title = scaleImage( makeTextImage( _( "The Dungeon" ), largeGold() ), isBig ? 2 : 1 );
         drawSprite( title, canvas, ( width - title.width() ) / 2, isBig ? 20 : 10 );
-        drawText( canvas, notice.empty() ? _( "Choose your creature" ) : notice, FontType::normalWhite(), width / 2, isBig ? 88 : 40, Align::CENTER );
+        drawText( canvas, notice.empty() ? _( "Who goes down next?" ) : notice, FontType::normalWhite(), width / 2, isBig ? 88 : 40, Align::CENTER );
 
         const int32_t bodyCenter = getBodyCenter( animation->icnFile(), getStandingFrame( card.monsterId ) );
 
@@ -2916,11 +2985,15 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const SavedRun * savedRun, cons
         drawKeyName( canvas, "T", clockArea.x + 7, clockArea.y );
         drawText( canvas, getRecords().isRealTime ? realTimeText : turnsText, loop.isHovered( clockArea ) ? FontType::smallYellow() : FontType::smallWhite(),
                   clockArea.x + 18, clockArea.y + 2 );
+        drawKeyName( canvas, "J", storyArea.x + 7, storyArea.y );
+        drawText( canvas, storyText, loop.isHovered( storyArea ) ? FontType::smallYellow() : FontType::smallWhite(), storyArea.x + 18, storyArea.y + 2 );
         drawKeyName( canvas, "G", goalsArea.x + 7, goalsArea.y );
+        drawKeyName( canvas, "F1", devArea.x + 9, devArea.y );
+        drawText( canvas, "Dev", loop.isHovered( devArea ) ? FontType::smallYellow() : FontType::smallWhite(), devArea.x + 22, devArea.y + 2 );
         drawText( canvas, goalsText, loop.isHovered( goalsArea ) ? FontType::smallYellow() : FontType::smallWhite(), goalsArea.x + 18, goalsArea.y + 2 );
 
         if ( isWarned ) {
-            drawText( canvas, _( "The saved run will be lost! Press Enter again to start a new one." ), FontType::normalYellow(), width / 2, height - 21, Align::CENTER );
+            drawText( canvas, _( "The saved run will be lost, and the servant too! Press Enter again to start a new one." ), FontType::normalYellow(), width / 2, height - 21, Align::CENTER );
         }
         else {
             drawText( canvas, _( "A / D or mouse: choose     Enter: start     Esc: quit" ), FontType::smallWhite(), width / 2, height - 18, Align::CENTER );
@@ -3048,7 +3121,7 @@ PauseResult Dungeon::showPause( const World & world )
         // ---------------- Items
         drawPanel( canvas, itemsArea, colorGoldDark, 11 );
         if ( itemCount == 0 ) {
-            drawWrappedText( &canvas, _( "No artifacts yet. Look for them in chests, treasure rooms and arenas." ), FontType::normalWhite(), itemsArea.x + 20,
+            drawWrappedText( &canvas, _( "No artifacts yet, and I did not send you down for the fresh air. Look in chests, treasure rooms and arenas." ), FontType::normalWhite(), itemsArea.x + 20,
                              itemsArea.y + itemsArea.height / 2 - 20, itemsArea.width - 40, Align::CENTER );
         }
 
@@ -3101,18 +3174,19 @@ PauseResult Dungeon::showPause( const World & world )
             y += lineHeight + 1;
         }
 
-        const std::array<std::pair<const char *, const char *>, 7> controls{ { { "WASD", _( "walk" ) },
-                                                                               { _( "Arrows" ), _( "attack" ) },
-                                                                               { _( "Space" ), _( "ability" ) },
-                                                                               { "1", _( "drink mercury" ) },
-                                                                               { "2", _( "drop a bomb" ) },
-                                                                               { "3", _( "freeze enemies" ) },
-                                                                               { "E", _( "wait one turn" ) } } };
+        const std::array<std::pair<const char *, const char *>, 7> controls{
+            { { "WASD", _( "walk" ) },
+              { _( "Arrows" ), _( "attack" ) },
+              { _( "Space" ), _( "ability" ) },
+              { "1", _( "drink mercury" ) },
+              { "2", _( "drop a bomb" ) },
+              { "3", _( "freeze enemies" ) },
+              // Nobody waits in the real time.
+              { getRecords().isRealTime ? _( "Shift" ) : "E", getRecords().isRealTime ? _( "dash" ) : _( "wait one turn" ) } } };
         const int32_t controlHeight = lineHeight + 6;
         y = std::max( y + 8, sideArea.y + sideArea.height - 6 - controlHeight * static_cast<int32_t>( controls.size() ) );
         for ( const std::pair<const char *, const char *> & control : controls ) {
-            if ( y + 14 > sideArea.y + sideArea.height || ( getRecords().isRealTime && control.first == controls.back().first ) ) {
-                // Nobody waits in the real time.
+            if ( y + 14 > sideArea.y + sideArea.height ) {
                 break;
             }
             drawKeyName( canvas, control.first, x + 23, y );
@@ -3154,7 +3228,7 @@ bool Dungeon::showResults( const World & world, const RunReport & report, const 
     const Point stage{ width / 4, height * 11 / 20 };
     Background background( canvas, { { { width / 2 - 14, height / 5 + 20 }, width * 3 / 5 } }, scale - 1 );
 
-    const std::vector<Button> buttons = makeButtons( canvas, height - 40, { { _( "Play again" ), "R" }, { _( "Other creature" ), "Esc" } } );
+    const std::vector<Button> buttons = makeButtons( canvas, height - 40, { { replaceText( _( "Next %{name}" ), "%{name}", _( getHero( world.heroType ).name ) ), "R" }, { _( "Choose another" ), "Esc" } } );
     size_t selected = 0;
 
     const int icnId = getMonsterIcn( world.hero.monsterId );
@@ -3197,6 +3271,17 @@ bool Dungeon::showResults( const World & world, const RunReport & report, const 
     shownGoals.resize( std::min( shownGoals.size(), static_cast<size_t>( std::max( ( height - 46 - stage.y - 70 ) / goalHeight, 1 ) ) ) );
     const int32_t goalsTop = height - 46 - goalHeight * static_cast<int32_t>( shownGoals.size() );
 
+    // The words of the warlock are above the numbers.
+    const int32_t servantNumber = getServantCount();
+    const std::string remark = getRunRemark( world );
+    const FontType remarkFont = getTextFont( canvas );
+    const Image & warlock = getWarlockPortrait();
+    const int32_t remarkWidth = std::min( width / 2 - 30, 300 ) - warlock.width() - 20;
+    const int32_t remarkTextHeight = drawWrappedText( nullptr, remark, remarkFont, 0, 0, remarkWidth );
+    const int32_t remarkHeight = std::max( remarkTextHeight + 10, warlock.height() + 4 );
+
+    const int32_t statHeight = height < 500 ? 18 : 21;
+
     MenuLoop loop;
     while ( loop.next() ) {
         // The player was probably pressing keys when the hero died.
@@ -3229,7 +3314,7 @@ bool Dungeon::showResults( const World & world, const RunReport & report, const 
 
         background.draw( canvas, loop.getDeltaTime() );
 
-        const Image title = scaleImage( makeTextImage( isVictory ? _( "Victory!" ) : _( "You died" ), isVictory ? largeGold() : largeSilver() ), scale );
+        const Image title = scaleImage( makeTextImage( isVictory ? _( "Victory!" ) : _( "Servant lost" ), isVictory ? largeGold() : largeSilver() ), scale );
         drawSprite( title, canvas, ( width - title.width() ) / 2, 8 );
         const int32_t top = 16 + title.height();
 
@@ -3244,7 +3329,7 @@ bool Dungeon::showResults( const World & world, const RunReport & report, const 
             const int32_t killerFrame = getStandingFrame( killerId );
             drawCreature( canvas, killerIcn, killerFrame, { stage.x + 30 * scale + getBodyCenter( killerIcn, killerFrame ) * scale, stage.y }, scale, nullptr, true );
         }
-        std::string name = _( getHero( world.heroType ).name );
+        std::string name = replaceNumber( replaceText( _( "%{name}, servant No. %{number}" ), "%{name}", _( getHero( world.heroType ).name ) ), "%{number}", servantNumber );
         if ( report.date != 0 ) {
             name += ". " + getDailyName( report.date );
             if ( !report.isDailyResult ) {
@@ -3265,10 +3350,15 @@ bool Dungeon::showResults( const World & world, const RunReport & report, const 
         // Numbers grow from zero.
         const double progress = std::min( loop.getTime() / 700, 1.0 );
         const int32_t statsWidth = std::min( width / 2 - 30, 300 );
-        const Rect statsArea{ width / 2 + 10, top, statsWidth, 18 + 21 * static_cast<int32_t>( stats.size() ) };
+        const Rect remarkArea{ width / 2 + 10, top, statsWidth, remarkHeight };
+        drawPanel( canvas, remarkArea, colorGoldDark, 11 );
+        drawSprite( warlock, canvas, remarkArea.x + 2, remarkArea.y + 2 );
+        drawWrappedText( &canvas, remark, remarkFont, remarkArea.x + warlock.width() + 11, remarkArea.y + ( remarkHeight - remarkTextHeight ) / 2 + 1, remarkWidth );
+
+        const Rect statsArea{ remarkArea.x, remarkArea.y + remarkHeight + 6, statsWidth, 18 + statHeight * static_cast<int32_t>( stats.size() ) };
         drawPanel( canvas, statsArea, colorGoldDark, 11 );
         for ( size_t i = 0; i < stats.size(); ++i ) {
-            const int32_t y = statsArea.y + 11 + static_cast<int32_t>( i ) * 21;
+            const int32_t y = statsArea.y + 11 + static_cast<int32_t>( i ) * statHeight;
             const int32_t right = statsArea.x + statsArea.width - 14;
             drawText( canvas, stats[i].name, FontType::normalWhite(), statsArea.x + 14, y );
             drawText( canvas, std::to_string( static_cast<int32_t>( stats[i].value * progress ) ), FontType::normalYellow(), right, y, Align::RIGHT );
@@ -3305,7 +3395,7 @@ bool Dungeon::showResults( const World & world, const RunReport & report, const 
         }
 
         const int32_t itemsY = statsArea.y + statsArea.height + 10;
-        const int32_t itemsInRow = std::max( statsWidth / 34, 1 );
+        const int32_t itemsInRow = std::max( ( width - 10 - statsArea.x ) / 34, 1 );
         const ItemInfo * hovered = nullptr;
         for ( size_t i = 0; i < world.items.size(); ++i ) {
             const Rect area{ statsArea.x + ( static_cast<int32_t>( i ) % itemsInRow ) * 34, itemsY + ( static_cast<int32_t>( i ) / itemsInRow ) * 34, 32, 32 };

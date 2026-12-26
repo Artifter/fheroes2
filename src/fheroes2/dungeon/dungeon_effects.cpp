@@ -80,7 +80,9 @@ namespace Dungeon
         DOUBLE_SLASH,
         ELEMENTS,
         ANKH,
-        SCROLL
+        SCROLL,
+        RAY,
+        TORNADO
     };
 
     namespace
@@ -114,23 +116,19 @@ namespace Dungeon
             double duration;
         };
 
-        constexpr std::array<Appearance, 70> appearances{ {
+        constexpr std::array<Appearance, 80> appearances{ {
             { Artifact::SNAKE_RING, PowerLook::BITE, 420 },
             { Artifact::GIANT_FLAIL, PowerLook::IMPACT, 360 },
             { Artifact::ENDLESS_POUCH_GEMS, PowerLook::GEMS, 420 },
-            { Artifact::TELESCOPE, PowerLook::CROSSHAIR, 460 },
-            { Artifact::STEALTH_SHIELD, PowerLook::BACKSTAB, 380 },
+            { Artifact::TELESCOPE, PowerLook::RAY, 420 },
             { Artifact::MEDAL_COURAGE, PowerLook::RAGE, 520 },
-            { Artifact::NOMAD_BOOTS_MOBILITY, PowerLook::WIND, 420 },
             { Artifact::GOLDEN_HORSESHOE, PowerLook::COINS, 620 },
             { Artifact::GAMBLER_LUCKY_COIN, PowerLook::COIN_FLIP, 640 },
             { Artifact::TRUE_COMPASS_MOBILITY, PowerLook::COMPASS, 1100 },
             { Artifact::KINETIC_PENDANT, PowerLook::SHOCKWAVE, 480 },
-            { Artifact::SPIKED_SHIELD, PowerLook::THORNS, 400 },
+            { Artifact::SPIKED_SHIELD, PowerLook::THORNS, 460 },
             { Artifact::MAGE_RING, PowerLook::RUNES, 620 },
             { Artifact::WIZARD_HAT, PowerLook::MAGIC_CIRCLE, 640 },
-            { Artifact::WITCHES_BROACH, PowerLook::PLAGUE, 760 },
-            { Artifact::HIDEOUS_MASK, PowerLook::MASK, 640 },
             { Artifact::ENDLESS_CORD_WOOD, PowerLook::FLAMES, 520 },
             { Artifact::FOUR_LEAF_CLOVER, PowerLook::CLOVER, 700 },
             { Artifact::PENDANT_LIFE, PowerLook::HEARTS, 900 },
@@ -149,7 +147,7 @@ namespace Dungeon
             { Artifact::PENDANT_DEATH, PowerLook::RISE, 900 },
             { Artifact::SKULLCAP, PowerLook::BONES, 560 },
             { Artifact::FIZBIN_MISFORTUNE, PowerLook::CURSE, 520 },
-            { Artifact::WHITE_PEARL, PowerLook::PEARL, 620 },
+            { Artifact::WHITE_PEARL, PowerLook::FROST_NOVA, 620 },
             { Artifact::ENDLESS_SACK_GOLD, PowerLook::MONEY, 520 },
             { Artifact::TAX_LIEN, PowerLook::MONEY_SHIELD, 620 },
             { Artifact::ENDLESS_POUCH_SULFUR, PowerLook::BLAST, 420 },
@@ -172,13 +170,12 @@ namespace Dungeon
             { Artifact::RABBIT_FOOT, PowerLook::STAR, 620 },
             { Artifact::ARMORED_GAUNTLETS, PowerLook::CHAIN, 420 },
             { Artifact::DEFENDER_HELM, PowerLook::BUBBLE, 560 },
-            { Artifact::PENDANT_FREE_WILL, PowerLook::WHIRL, 420 },
             { Artifact::SERENITY_PENDANT, PowerLook::PEARL, 620 },
             { Artifact::ARCANE_NECKLACE, PowerLook::CURSE, 420 },
-            { Artifact::STATESMAN_QUILL, PowerLook::HEARTS, 760 },
             { Artifact::EVIL_EYE, PowerLook::EYE, 420 },
             { Artifact::WAND_NEGATION, PowerLook::ELEMENTS, 520 },
             { Artifact::ULTIMATE_BOOK, PowerLook::HOLY, 620 },
+            { Artifact::BLACK_PEARL, PowerLook::HEARTS, 620 },
             // Transformations.
             { Artifact::ELEMENTAL_RING, PowerLook::FIRE_RING, 1100 },
             { Artifact::LIGHTNING_HELM, PowerLook::THUNDER, 420 },
@@ -186,6 +183,22 @@ namespace Dungeon
             { Artifact::SPIKED_HELM, PowerLook::RISE, 620 },
             { Artifact::ENDLESS_BAG_GOLD, PowerLook::MONEY, 620 },
             { Artifact::DIVINE_BREASTPLATE, PowerLook::BREATH, 620 },
+            // Combinations.
+            { Artifact::WITCHES_BROACH, PowerLook::PLAGUE, 760 },
+            { Artifact::MEDAL_VALOR, PowerLook::ICE, 620 },
+            { Artifact::MAJOR_SCROLL, PowerLook::SCROLL, 440 },
+            { Artifact::NOMAD_BOOTS_MOBILITY, PowerLook::WIND, 420 },
+            { Artifact::MINOR_SCROLL, PowerLook::STAR, 380 },
+            { Artifact::HIDEOUS_MASK, PowerLook::BONES, 560 },
+            { Artifact::MEDAL_HONOR, PowerLook::COINS, 620 },
+            { Artifact::STATESMAN_QUILL, PowerLook::CLOCK, 780 },
+            { Artifact::STEALTH_SHIELD, PowerLook::TORNADO, 520 },
+            { Artifact::SUPERIOR_SCROLL, PowerLook::RAY, 460 },
+            { Artifact::ENDLESS_VIAL_MERCURY, PowerLook::MAGIC_CIRCLE, 640 },
+            { Artifact::MEDAL_DISTINCTION, PowerLook::PEARL, 900 },
+            { Artifact::ENDLESS_PURSE_GOLD, PowerLook::MONEY, 620 },
+            { Artifact::PENDANT_FREE_WILL, PowerLook::THUNDER, 420 },
+            { Artifact::MAGIC_BOOK, PowerLook::ICE, 620 },
         } };
 
         int32_t getArtifactId( const int32_t itemId )
@@ -475,19 +488,18 @@ namespace Dungeon
                 return orange;
             case Artifact::EVERCOLD_ICICLE:
             case Artifact::ENDLESS_POUCH_CRYSTAL:
+            case Artifact::WHITE_PEARL:
                 return iceBlue;
             case Artifact::LIGHTNING_ROD:
             case Artifact::THUNDER_MACE:
                 return 0xC8D8FF;
             case Artifact::SNAKE_RING:
-            case Artifact::WITCHES_BROACH:
                 return green;
             case Artifact::PENDANT_DEATH:
             case Artifact::FIZBIN_MISFORTUNE:
             case Artifact::BLACK_PEARL:
                 return 0x6C3C8C;
             case Artifact::HOLY_PENDANT:
-            case Artifact::WHITE_PEARL:
             case Artifact::ANKH:
                 return yellow;
             default:
@@ -504,7 +516,8 @@ namespace Dungeon
         _areStarsPresent = false;
     }
 
-    void PowerEffects::add( const int32_t itemId, const bool isOnHero, const float x, const float y, const float directionX, const float directionY, const bool isBad )
+    void PowerEffects::add( const int32_t itemId, const bool isOnHero, const float x, const float y, const float directionX, const float directionY, const bool isBad,
+                            const float length )
     {
         const int32_t artifactId = getArtifactId( itemId );
 
@@ -545,6 +558,7 @@ namespace Dungeon
         effect.y = y;
         effect.directionX = directionX;
         effect.directionY = directionY;
+        effect.length = length;
         effect.seed = _nextSeed++;
         effect.duration = appearance.duration;
         _effects.push_back( effect );
@@ -704,6 +718,7 @@ namespace Dungeon
                 break;
             case PowerLook::ICE:
             case PowerLook::FROST_NOVA:
+            case PowerLook::RAY:
                 add( 170, 0.3F, 0.8F, 1.0F );
                 break;
             case PowerLook::PLAGUE:
@@ -1189,6 +1204,57 @@ namespace Dungeon
                     drawDot( painter, pointX + sideX * static_cast<float>( k ), pointY + sideY * static_cast<float>( k ), 1, mixColors( white, 0x50A0FF, edge * 1.2F ),
                              alpha * ( 1 - edge * 0.5F ) );
                 }
+            }
+            break;
+        }
+        case PowerLook::RAY: {
+            // The ray starts at the hero and ends at the wall, the effect knows where it ends.
+            const bool isBurning = getArtifactId( effect.itemId ) == Artifact::SUPERIOR_SCROLL;
+            const uint32_t color = isBurning ? orange : iceBlue;
+            const float full = effect.length * 48;
+            const float alpha = getFade( t, 0.3F );
+            const float width = 11 * ( 1 - t * 0.7F ) + 1.5F * std::sin( time * 60 );
+            const bool isHorizontal = std::fabs( effect.directionX ) > 0.5F;
+            const float startX = effect.x - effect.directionX * ( full - 14 );
+            const float startY = effect.y - effect.directionY * ( full - 14 );
+            const auto drawBeam = [&painter, &effect, isHorizontal, startX, startY]( const float shift, const float thickness, const uint32_t rgb, const float power ) {
+                const float left = std::min( startX, effect.x );
+                const float top = std::min( startY, effect.y ) + shift;
+                const int32_t length = static_cast<int32_t>( std::fabs( effect.x - startX ) + std::fabs( effect.y - startY ) );
+                const int32_t size = std::max( static_cast<int32_t>( thickness ), 1 );
+                painter.drawBlock( static_cast<double>( left ) - ( isHorizontal ? 0 : size / 2 ), static_cast<double>( top ) - ( isHorizontal ? size / 2 : 0 ),
+                                   isHorizontal ? length : size, isHorizontal ? size : length, rgb, getAlpha( power ) );
+            };
+            if ( isGround ) {
+                // The light on the floor.
+                drawBeam( feet, width * 3.2F, color, alpha * 0.25F );
+                break;
+            }
+            drawBeam( body + 6, width * 2.2F, color, alpha * 0.35F );
+            drawBeam( body + 6, width * 1.3F, mixColors( color, white, 0.4F ), alpha * 0.7F );
+            drawBeam( body + 6, width * 0.5F, white, alpha );
+            // Sparks where it hits the wall and along the way.
+            for ( int32_t i = 0; i < 26; ++i ) {
+                const float place = getHash( seed, i );
+                const float side = ( getHash( seed, i + 50 ) - 0.5F ) * 60 * easeOut( t );
+                drawDot( painter, startX + ( effect.x - startX ) * place + ( isHorizontal ? 0.0F : side ),
+                         startY + ( effect.y - startY ) * place + body + 6 + ( isHorizontal ? side : 0.0F ), 2, i % 3 == 0 ? white : color, getFade( t, 0.4F ) );
+            }
+            break;
+        }
+        case PowerLook::TORNADO: {
+            // Three rings of wind around the hero, two tiles wide.
+            for ( int32_t i = 0; i < 3; ++i ) {
+                const float head = angle + t * pi * 4 + static_cast<float>( i ) * pi * 2 / 3;
+                const bool isBehind = std::sin( head ) < 0;
+                if ( isGround == isBehind ) {
+                    const float radius = ( 60 + 26 * static_cast<float>( i ) ) * ( 0.5F + 0.5F * easeOut( t * 2 ) );
+                    drawSlash( painter, x, bodyY + 18 - static_cast<float>( i ) * 5, radius, flat, head, std::min( t * 10, 3.4F ), 10, white, 0x9FB4C8,
+                               getFade( t, 0.5F ) );
+                }
+            }
+            if ( isGround ) {
+                spray( { 20, 120, 16, 6, steel, 0x706050, 2 } );
             }
             break;
         }

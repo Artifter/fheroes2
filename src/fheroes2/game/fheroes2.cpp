@@ -22,6 +22,7 @@
  ***************************************************************************/
 
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <iostream>
 #include <memory>
@@ -48,6 +49,7 @@
 
 #include "component_base.h"
 #include "dungeon.h"
+#include "dungeon_selftest.h"
 #include "exception.h"
 #include "game_init.h"
 #include "game_invalid_assets.h"
@@ -60,8 +62,6 @@ int main( int argc, char ** argv )
     assert( argc == __argc );
 
     argv = __argv;
-#else
-    (void)argc;
 #endif
 
     try {
@@ -70,6 +70,11 @@ int main( int argc, char ** argv )
         Game::initLogging();
         Game::initDataDir();
         Game::initConfigDir( argv[0] );
+
+        // It works without a window and without the data of the original game.
+        if ( argc > 1 && std::strcmp( argv[1], "--dungeon-self-test" ) == 0 ) {
+            return Dungeon::runSelfTest();
+        }
 
         auto coreComponent = Game::createCoreComponent();
         auto displayComponent = Game::createDisplayComponent();

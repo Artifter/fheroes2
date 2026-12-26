@@ -108,6 +108,20 @@ namespace
         BOSS
     };
 
+    // The pace of an enemy in the real time, everything is in milliseconds.
+    struct Pace
+    {
+        // One tile.
+        int32_t step{ 480 };
+        // From the announcement of a blow until the blow.
+        int32_t windup{ 600 };
+        // Every turn of rest after an attack.
+        int32_t rest{ 450 };
+    };
+
+    // Nobody can answer faster than this.
+    constexpr int32_t shortestWindup{ 520 };
+
     struct Pattern
     {
         // Does what was announced.
@@ -120,6 +134,11 @@ namespace
         // Special reactions, see EnemyInfo::onHurt and EnemyInfo::onDeath.
         void ( *hurt )( World & world, Actor & self, const Damage & damage ){ nullptr };
         void ( *die )( World & world, const Actor & self ){ nullptr };
+        // The same as 'plan' but for the real time. It is needed only if the usual one is not good enough for somebody who never waits.
+        void ( *fight )( World & world, Actor & self, const Intent & previous ){ nullptr };
+        // Does what was announced as IntentType::AIM.
+        void ( *shoot )( World & world, Actor & self ){ nullptr };
+        Pace pace{};
     };
 
     const Pattern & getPattern( const int32_t kind );
@@ -196,8 +215,10 @@ namespace
     void announceAttack( const World & world, Actor & self, std::vector<Pos> tiles, const Pos & target, const int32_t damage )
     {
         turnTo( self, target );
+        // A friend can stand right in the way.
+        const IntentType type = tiles.empty() ? IntentType::IDLE : IntentType::ATTACK;
         // The curse makes everything more dangerous.
-        announce( self, IntentType::ATTACK, std::move( tiles ), damage + ( damage > 0 && world.hero.has( Status::MARK ) ? 1 : 0 ) );
+        announce( self, type, std::move( tiles ), damage + ( damage > 0 && world.hero.has( Status::MARK ) ? 1 : 0 ) );
     }
 
     void addEffect( World & world, const EventType type, const Actor & self, const Pos & to, const int32_t value = 0, const Element element = Element::PHYSICAL,
@@ -385,11 +406,13 @@ namespace
         }
 
         const int32_t weaponRange = std::max( { 1, world.stats.reach, world.stats.shootingRange } );
+        // In the real time the hero makes at least two steps before any blow, and he can walk and strike at the same time.
+        const int32_t stepCount = world.isRealTime ? steps + 1 : steps;
 
         std::vector<Pos> reached{ start };
         size_t first = 0;
 
-        for ( int32_t i = 0; i < steps; ++i ) {
+        for ( int32_t i = 0; i < stepCount; ++i ) {
             const size_t levelEnd = reached.size();
             for ( ; first < levelEnd; ++first ) {
                 for ( const Pos & direction : directions4 ) {
@@ -399,7 +422,7 @@ namespace
                     }
 
                     // Those who have a long weapon attack instead of making a step towards an enemy.
-                    if ( first == 0 && world.findTarget( start, direction, weaponRange, true ) != nullptr ) {
+                    if ( first == 0 && !world.isRealTime && world.findTarget( start, direction, weaponRange, true ) != nullptr ) {
                         continue;
                     }
 
@@ -783,6 +806,216 @@ namespace
         }
     }
 
+    // ------------------------------------------------------------------------------------------------------------------------------ Real time
+
+    // 24 directions, 15 degrees between them. The length of every one is 1000.
+    Pos getCircleDirection( const int32_t index )
+    {
+        constexpr std::array<int32_t, 7> cosines{ 1000, 966, 866, 707, 500, 259, 0 };
+        const int32_t angle = ( index % 24 + 24 ) % 24;
+        const size_t part = static_cast<size_t>( angle % 6 );
+        const Pos pos{ cosines[part], cosines[6 - part] };
+
+        switch ( angle / 6 ) {
+        case 0:
+            return pos;
+        case 1:
+            return { -pos.y, pos.x };
+        case 2:
+            return { -pos.x, -pos.y };
+        default:
+            return { pos.y, -pos.x };
+        }
+    }
+
+    // Every step of the angle is 15 degrees.
+    Pos rotate( const Pos & way, const int32_t angle )
+    {
+        const Pos turn = getCircleDirection( angle );
+        return { ( way.x * turn.x - way.y * turn.y ) / 1000, ( way.x * turn.y + way.y * turn.x ) / 1000 };
+    }
+
+    Pos getMiddle( const Pos & tile )
+    {
+        return { tile.x * shotTileSize + shotTileSize / 2, tile.y * shotTileSize + shotTileSize / 2 };
+    }
+
+    // The way of a shot which hits the one who keeps moving. 'lead' is how well the shooter guesses it, in percents.
+    Pos aim( const World & world, const Actor & self, const Actor & foe, const int32_t speed, const int32_t lead )
+    {
+        const Pos from = getMiddle( self.pos );
+        if ( foe.id != heroId ) {
+            return getMiddle( foe.pos ) - from;
+        }
+
+        const Pos way = world.getHeroPlace() - from;
+        const int32_t ticks = getRange( {}, way ) / std::max( speed, 1 );
+        const Pos heroSpeed = world.getHeroSpeed();
+
+        return { way.x + heroSpeed.x * ticks * lead / 100, way.y + heroSpeed.y * ticks * lead / 100 };
+    }
+
+    Shot makeShot( const Actor & self, const Projectile kind, const Element element = Element::PHYSICAL )
+    {
+        Shot shot;
+        shot.kind = kind;
+        shot.element = element;
+        shot.sourceId = self.id;
+        shot.isFriendly = isFriend( self );
+        shot.place = getMiddle( self.pos );
+        shot.damage = self.damage;
+
+        return shot;
+    }
+
+    // Several shots at once, 'angle' is between two neighbours, see getCircleDirection().
+    void shootFan( World & world, const Shot & shot, const Pos & way, const int32_t speed, const int32_t count, const int32_t angle )
+    {
+        for ( int32_t i = 0; i < count; ++i ) {
+            // Two neighbours with an odd angle cannot be exactly around the middle, but nobody will notice it.
+            world.addShot( shot, rotate( way, i * angle - ( count - 1 ) * angle / 2 ), speed );
+        }
+    }
+
+    // In all directions. The first angle makes every ring different.
+    void shootRing( World & world, const Shot & shot, const int32_t speed, const int32_t count, const int32_t firstAngle )
+    {
+        for ( int32_t i = 0; i < count; ++i ) {
+            world.addShot( shot, getCircleDirection( firstAngle + i * 24 / count ), speed );
+        }
+    }
+
+    bool canShoot( const World & world, const Actor & self, const Actor & foe, const int32_t range )
+    {
+        return getRange( self.pos, foe.pos ) <= range && !world.isOpaque( self.pos ) && world.hasLineOfSight( self.pos, foe.pos );
+    }
+
+    void announceShot( Actor & self, const Pos & target )
+    {
+        turnTo( self, target );
+        announce( self, IntentType::AIM, { target }, self.damage );
+    }
+
+    // Keeps the given distance and goes around the foe. It is hard to catch and it avoids the lines where the hero can hit it.
+    void circle( World & world, Actor & self, const Pos & center, const int32_t distance )
+    {
+        const int32_t side = self.id % 2 == 0 ? 1 : -1;
+        const Pos way = self.pos - center;
+
+        Pos best;
+        int32_t bestScore = std::numeric_limits<int32_t>::max();
+
+        for ( const Pos & direction : directions8 ) {
+            const Pos next = self.pos + direction;
+            const bool isDiagonal = direction.x != 0 && direction.y != 0;
+            if ( ( isDiagonal && ( !self.isFlying || !world.hasLineOfSight( self.pos, next ) ) ) || !isGoodPlace( world, next, self )
+                 || ( world.floor.at( next ).type == TileType::CHASM && !self.isFlying ) || !world.hasLineOfSight( next, center ) ) {
+                continue;
+            }
+
+            int32_t score = std::abs( getRange( next, center ) - distance ) * 10 + world.random( 0, 3 );
+            score -= ( way.x * direction.y - way.y * direction.x ) * side > 0 ? 5 : 0;
+            score += next.x == center.x || next.y == center.y ? 3 : 0;
+            if ( score < bestScore ) {
+                bestScore = score;
+                best = direction;
+            }
+        }
+
+        if ( best == Pos{} ) {
+            approach( world, self, center );
+            return;
+        }
+
+        turnTo( self, center );
+        announce( self, IntentType::MOVE, { self.pos + best } );
+    }
+
+    // Moves around the foe and shoots after several steps. 'phase' is the number of steps that are left.
+    void fightFromAfar( World & world, Actor & self, const Actor & foe, const int32_t distance, const int32_t range, const int32_t minSteps, const int32_t maxSteps )
+    {
+        if ( !canShoot( world, self, foe, range ) ) {
+            approach( world, self, foe.pos );
+            return;
+        }
+
+        if ( self.phase > 0 ) {
+            --self.phase;
+            circle( world, self, foe.pos, distance );
+            return;
+        }
+
+        self.phase = world.random( minSteps, maxSteps );
+        announceShot( self, foe.pos );
+    }
+
+    // Everybody in a crowd comes from his own side.
+    void surround( World & world, Actor & self, const Pos & target )
+    {
+        const int32_t distance = getDistance( self.pos, target );
+        if ( distance > 2 && distance < 9 ) {
+            const Pos place = target + directions4[static_cast<size_t>( self.id ) % directions4.size()] * 2;
+            if ( place != self.pos && world.isPassable( place, self ) && !world.isOpaque( place ) && world.hasLineOfSight( target, place ) ) {
+                const Pos step = findStep( world, self, place );
+                if ( step != Pos{} ) {
+                    announceStep( self, step );
+                    return;
+                }
+            }
+        }
+
+        approach( world, self, target );
+    }
+
+    void fightInCrowd( World & world, Actor & self, const Intent & previous )
+    {
+        const Actor * foe = findFoe( world, self );
+        if ( foe == nullptr || getDistance( self.pos, foe->pos ) == 1 ) {
+            planMelee( world, self, previous );
+        }
+        else {
+            surround( world, self, foe->pos );
+        }
+    }
+
+    // A jump at the foe from afar. Everything around the place of the landing is hit.
+    bool announceLeap( World & world, Actor & self, const Actor & foe )
+    {
+        const int32_t range = getRange( self.pos, foe.pos );
+        if ( range < 2 || range > 5 || !world.hasLineOfSight( self.pos, foe.pos ) ) {
+            return false;
+        }
+
+        std::vector<Pos> tiles = getSquare( world, foe.pos );
+        if ( foe.id == heroId && !canHeroEscape( world, tiles, 1, &self ) ) {
+            return false;
+        }
+
+        self.memory = foe.pos;
+        announceAttack( world, self, std::move( tiles ), foe.pos, self.damage );
+        return true;
+    }
+
+    void performLeap( World & world, Actor & self, const Intent & intent, const int32_t rest )
+    {
+        Pos landing = self.pos;
+        int32_t bestDistance = getDistance( self.pos, self.memory );
+        for ( const Pos & pos : intent.tiles ) {
+            const int32_t distance = getDistance( pos, self.memory );
+            if ( distance < bestDistance && world.isFree( pos, self ) && world.floor.at( pos ).type != TileType::CHASM ) {
+                landing = pos;
+                bestDistance = distance;
+            }
+        }
+
+        world.moveActor( self, landing, 1 );
+        world.nextStep();
+        addEffect( world, EventType::EXPLOSION, self, self.memory, 1, Element::PHYSICAL, intent.tiles );
+        addEffect( world, EventType::SHAKE, self, self.pos, 2 );
+        hitTiles( world, self, intent.tiles, intent.damage, { Element::PHYSICAL, 1, Status::COUNT, 0 } );
+        self.timer = rest;
+    }
+
     // ------------------------------------------------------------------------------------------------------------------------------ Crypt
 
     // Skeleton: every second turn it does nothing. The champion never rests after a step.
@@ -804,9 +1037,28 @@ namespace
             walk( world, self, intent );
             self.timer = 1;
         }
+        else if ( intent.type == IntentType::ATTACK && intent.tiles.size() > 1 ) {
+            const bool isHit = dash( world, self, intent, {} ) == DashResult::HIT;
+            self.timer = isHit ? 1 : 2;
+        }
         else if ( intent.type == IntentType::ATTACK ) {
             swing( world, self, intent, 1 );
         }
+    }
+
+    // It does not need to turn around in the real time, but it falls forward with its whole body.
+    void fightAsZombie( World & world, Actor & self, const Intent & previous )
+    {
+        const Actor * foe = findFoe( world, self );
+        if ( foe != nullptr && isAligned( world, self.pos, foe->pos, 3, self ) ) {
+            std::vector<Pos> tiles = getLine( world, self.pos, getDirection( self.pos, foe->pos ), 3 );
+            if ( isFairShot( world, self, *foe, tiles ) ) {
+                announceAttack( world, self, std::move( tiles ), foe->pos, self.damage );
+                return;
+            }
+        }
+
+        planMelee( world, self, previous );
     }
 
     void planZombie( World & world, Actor & self, const Intent & previous )
@@ -854,6 +1106,11 @@ namespace
     bool isGhostWatched( const World & world, const Actor & self )
     {
         if ( isFriend( self ) || world.torch <= maxTorch / 5 || getRange( self.pos, world.hero.pos ) > 14 ) {
+            return false;
+        }
+
+        if ( world.isRealTime && world.isOpaque( self.pos ) ) {
+            // Nobody can hit it there, so both of them would wait forever.
             return false;
         }
 
@@ -953,6 +1210,23 @@ namespace
         planMelee( world, self, previous );
     }
 
+    // In the real time it circles around the hero before it comes down. 'memory.x' is the number of steps that are left.
+    void fightAsVampire( World & world, Actor & self, const Intent & previous )
+    {
+        const Actor * foe = findFoe( world, self );
+        if ( foe != nullptr && self.phase == 0 && self.memory.x > 0 && getRange( self.pos, foe->pos ) <= 6 && world.hasLineOfSight( self.pos, foe->pos ) ) {
+            --self.memory.x;
+            circle( world, self, foe->pos, 3 );
+            return;
+        }
+
+        if ( foe != nullptr && getDistance( self.pos, foe->pos ) == 1 && self.phase == 0 ) {
+            self.memory.x = world.random( 2, 5 );
+        }
+
+        planVampire( world, self, previous );
+    }
+
     // Mummy: throws its bandages along a line and pulls to itself the one who was caught. The cursed hero gets 1 more damage from every blow.
     constexpr int32_t bandageLength{ 3 };
 
@@ -1011,6 +1285,36 @@ namespace
         }
 
         approachLine( world, self, foe->pos, 1, bandageLength );
+    }
+
+    void fightAsMummy( World & world, Actor & self, const Intent & /* previous */ )
+    {
+        const Actor * foe = findFoe( world, self );
+        if ( foe == nullptr ) {
+            announceIdle( self );
+        }
+        else if ( canShoot( world, self, *foe, 4 ) ) {
+            announceShot( self, foe->pos );
+        }
+        else {
+            approach( world, self, foe->pos );
+        }
+    }
+
+    void shootBandage( World & world, Actor & self )
+    {
+        constexpr int32_t speed{ 290 };
+
+        const Actor * foe = findFoe( world, self );
+        if ( foe != nullptr ) {
+            Shot shot = makeShot( self, Projectile::BONE );
+            shot.status = Status::MARK;
+            shot.statusTurns = 8;
+            shot.push = -2;
+            shot.life = shotTileSize * 5 / speed;
+            world.addShot( shot, aim( world, self, *foe, speed, 40 ), speed );
+        }
+        self.timer = 3;
     }
 
     // Lich: stands still and throws clouds with the size of 3x3 tiles.
@@ -1072,6 +1376,39 @@ namespace
         else {
             announceIdle( self );
         }
+    }
+
+    // Clouds and bolts one after another. It steps back from those who come close.
+    void fightAsLich( World & world, Actor & self, const Intent & previous )
+    {
+        const Actor * foe = findFoe( world, self );
+        if ( foe == nullptr || self.phase % 2 == 0 ) {
+            ++self.phase;
+            planLich( world, self, previous );
+            return;
+        }
+
+        ++self.phase;
+        if ( getRange( self.pos, foe->pos ) < 3 ) {
+            circle( world, self, foe->pos, 4 );
+        }
+        else if ( canShoot( world, self, *foe, 7 ) ) {
+            announceShot( self, foe->pos );
+        }
+        else {
+            approach( world, self, foe->pos );
+        }
+    }
+
+    void shootDeath( World & world, Actor & self )
+    {
+        constexpr int32_t speed{ 190 };
+
+        const Actor * foe = findFoe( world, self );
+        if ( foe != nullptr ) {
+            shootFan( world, makeShot( self, Projectile::MAGIC, Element::POISON ), aim( world, self, *foe, speed, 0 ), speed, 3, 2 );
+        }
+        self.timer = 2;
     }
 
     // Dwarf: nothing goes through its shield from the front, but the shield is down while it recovers from a blow. The phase is 1 at this time.
@@ -1297,6 +1634,29 @@ namespace
         }
     }
 
+    // In the real time it keeps its distance and shoots at the place where the hero is going to be.
+    void fightAsOrc( World & world, Actor & self, const Intent & /* previous */ )
+    {
+        const Actor * foe = findFoe( world, self );
+        if ( foe == nullptr ) {
+            announceIdle( self );
+            return;
+        }
+
+        fightFromAfar( world, self, *foe, 4, 7, 1, 3 );
+    }
+
+    void shootArrow( World & world, Actor & self )
+    {
+        constexpr int32_t speed{ 270 };
+
+        const Actor * foe = findFoe( world, self );
+        if ( foe != nullptr ) {
+            world.addShot( makeShot( self, Projectile::ARROW ), aim( world, self, *foe, speed, world.random( 30, 100 ) ), speed );
+        }
+        self.timer = 1;
+    }
+
     // Wolf: looks for a straight way to the hero, crouches and dashes. If it misses, it turns around and dashes back. The phase is 1 before the second dash.
     constexpr int32_t wolfRange{ 4 };
 
@@ -1409,6 +1769,11 @@ namespace
             self.timer = 1;
         }
         else if ( intent.type == IntentType::ATTACK ) {
+            if ( intent.tiles.size() > 3 ) {
+                performLeap( world, self, intent, 3 );
+                return;
+            }
+
             swing( world, self, intent, 2, { Element::PHYSICAL, 1, Status::COUNT, 0 } );
             addEffect( world, EventType::SHAKE, self, self.pos, 1 );
         }
@@ -1428,6 +1793,18 @@ namespace
         else {
             approach( world, self, foe->pos );
         }
+    }
+
+    // It is too slow for those who run, so it jumps. 'phase' is the number of steps before the next jump.
+    void fightAsOgre( World & world, Actor & self, const Intent & previous )
+    {
+        const Actor * foe = findFoe( world, self );
+        if ( foe != nullptr && getDistance( self.pos, foe->pos ) > 1 && --self.phase < 0 && announceLeap( world, self, *foe ) ) {
+            self.phase = world.random( 3, 5 );
+            return;
+        }
+
+        planOgre( world, self, previous );
     }
 
     // Troll: throws rocks from afar and heals quickly when nobody has wounded it for several turns. Fire and poison do not let it heal.
@@ -1468,6 +1845,33 @@ namespace
         else {
             planMelee( world, self, previous );
         }
+    }
+
+    void fightAsTroll( World & world, Actor & self, const Intent & previous )
+    {
+        const Actor * foe = findFoe( world, self );
+        if ( foe != nullptr && getDistance( self.pos, foe->pos ) > 1 && canShoot( world, self, *foe, 7 ) && world.chance( 55 ) ) {
+            announceShot( self, foe->pos );
+        }
+        else {
+            planMelee( world, self, previous );
+        }
+    }
+
+    // The rock breaks when it hits a wall.
+    void shootRock( World & world, Actor & self )
+    {
+        constexpr int32_t speed{ 220 };
+
+        const Actor * foe = findFoe( world, self );
+        if ( foe != nullptr ) {
+            Shot shot = makeShot( self, Projectile::ROCK );
+            shot.radius = 110;
+            shot.push = 1;
+            shot.splinters = 8;
+            world.addShot( shot, aim( world, self, *foe, speed, 50 ), speed );
+        }
+        self.timer = 2;
     }
 
     // Unicorn: jumps like a knight in chess.
@@ -1613,6 +2017,29 @@ namespace
         else {
             planMelee( world, self, previous );
         }
+    }
+
+    // In the real time it gallops around the hero and shoots three arrows at once. There is a way between them.
+    void fightAsCentaur( World & world, Actor & self, const Intent & /* previous */ )
+    {
+        const Actor * foe = findFoe( world, self );
+        if ( foe == nullptr ) {
+            announceIdle( self );
+            return;
+        }
+
+        fightFromAfar( world, self, *foe, 5, 8, 3, 6 );
+    }
+
+    void shootVolley( World & world, Actor & self )
+    {
+        constexpr int32_t speed{ 250 };
+
+        const Actor * foe = findFoe( world, self );
+        if ( foe != nullptr ) {
+            shootFan( world, makeShot( self, Projectile::ARROW ), aim( world, self, *foe, speed, 60 ), speed, 3, 2 );
+        }
+        self.timer = 1;
     }
 
     // Nomad: rides past the hero and cuts at both sides of its way. The horse stops if somebody stands in front of it. 'memory' is the end of the way.
@@ -2016,6 +2443,27 @@ namespace
         }
     }
 
+    // In the real time it also stops for a moment and throws fire in four directions. 'timer' is not used by it, 'memory.x' is the number of steps before that.
+    void fightAsFireElemental( World & world, Actor & self, const Intent & previous )
+    {
+        const Actor * foe = findFoe( world, self );
+        if ( foe != nullptr && getDistance( self.pos, foe->pos ) > 1 && --self.memory.x < 0 && canShoot( world, self, *foe, 7 ) ) {
+            self.memory.x = world.random( 4, 7 );
+            announceShot( self, foe->pos );
+            return;
+        }
+
+        fightInCrowd( world, self, previous );
+    }
+
+    void shootFlames( World & world, Actor & self )
+    {
+        // Along rows and columns, then along diagonals.
+        self.memory.y = 1 - self.memory.y;
+        shootRing( world, makeShot( self, Projectile::FIREBALL, Element::FIRE ), 210, 4, self.memory.y == 0 ? 0 : 3 );
+        self.timer = 0;
+    }
+
     // Earth elemental: a shock wave in the shape of a ring: either everything next to it or everything two tiles away.
     void performEarthElemental( World & world, Actor & self, const Intent & intent )
     {
@@ -2374,7 +2822,11 @@ namespace
 
     void performIronGolem( World & world, Actor & self, const Intent & intent )
     {
-        const Pos step = world.hero.pos - std::exchange( self.memory, world.hero.pos );
+        Pos step = world.hero.pos - std::exchange( self.memory, world.hero.pos );
+        if ( world.isRealTime && step != Pos{} ) {
+            // The hero could have made several steps.
+            step = getRange( {}, step ) > 4 ? Pos{} : getDirection( {}, step );
+        }
 
         if ( intent.type == IntentType::ATTACK ) {
             swing( world, self, intent, 1, { Element::PHYSICAL, 1, Status::COUNT, 0 } );
@@ -2552,6 +3004,13 @@ namespace
         BLINK,
 
         SUMMON,
+
+        // Shots for the real time. In turns there is nothing to dodge, so these moves are skipped.
+        FAN,
+        RING,
+        // A lot of shots one after another, their directions rotate.
+        SPIRAL,
+
         // The moment of weakness: it cannot move and every blow is stronger.
         EXHAUST
     };
@@ -2568,56 +3027,54 @@ namespace
         using M = Move;
 
         static const std::vector<Stage> boneDragon{
-            { 100, { M::SWOOP, M::REST, M::REST, M::CHECKERS, M::CHECKERS_NEXT, M::REST, M::CLAW, M::REST, M::REST } },
+            { 100, { M::SWOOP, M::REST, M::FAN, M::REST, M::CHECKERS, M::CHECKERS_NEXT, M::REST, M::CLAW, M::REST, M::REST } },
             { 60,
-              { M::BREAK, M::SUMMON, M::SWOOP, M::SWOOP, M::EXHAUST, M::REST, M::CHECKERS, M::CHECKERS_NEXT, M::CHECKERS_NEXT, M::REST, M::REST, M::SPIN, M::REST,
-                M::REST } },
+              { M::BREAK, M::SUMMON, M::SWOOP, M::SWOOP, M::EXHAUST, M::REST, M::RING, M::FAN, M::REST, M::CHECKERS, M::CHECKERS_NEXT, M::CHECKERS_NEXT, M::REST, M::REST,
+                M::SPIN, M::REST, M::REST } },
         };
 
         static const std::vector<Stage> lichLord{
-            { 100, { M::BOULDER, M::BOULDER, M::REST, M::REST, M::CROSS, M::REST, M::BLINK, M::REST } },
-            { 65,
-              { M::SUMMON, M::BOULDER, M::REST, M::BOULDER, M::REST, M::CROSS, M::DIAGONALS, M::REST, M::BREAK, M::BOULDER, M::BOULDER, M::REST, M::REST, M::BLINK,
-                M::REST } },
+            { 100, { M::BOULDER, M::BOULDER, M::REST, M::FAN, M::REST, M::CROSS, M::REST, M::BLINK, M::REST } },
+            { 65, { M::SUMMON, M::BOULDER, M::REST,   M::RING,   M::REST, M::BOULDER, M::REST,    M::CROSS,   M::DIAGONALS, M::REST, M::BREAK, M::BLINK,
+                    M::SPIRAL, M::SPIRAL,  M::SPIRAL, M::SPIRAL, M::REST, M::REST,    M::BOULDER, M::BOULDER, M::REST,      M::REST, M::BLINK, M::REST } },
         };
 
         static const std::vector<Stage> cyclops{
-            { 100, { M::BEAM, M::REST, M::REST, M::REST, M::BOULDER, M::BOULDER, M::REST, M::REST, M::WAVE_1, M::WAVE_2, M::WAVE_3, M::REST, M::REST } },
+            { 100, { M::BEAM, M::REST, M::FAN, M::REST, M::REST, M::BOULDER, M::BOULDER, M::REST, M::REST, M::WAVE_1, M::WAVE_2, M::WAVE_3, M::REST, M::REST } },
             { 65,
-              { M::SUMMON, M::BOULDER, M::BOULDER, M::REST, M::BREATH_WARNING, M::BREATH, M::REST, M::REST, M::REST, M::WAVE_1, M::WAVE_2, M::WAVE_3, M::REST,
-                M::REST } },
-            { 30,
-              { M::BREAK, M::CROSS, M::DIAGONALS, M::CROSS, M::REST, M::REST, M::BOULDER, M::BOULDER, M::REST, M::BREATH_WARNING, M::BREATH, M::REST, M::REST, M::WAVE_1,
-                M::WAVE_2, M::WAVE_1, M::WAVE_2, M::REST, M::REST } },
+              { M::SUMMON, M::BOULDER, M::BOULDER, M::REST, M::BREATH_WARNING, M::BREATH, M::REST, M::REST, M::RING, M::FAN, M::REST, M::WAVE_1, M::WAVE_2, M::WAVE_3,
+                M::REST, M::REST } },
+            { 30, { M::BREAK, M::CROSS,          M::DIAGONALS, M::CROSS, M::REST, M::REST,   M::RING,   M::RING,   M::REST,   M::BOULDER, M::BOULDER,
+                    M::REST,  M::BREATH_WARNING, M::BREATH,    M::REST,  M::REST, M::WAVE_1, M::WAVE_2, M::WAVE_1, M::WAVE_2, M::REST,    M::REST } },
         };
 
         static const std::vector<Stage> hydra{
-            { 100, { M::BITE_1, M::BITE_2, M::BITE_3, M::REST, M::REST, M::BOULDER, M::REST } },
-            { 65, { M::BREAK, M::BITE_1, M::BITE_2, M::BITE_3, M::REST, M::REST, M::BOULDER, M::BOULDER, M::REST, M::WAVE_1, M::WAVE_2, M::REST, M::REST } },
-            { 30,
-              { M::BREAK, M::STRIPES, M::STRIPES_NEXT, M::REST, M::BITE_1, M::BITE_2, M::BITE_3, M::REST, M::REST, M::WAVE_1, M::WAVE_2, M::WAVE_1, M::REST, M::REST,
-                M::BOULDER, M::BOULDER, M::REST } },
+            { 100, { M::BITE_1, M::BITE_2, M::BITE_3, M::REST, M::REST, M::BOULDER, M::REST, M::FAN, M::REST } },
+            { 65,
+              { M::BREAK, M::BITE_1, M::BITE_2, M::BITE_3, M::REST, M::REST, M::FAN, M::FAN, M::REST, M::BOULDER, M::BOULDER, M::REST, M::WAVE_1, M::WAVE_2, M::REST,
+                M::REST } },
+            { 30, { M::BREAK,  M::STRIPES, M::STRIPES_NEXT, M::REST,   M::SPIRAL, M::SPIRAL, M::SPIRAL, M::SPIRAL, M::SPIRAL,  M::REST,    M::BITE_1, M::BITE_2,
+                    M::BITE_3, M::REST,    M::REST,         M::WAVE_1, M::WAVE_2, M::WAVE_1, M::REST,   M::REST,   M::BOULDER, M::BOULDER, M::REST } },
         };
 
         static const std::vector<Stage> blackDragon{
             { 100,
-              { M::BREATH_WARNING, M::BREATH, M::REST, M::REST, M::REST, M::STRIPES, M::STRIPES_NEXT, M::REST, M::REST, M::CLAW, M::REST, M::REST, M::SWOOP, M::REST,
-                M::REST } },
-            { 65,
-              { M::SUMMON, M::JUMP_WARNING, M::JUMP, M::EXHAUST, M::REST, M::BREATH_WARNING, M::BREATH, M::REST, M::REST, M::STRIPES, M::STRIPES_NEXT, M::STRIPES_NEXT,
-                M::REST, M::REST, M::SPIN, M::REST, M::REST } },
-            { 30,
-              { M::BREAK, M::CROSS, M::DIAGONALS, M::REST, M::REST, M::JUMP_WARNING, M::JUMP, M::EXHAUST, M::CHECKERS, M::CHECKERS_NEXT, M::CHECKERS_NEXT, M::REST,
-                M::REST, M::BREATH_WARNING, M::BREATH, M::REST, M::REST } },
+              { M::BREATH_WARNING, M::BREATH, M::REST, M::REST, M::FAN, M::REST, M::STRIPES, M::STRIPES_NEXT, M::REST, M::REST, M::CLAW, M::REST, M::RING, M::REST,
+                M::SWOOP, M::REST, M::REST } },
+            { 65, { M::SUMMON, M::JUMP_WARNING, M::JUMP,         M::EXHAUST,      M::REST, M::BREATH_WARNING, M::BREATH, M::REST, M::FAN,  M::FAN,
+                    M::REST,   M::STRIPES,      M::STRIPES_NEXT, M::STRIPES_NEXT, M::REST, M::REST,           M::SPIN,   M::RING, M::REST, M::REST } },
+            { 30, { M::BREAK,         M::CROSS,         M::DIAGONALS, M::REST, M::SPIRAL,         M::SPIRAL, M::SPIRAL,  M::SPIRAL,
+                    M::SPIRAL,        M::SPIRAL,        M::REST,      M::REST, M::JUMP_WARNING,   M::JUMP,   M::EXHAUST, M::CHECKERS,
+                    M::CHECKERS_NEXT, M::CHECKERS_NEXT, M::REST,      M::REST, M::BREATH_WARNING, M::BREATH, M::REST,    M::REST } },
         };
 
         static const std::vector<Stage> titan{
-            { 100, { M::RAIN, M::RAIN, M::REST, M::REST, M::BEAM, M::BEAM, M::REST, M::REST, M::WAVE_1, M::WAVE_2, M::REST, M::REST } },
+            { 100, { M::RAIN, M::RAIN, M::REST, M::RING, M::REST, M::BEAM, M::BEAM, M::REST, M::FAN, M::REST, M::WAVE_1, M::WAVE_2, M::REST, M::REST } },
             { 65,
-              { M::BREAK, M::CROSS, M::DIAGONALS, M::REST, M::REST, M::BREATH_WARNING, M::BREATH, M::EXHAUST, M::REST, M::SUMMON, M::RAIN, M::RAIN, M::REST, M::REST } },
-            { 30,
-              { M::BREAK, M::RAIN, M::RAIN, M::RAIN, M::REST, M::REST, M::CROSS, M::DIAGONALS, M::CROSS, M::REST, M::BREATH_WARNING, M::BREATH, M::EXHAUST, M::WAVE_1,
-                M::WAVE_2, M::WAVE_3, M::REST, M::REST } },
+              { M::BREAK, M::CROSS, M::DIAGONALS, M::REST, M::RING, M::RING, M::REST, M::BREATH_WARNING, M::BREATH, M::EXHAUST, M::REST, M::SUMMON, M::RAIN, M::RAIN,
+                M::REST, M::REST } },
+            { 30, { M::BREAK, M::RAIN,      M::RAIN,  M::RAIN, M::REST,           M::SPIRAL, M::SPIRAL,  M::SPIRAL, M::SPIRAL, M::SPIRAL, M::SPIRAL, M::REST, M::REST,
+                    M::CROSS, M::DIAGONALS, M::CROSS, M::REST, M::BREATH_WARNING, M::BREATH, M::EXHAUST, M::WAVE_1, M::WAVE_2, M::WAVE_3, M::REST,   M::REST } },
         };
 
         switch ( kind ) {
@@ -2761,7 +3218,7 @@ namespace
 
         for ( const Pos & pos : tiles ) {
             Actor * other = world.getActorAt( pos );
-            if ( pos == world.hero.pos || ( other != nullptr && other->isHeavy ) || !isSurroundedByFloor( world, pos ) ) {
+            if ( pos == world.hero.pos || ( other != nullptr ? other->isHeavy : !world.isFree( pos, world.hero ) ) || !isSurroundedByFloor( world, pos ) ) {
                 continue;
             }
 
@@ -2812,7 +3269,8 @@ namespace
         constexpr int32_t maxCount{ 5 };
 
         const Cell & cell = world.floor.at( pos );
-        if ( world.getActorAt( pos ) != nullptr || cell.type != TileType::FLOOR || pos == world.floor.stairs || !isSurroundedByFloor( world, pos )
+        // Somebody could have appeared there in this turn.
+        if ( !world.isFree( pos, world.hero ) || cell.type != TileType::FLOOR || pos == world.floor.stairs || !isSurroundedByFloor( world, pos )
              || std::any_of( world.floor.pickups.begin(), world.floor.pickups.end(), [&pos]( const Pickup & pickup ) { return pickup.pos == pos; } ) ) {
             return;
         }
@@ -2988,6 +3446,60 @@ namespace
         }
     }
 
+    // Bosses shoot slowly but a lot. 'memory.x' is the angle of the spiral.
+    void shootAsBoss( World & world, Actor & self )
+    {
+        const Move move = static_cast<Move>( self.timer );
+        const Actor * foe = findFoe( world, self );
+        if ( foe == nullptr ) {
+            return;
+        }
+
+        Shot shot = makeShot( self, Projectile::BONE );
+        int32_t speed = 200;
+        switch ( self.kind ) {
+        case LICH_LORD:
+        case HYDRA:
+            shot.kind = Projectile::MAGIC;
+            shot.element = Element::POISON;
+            break;
+        case CYCLOPS:
+            shot.kind = Projectile::ROCK;
+            shot.radius = 80;
+            break;
+        case BLACK_DRAGON:
+            shot.kind = Projectile::FIREBALL;
+            shot.element = Element::FIRE;
+            speed = 215;
+            break;
+        case TITAN:
+            shot.kind = Projectile::LIGHTNING;
+            shot.element = Element::LIGHTNING;
+            speed = 215;
+            break;
+        default:
+            break;
+        }
+
+        const bool isAngry = self.phase >= 100;
+        addEffect( world, EventType::ATTACK, self, foe->pos, 0, shot.element );
+
+        switch ( move ) {
+        case Move::FAN:
+            shootFan( world, shot, aim( world, self, *foe, speed, 30 ), speed, isAngry ? 5 : 3, 2 );
+            break;
+        case Move::RING:
+            shootRing( world, shot, speed * 9 / 10, world.depth > 2 ? 12 : 8, world.random( 0, 2 ) );
+            break;
+        case Move::SPIRAL:
+            shootRing( world, shot, speed * 9 / 10, world.depth > 4 ? 6 : 4, self.memory.x );
+            self.memory.x += 1;
+            break;
+        default:
+            break;
+        }
+    }
+
     // Fills tiles and damage of the attack. Returns false if this move is not possible now.
     bool prepareMove( World & world, Actor & self, const Actor & foe, const Move move, std::vector<Pos> & tiles, int32_t & damage )
     {
@@ -3105,6 +3617,14 @@ namespace
         }
         case Move::BREAK:
             tiles = getBreakTiles( world, self );
+            return true;
+        case Move::FAN:
+        case Move::RING:
+        case Move::SPIRAL:
+            if ( !world.isRealTime || !canShoot( world, self, foe, maxBossRange ) ) {
+                return false;
+            }
+            tiles = { foe.pos };
             return true;
         case Move::JUMP:
             if ( !world.floor.isInside( self.memory ) ) {
@@ -3239,6 +3759,11 @@ namespace
 
             finish();
 
+            if ( move == Move::FAN || move == Move::RING || move == Move::SPIRAL ) {
+                announceShot( self, foe->pos );
+                return;
+            }
+
             if ( self.kind == TITAN && getBossElement( self, move ) == Element::LIGHTNING ) {
                 addWetTiles( world, tiles );
             }
@@ -3360,16 +3885,159 @@ namespace
 
     // ------------------------------------------------------------------------------------------------------------------------------ All together
 
-    void act( World & world, Actor & self )
+    // The time between the announcement of a move of a boss and the move itself. An angry boss is faster.
+    int32_t getBossWindup( const World & world, const Actor & self )
+    {
+        const Move move = static_cast<Move>( self.timer );
+        if ( self.intent.type != IntentType::ATTACK && self.intent.type != IntentType::SPECIAL && self.intent.type != IntentType::AIM ) {
+            return 480;
+        }
+
+        if ( move == Move::SPIRAL && self.phase % stageSize > 1 ) {
+            // Only the first of them is announced, there is enough time while the others are flying.
+            const std::vector<Move> & moves = getStages( self.kind )[static_cast<size_t>( self.phase / stageSize )].moves;
+            const size_t previous = static_cast<size_t>( self.phase % stageSize + static_cast<int32_t>( moves.size() ) - 2 ) % moves.size();
+            if ( moves[previous] == Move::SPIRAL ) {
+                return 260;
+            }
+        }
+
+        return std::max( 860 - world.depth * 25 - self.phase / stageSize * 70, 600 );
+    }
+
+    // Enemies do not wait for the hero in the real time. A step is made at once and takes some time, so the visible body is always in time for the next decision.
+    // An attack is announced after the step is over.
+    void actInRealTime( World & world, Actor & self )
     {
         const Pattern & pattern = getPattern( self.kind );
+        const Pace & pace = pattern.pace;
         const Intent intent = std::exchange( self.intent, {} );
         const Pos from = self.pos;
+        const bool isSwift = self.trait == Trait::SWIFT;
 
+        const auto wait = [&world, &self, isSwift]( const int32_t time ) {
+            self.delay = world.getTicks( isSwift ? time * 2 / 3 : time );
+            self.delayLength = self.delay;
+        };
+
+        if ( self.has( Status::FEAR ) && !isFriend( self ) ) {
+            const Pos step = world.getStepAway( self, world.hero.pos );
+            if ( step != Pos{} ) {
+                world.moveActor( self, self.pos + step );
+            }
+            announceIdle( self );
+            wait( pace.step );
+            self.stepLength = self.delay;
+            return;
+        }
+
+        if ( intent.type == IntentType::AIM ) {
+            if ( pattern.shoot != nullptr ) {
+                if ( !self.isBoss && !intent.tiles.empty() ) {
+                    addEffect( world, EventType::ATTACK, self, intent.tiles.front() );
+                }
+                pattern.shoot( world, self );
+            }
+        }
+        else if ( intent.type != IntentType::NONE && intent.type != IntentType::MOVE ) {
+            pattern.perform( world, self, intent );
+        }
+
+        raiseShields( world, self );
+
+        if ( !self.isAlive() || world.state != RunState::PLAYING ) {
+            return;
+        }
+
+        if ( isUnable( self ) ) {
+            announceIdle( self );
+            self.delay = 1;
+            return;
+        }
+
+        if ( self.pos != from && intent.type == IntentType::IDLE ) {
+            // It was not an attack, so somebody follows the steps of the hero.
+            announceIdle( self );
+            wait( pace.step );
+            self.stepLength = self.delay;
+            return;
+        }
+
+        const bool isAfterAttack = intent.type == IntentType::ATTACK || intent.type == IntentType::SPECIAL || intent.type == IntentType::AIM;
+        if ( !self.isBoss && ( self.timer > 0 || isAfterAttack ) ) {
+            // The hero is much stronger on the last floors, so there is less time for a counterattack.
+            const int32_t turns = std::exchange( self.timer, 0 );
+            announceIdle( self );
+            wait( 160 + turns * pace.rest * ( world.depth > 4 ? 3 : 4 ) / 4 );
+            return;
+        }
+
+        if ( isFriend( self ) && findFoe( world, self ) == nullptr ) {
+            // Follows the hero.
+            if ( getDistance( self.pos, world.hero.pos ) > 2 ) {
+                approach( world, self, world.hero.pos );
+            }
+            else {
+                announceIdle( self );
+            }
+        }
+        else if ( pattern.fight != nullptr ) {
+            pattern.fight( world, self, intent );
+        }
+        else {
+            pattern.plan( world, self, intent );
+        }
+
+        if ( self.intent.type == IntentType::MOVE ) {
+            const Intent move = std::exchange( self.intent, {} );
+            pattern.perform( world, self, move );
+            if ( !self.isAlive() ) {
+                return;
+            }
+
+            announceIdle( self );
+            if ( !self.isBoss ) {
+                self.timer = 0;
+            }
+            if ( self.trait == Trait::FIERY && self.pos != from ) {
+                world.addFire( from, 3 );
+            }
+            wait( pace.step );
+            self.stepLength = self.delay;
+            return;
+        }
+
+        keepFair( world, self );
+
+        if ( self.isBoss ) {
+            self.delay = world.getTicks( getBossWindup( world, self ) );
+            self.delayLength = self.delay;
+        }
+        else if ( self.intent.type == IntentType::IDLE || self.intent.type == IntentType::NONE ) {
+            wait( 200 );
+        }
+        else {
+            // Nobody winds up faster than the player can see it.
+            self.delay = world.getTicks( std::max( pace.windup, shortestWindup ) );
+            self.delayLength = self.delay;
+        }
+    }
+
+    void act( World & world, Actor & self )
+    {
         if ( self.trait != Trait::NONE && !self.isIntroduced ) {
             self.isIntroduced = true;
             world.addFloatingText( self.pos, _( getTraitName( self.trait ) ) );
         }
+
+        if ( world.isRealTime ) {
+            actInRealTime( world, self );
+            return;
+        }
+
+        const Pattern & pattern = getPattern( self.kind );
+        const Intent intent = std::exchange( self.intent, {} );
+        const Pos from = self.pos;
 
         if ( self.has( Status::FEAR ) && !isFriend( self ) ) {
             flee( world, self, world.hero.pos );
@@ -3663,6 +4331,87 @@ namespace
             entries[i].info.kind = static_cast<int32_t>( i );
         }
 
+        // Everything below is for the real time.
+        const std::vector<std::pair<EnemyKind, Pace>> paces{
+            // Slow walkers.
+            { SKELETON, { 470, 600, 450 } },
+            { ZOMBIE, { 620, 680, 500 } },
+            { PLAGUE_ZOMBIE, { 520, 600, 450 } },
+            { BONES, { 430, 600, 450 } },
+            { DWARF, { 480, 600, 800 } },
+            { OGRE, { 560, 800, 500 } },
+            { MUMMY, { 560, 620, 450 } },
+            { TROLL, { 560, 700, 500 } },
+            { EARTH_ELEMENTAL, { 520, 700, 450 } },
+            { IRON_GOLEM, { 400, 700, 450 } },
+            { LICH, { 480, 760, 500 } },
+            { DRUID, { 480, 700, 500 } },
+            { MEDUSA, { 460, 800, 450 } },
+            // Fast ones.
+            { GHOST, { 330, 560, 500 } },
+            { VAMPIRE, { 260, 560, 450 } },
+            { GOBLIN, { 290, 540, 400 } },
+            { ROGUE, { 270, 540, 400 } },
+            { WOLF, { 270, 560, 380 } },
+            { BOAR, { 330, 640, 450 } },
+            { UNICORN, { 480, 600, 400 } },
+            { NOMAD, { 270, 620, 400 } },
+            { ORC, { 380, 600, 500 } },
+            { CENTAUR, { 250, 600, 450 } },
+            { HALFLING, { 340, 600, 500 } },
+            { ROC, { 360, 680, 450 } },
+            { SPRITE, { 250, 540, 350 } },
+            { GARGOYLE, { 300, 540, 400 } },
+            { FIRE_ELEMENTAL, { 310, 580, 400 } },
+            { WATER_ELEMENTAL, { 380, 560, 400 } },
+            { AIR_ELEMENTAL, { 400, 680, 450 } },
+            { MINOTAUR, { 300, 560, 450 } },
+            { GENIE, { 380, 620, 450 } },
+            { PHOENIX, { 280, 600, 400 } },
+        };
+        for ( const auto & [kind, pace] : paces ) {
+            entries[kind].pattern.pace = pace;
+        }
+
+        const std::vector<std::pair<EnemyKind, const char *>> descriptions{
+            { SKELETON, gettext_noop( "Slow and simple. Leave the red tile, then hit it." ) },
+            { ZOMBIE, gettext_noop( "Lunges three tiles ahead. Step aside, then hit it." ) },
+            { VAMPIRE, gettext_noop( "Flies around you, then dives and heals itself with your blood. Hit it after it misses." ) },
+            { MUMMY, gettext_noop( "Throws bandages that pull you close. Its curse makes every blow more painful." ) },
+            { LICH, gettext_noop( "Throws clouds and balls of death from afar. Get close." ) },
+            { GOBLIN, gettext_noop( "Fast and weak. Never comes alone and attacks from all sides." ) },
+            { ORC, gettext_noop( "Keeps its distance and shoots where you are going. Change your direction often." ) },
+            { OGRE, gettext_noop( "Jumps from afar and swings a huge club. Hit it when it lands." ) },
+            { TROLL, gettext_noop( "Throws rocks that break into pieces at a wall. Heals if you leave it alone, unless it burns." ) },
+            { CENTAUR, gettext_noop( "Gallops around you and shoots three arrows at once. Slip between them." ) },
+            { FIRE_ELEMENTAL, gettext_noop( "Throws fireballs in four directions and leaves burning tiles behind. Do not follow it." ) },
+            { MINOTAUR, gettext_noop( "A whirlwind that follows you for a while. Run, then hit it when it is dizzy." ) },
+        };
+        for ( const auto & [kind, text] : descriptions ) {
+            entries[kind].info.fastDescription = text;
+        }
+
+        const auto setFight = [&entries]( const EnemyKind kind, void ( *fight )( World & world, Actor & self, const Intent & previous ),
+                                          void ( *shoot )( World & world, Actor & self ) = nullptr ) {
+            entries[kind].pattern.fight = fight;
+            entries[kind].pattern.shoot = shoot;
+        };
+        for ( const EnemyKind kind : { SKELETON, PLAGUE_ZOMBIE, BONES, GOBLIN, WATER_ELEMENTAL } ) {
+            setFight( kind, fightInCrowd );
+        }
+        setFight( ZOMBIE, fightAsZombie );
+        setFight( VAMPIRE, fightAsVampire );
+        setFight( MUMMY, fightAsMummy, shootBandage );
+        setFight( LICH, fightAsLich, shootDeath );
+        setFight( ORC, fightAsOrc, shootArrow );
+        setFight( OGRE, fightAsOgre );
+        setFight( TROLL, fightAsTroll, shootRock );
+        setFight( CENTAUR, fightAsCentaur, shootVolley );
+        setFight( FIRE_ELEMENTAL, fightAsFireElemental, shootFlames );
+        for ( const EnemyKind kind : { BONE_DRAGON, LICH_LORD, CYCLOPS, HYDRA, BLACK_DRAGON, TITAN } ) {
+            entries[kind].pattern.shoot = shootAsBoss;
+        }
+
         return entries;
     }
 
@@ -3727,6 +4476,27 @@ namespace Dungeon
         actor.maxHp = actor.hp;
 
         return actor;
+    }
+
+    void hardenEnemy( Actor & actor, const int32_t depth )
+    {
+        if ( actor.isHardened ) {
+            return;
+        }
+        actor.isHardened = true;
+
+        // For every floor: the health of usual enemies and bosses in percents and additional damage.
+        constexpr std::array<int32_t, 6> healths{ 150, 170, 220, 300, 450, 600 };
+        constexpr std::array<int32_t, 6> bossHealths{ 100, 150, 100, 230, 100, 350 };
+        constexpr std::array<int32_t, 6> damages{ 0, 0, 0, 1, 2, 3 };
+        constexpr std::array<int32_t, 6> bossDamages{ 0, 0, 0, 1, 0, 1 };
+
+        const size_t index = static_cast<size_t>( std::clamp( depth, 1, 6 ) - 1 );
+        const int32_t percent = actor.isBoss ? bossHealths[index] : healths[index];
+        const int32_t lost = actor.maxHp - actor.hp;
+        actor.maxHp = ( actor.maxHp * percent + 50 ) / 100;
+        actor.hp = std::max( 1, actor.maxHp - lost );
+        actor.damage += actor.isBoss ? bossDamages[index] : damages[index];
     }
 
     int32_t absorbDamage( World & world, Actor & target, const Damage & damage )

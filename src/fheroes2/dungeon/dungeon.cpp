@@ -32,11 +32,13 @@
 
 #include "cursor.h"
 #include "dungeon_canvas.h"
+#include "dungeon_dev.h"
 #include "dungeon_feats.h"
 #include "dungeon_menu.h"
 #include "dungeon_motion.h"
 #include "dungeon_records.h"
 #include "dungeon_save.h"
+#include "dungeon_story.h"
 #include "dungeon_view.h"
 #include "dungeon_world.h"
 #include "image.h"
@@ -60,6 +62,9 @@ namespace
     constexpr double shortestRealTimeStrikePeriod{ 320 };
     constexpr double realTimeStepDuration{ 175 };
 
+    // The player can press the key of a dash a bit too early.
+    constexpr double dashPatience{ 170 };
+
     // Even the shortest press moves the hero.
     constexpr double shortestPress{ 45 };
 
@@ -77,6 +82,8 @@ namespace
     enum class RunResult : uint8_t
     {
         RESTART,
+        // The developer panel knows which run it is.
+        NEXT_TEST,
         CHOOSE_HERO,
         QUIT
     };
@@ -139,12 +146,14 @@ namespace
     class Run
     {
     public:
-        explicit Run( SavedRun & savedRun )
-            : _savedRun( savedRun )
+        Run( SavedRun & savedRun, DevPanel & dev )
+            : _dev( dev )
+            , _savedRun( savedRun )
             , _world( savedRun.getWorld() )
             , _view( _world )
             , _hud( _world )
         {
+            _dev.attach( _savedRun, _view );
             _processEvents();
             // A continued run starts in the middle of a floor, so there is no event about it.
             playFloorMusic( _world );
@@ -157,6 +166,14 @@ namespace
             fheroes2::Time frameTimer;
 
             while ( true ) {
+                if ( _dev.isOpen() ) {
+                    const DevPanel::Result result = _showDevPanel();
+                    if ( result != DevPanel::Result::CLOSED ) {
+                        return result == DevPanel::Result::NEXT_RUN ? RunResult::NEXT_TEST : RunResult::QUIT;
+                    }
+                    frameTimer.reset();
+                }
+
                 // This call must not draw anything by itself, otherwise some frames would be shown twice and the movement would not be smooth.
                 if ( !le.HandleEvents( false, true ) ) {
                     return RunResult::QUIT;
@@ -203,6 +220,11 @@ namespace
                         continue;
                     }
 
+                    if ( DevPanel::isOpeningKey( key ) && _world.state == RunState::PLAYING ) {
+                        _dev.open();
+                        continue;
+                    }
+
                     if ( key == fheroes2::Key::KEY_F4 ) {
                         toggleFullScreen();
                         frameTimer.reset();
@@ -225,7 +247,7 @@ namespace
                     }
 
                     if ( _isRealTime() && _queuedAction->type == ActionType::MOVE ) {
-                        _strikeTime = realTimeStrikePeriod;
+                        _strikeTime = _getRealTimeStrikePeriod();
                     }
                     _act( *_queuedAction, _world.hero.pos );
                     _queuedAction.reset();
@@ -239,7 +261,7 @@ namespace
                 frameTimer.reset();
 
                 // A hidden or a frozen window must not make everything jump.
-                const double time = std::min( deltaTime, 100.0 );
+                const double time = std::min( deltaTime, 100.0 ) * _dev.getSpeed();
 
                 _updateHero( time );
                 _updateStrikes();
@@ -251,13 +273,21 @@ namespace
                 if ( _world.state != RunState::PLAYING ) {
                     _endingTime += time;
                     if ( _endingTime > endingDuration ) {
-                        return showResults( _world, _report, _unlocked ) ? RunResult::RESTART : RunResult::CHOOSE_HERO;
+                        if ( _world.state == RunState::VICTORY && !showEnding( _world ) ) {
+                            return RunResult::QUIT;
+                        }
+                        const bool isRestart = showResults( _world, _report, _unlocked );
+                        if ( !showDiscoveries( _world ) ) {
+                            return RunResult::QUIT;
+                        }
+                        return isRestart ? RunResult::RESTART : RunResult::CHOOSE_HERO;
                     }
                 }
             }
         }
 
     private:
+        DevPanel & _dev;
         SavedRun & _savedRun;
         World & _world;
         View _view;
@@ -294,9 +324,11 @@ namespace
         // Time until the next attack.
         double _strikeTime{ 0 };
 
-        // Time since the last moment when enemies did something.
+        // The key of a dash was pressed not longer ago than this.
+        double _dashTime{ 0 };
+
+        // Time since the last tick of the clock.
         double _clockTime{ 0 };
-        int32_t _clockGroup{ 0 };
 
         // The hero can get into the given tile, but if he gets into any other one then somebody else has moved him.
         void _act( const Action & action, const Pos target )
@@ -311,11 +343,15 @@ namespace
                 _view.stopHeroMotion();
             }
 
-            if ( _world.state != RunState::PLAYING ) {
+            if ( _world.state != RunState::PLAYING && !_savedRun.isTest() ) {
                 _report = registerRun( _savedRun.getSetup(), _world );
             }
 
             _processEvents();
+
+            if ( _savedRun.isTest() ) {
+                return;
+            }
 
             for ( const FeatInfo * feat : checkFeats( _world, _savedRun.getTracker() ) ) {
                 _hud.announce( *feat );
@@ -348,15 +384,63 @@ namespace
             _hud.addEvents( events );
         }
 
+        // The game stands still while the developer panel is open.
+        DevPanel::Result _showDevPanel()
+        {
+            if ( _isFree ) {
+                _isFree = false;
+                _view.stopHeroMotion();
+            }
+
+            DevPanel::Result result = _dev.update();
+            while ( result == DevPanel::Result::OPEN ) {
+                if ( _dev.isWorldChanged() ) {
+                    _processEvents();
+                }
+                if ( _dev.getClockTime() > 0 ) {
+                    _updateClock( _dev.getClockTime() );
+                }
+                if ( !_dev.drawStage() ) {
+                    _draw( _dev.getPictureTime() );
+                }
+                result = _dev.update();
+            }
+
+            if ( _dev.isWorldChanged() ) {
+                _processEvents();
+            }
+            _press = {};
+            _tapTime = 0;
+            _newStrike = {};
+            _queuedAction.reset();
+            _startClock();
+            return result;
+        }
+
         static bool _isRealTime()
         {
             return getRecords().isRealTime;
         }
 
-        // Enemies think faster on every next floor.
+        // In which part of his tile the hero stands, see ActionType::CLOCK. Shots do not care about tiles.
+        Pos _getHeroShift() const
+        {
+            const fheroes2::PointBase2D<float> place = _view.getHeroPlace();
+            const auto getPart = []( const float value, const int32_t tile ) {
+                const float part = value / HeroMotion::tileSize - static_cast<float>( tile ) - 0.5F;
+                return part < -1.0F / 6 ? -1 : ( part > 1.0F / 6 ? 1 : 0 );
+            };
+            return { getPart( place.x, _world.hero.pos.x ), getPart( place.y, _world.hero.pos.y ) };
+        }
+
+        double _getRealTimeStrikePeriod() const
+        {
+            return realTimeStrikePeriod * 100 / std::max( _world.stats.attackSpeed, 50 );
+        }
+
         double _getTurnDuration() const
         {
-            return 745.0 - 45.0 * _world.depth;
+            return _dev.getTurnDuration() > 0 ? _dev.getTurnDuration() : _world.getTurnDuration();
         }
 
         void _startClock()
@@ -382,15 +466,16 @@ namespace
             }
 
             _clockTime += time;
+            // Artifacts can change it at any moment.
+            _view.setTurnDuration( _getTurnDuration() );
 
             const double period = _getTurnDuration() / clockGroupCount;
             while ( _clockTime >= period && _world.state == RunState::PLAYING ) {
                 _clockTime -= period;
 
-                const int32_t group = _clockGroup;
-                _clockGroup = ( _clockGroup + 1 ) % clockGroupCount;
-                _act( { ActionType::CLOCK, {}, group }, _world.hero.pos );
+                _act( { ActionType::CLOCK, _getHeroShift(), 0 }, _world.hero.pos );
             }
+            _view.setClockTime( _clockTime );
         }
 
         bool _isEnemyNear()
@@ -421,6 +506,11 @@ namespace
             const Pos strike = getStrikeDirection( key );
             if ( strike != Pos{} ) {
                 _newStrike = strike;
+                return;
+            }
+
+            if ( key == fheroes2::Key::KEY_LEFT_SHIFT || key == fheroes2::Key::KEY_RIGHT_SHIFT ) {
+                _dashTime = dashPatience;
                 return;
             }
 
@@ -525,7 +615,7 @@ namespace
         // Shots and long weapons reach enemies that are far away.
         void _strike( const Pos & direction )
         {
-            _strikeTime = _isRealTime() ? realTimeStrikePeriod : strikePeriod;
+            _strikeTime = _isRealTime() ? _getRealTimeStrikePeriod() : strikePeriod;
             _facing = direction;
 
             if ( _isRealTime() ) {
@@ -576,6 +666,7 @@ namespace
             Pos walk = _getWalk();
             _tapTime = std::max( _tapTime - time, 0.0 );
             _strikeTime = std::max( _strikeTime - time, 0.0 );
+            _dashTime = std::max( _dashTime - time, 0.0 );
 
             if ( _world.state != RunState::PLAYING ) {
                 if ( _isFree ) {
@@ -587,6 +678,16 @@ namespace
             if ( _isWaitingForKey ) {
                 _isWaitingForKey = walk != Pos{};
                 walk = {};
+            }
+
+            if ( _dashTime > 0 && _isRealTime() && _world.dashCooldown == 0 && !_world.hero.has( Status::STUN ) && !_world.hero.has( Status::FROZEN )
+                 && !_view.isHeroMoving() ) {
+                const Pos direction = walk != Pos{} ? walk : ( _facing != Pos{} ? _facing : _world.hero.facing );
+                _dashTime = 0;
+                _act( { ActionType::DASH, direction, 0 }, _world.hero.pos );
+                if ( _world.state != RunState::PLAYING ) {
+                    return;
+                }
             }
 
             const bool isNewStrike = _newStrike != Pos{};
@@ -639,7 +740,7 @@ namespace
             double duration = isEnemyNear ? carefulStepDuration : stepDuration;
             if ( _isRealTime() ) {
                 // There are no free steps without turns, so the hero runs instead.
-                duration = realTimeStepDuration / ( _world.stats.freeStepPeriod > 0 ? 1.35 : 1.0 );
+                duration = realTimeStepDuration * 100 / std::max( _world.stats.walkSpeed, 50 );
             }
             _motion.setTopSpeed( HeroMotion::tileSize / static_cast<float>( duration ) );
             _motion.setCareful( isEnemyNear );
@@ -700,11 +801,13 @@ namespace
 
         void _draw( const double deltaTime )
         {
+            _dev.startFrame();
             _view.draw( getFrame(), getCanvasScale(), deltaTime );
             _hud.drawArt( getFrame(), getCanvasScale() );
 
             grabScreen();
             _hud.draw( getCanvas(), deltaTime, _view.getTileAt( LocalEvent::Get().getMouseCursorPos() ) );
+            _dev.draw( getCanvas() );
             mergeCanvas();
         }
     };
@@ -722,7 +825,7 @@ namespace
     // Even a run without an end can have a good result.
     void giveUp( const std::unique_ptr<SavedRun> & savedRun )
     {
-        if ( savedRun && savedRun->getWorld().state == RunState::PLAYING && savedRun->getWorld().run.turns > 0 ) {
+        if ( savedRun && !savedRun->isTest() && savedRun->getWorld().state == RunState::PLAYING && savedRun->getWorld().run.turns > 0 ) {
             registerRun( savedRun->getSetup(), savedRun->getWorld() );
         }
     }
@@ -733,11 +836,16 @@ void Dungeon::play()
     Cursor::Get().SetThemes( Cursor::POINTER );
 
     SavedRun::LoadResult loadResult = SavedRun::LoadResult::NOTHING;
-    std::unique_ptr<SavedRun> savedRun = SavedRun::load( loadResult );
+    std::unique_ptr<SavedRun> savedRun = SavedRun::load( loadResult, getSaveFilePath() );
+    DevPanel dev;
 
     std::string notice;
     if ( loadResult == SavedRun::LoadResult::UNUSABLE ) {
         notice = _( "The saved run belongs to another version of the game." );
+    }
+
+    if ( !showOpening() ) {
+        return;
     }
 
     while ( true ) {
@@ -749,25 +857,38 @@ void Dungeon::play()
             return;
         }
 
-        if ( choice.type != StartType::CONTINUE ) {
+        if ( choice.type == StartType::TEST_RUN ) {
+            // The run of the player stays in its file.
+            savedRun = std::make_unique<SavedRun>( getNewSetup( choice.heroType ), std::string() );
+            dev.open();
+        }
+        else if ( choice.type != StartType::CONTINUE ) {
             giveUp( savedRun );
-            savedRun = std::make_unique<SavedRun>( choice.type == StartType::DAILY_RUN ? dailySetup : getNewSetup( choice.heroType ) );
+            savedRun = std::make_unique<SavedRun>( choice.type == StartType::DAILY_RUN ? dailySetup : getNewSetup( choice.heroType ), getSaveFilePath() );
         }
 
-        RunResult result = Run( *savedRun ).play();
-        while ( result == RunResult::RESTART ) {
-            giveUp( savedRun );
+        RunResult result = Run( *savedRun, dev ).play();
+        while ( result == RunResult::RESTART || result == RunResult::NEXT_TEST ) {
+            if ( result == RunResult::RESTART ) {
+                giveUp( savedRun );
+            }
             // The daily run is always the same.
             const RunSetup setup = savedRun->getSetup();
-            savedRun = std::make_unique<SavedRun>( setup.date != 0 ? setup : getNewSetup( setup.heroType ) );
-            result = Run( *savedRun ).play();
+            const bool isTest = savedRun->isTest() || result == RunResult::NEXT_TEST;
+            const RunSetup nextSetup = setup.date != 0 ? setup : getNewSetup( setup.heroType );
+            savedRun = std::make_unique<SavedRun>( dev.takeNextRun().value_or( nextSetup ), isTest ? std::string() : getSaveFilePath() );
+            result = Run( *savedRun, dev ).play();
         }
 
         if ( result == RunResult::QUIT ) {
             return;
         }
 
-        if ( savedRun->getWorld().state != RunState::PLAYING ) {
+        if ( savedRun->isTest() ) {
+            // The run which the player had before the test.
+            savedRun = SavedRun::load( loadResult, getSaveFilePath() );
+        }
+        else if ( savedRun->getWorld().state != RunState::PLAYING ) {
             savedRun.reset();
         }
     }

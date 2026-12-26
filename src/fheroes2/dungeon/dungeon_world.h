@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -160,7 +161,17 @@ namespace Dungeon
         DUEL,
         CRUMBLING,
         LIBRARY,
-        FORGE
+        FORGE,
+
+        // Take one of the artifacts and something happens.
+        // The artifacts are behind blades which go up and down.
+        BLADES,
+        // The floor falls down behind the hero.
+        COLLAPSE,
+        // Lines of fire cross the closed room.
+        FLAMES,
+        // Enemies come from everywhere until the time is over.
+        SIEGE
     };
 
     struct Room
@@ -179,6 +190,10 @@ namespace Dungeon
         bool isCleared{ false };
         // The number of groups of enemies which are going to appear in this room after the current one is dead.
         int32_t wavesLeft{ 0 };
+        // The trial of the room: turns until its end, its length and a random number for its details.
+        int32_t trialTurns{ 0 };
+        int32_t trialLength{ 0 };
+        int32_t trialSeed{ 0 };
 
         bool contains( const Pos & pos ) const
         {
@@ -336,7 +351,9 @@ namespace Dungeon
         // Everyone on 'tiles' will be hit.
         ATTACK,
         // Something else: summoning, healing and so on.
-        SPECIAL
+        SPECIAL,
+        // Only in the real time. It aims and is going to shoot, the first of 'tiles' shows where. These tiles are not dangerous: the shot itself is, see Shot.
+        AIM
     };
 
     struct Intent
@@ -397,12 +414,19 @@ namespace Dungeon
         bool isAlly{ false };
 
         Trait trait{ Trait::NONE };
+        // It is as strong as the real time needs, see hardenEnemy().
+        bool isHardened{ false };
         // The player has already seen the name of the trait.
         bool isIntroduced{ false };
         // The number of blows which will be stopped by a shield.
         int32_t guard{ 0 };
 
         Intent intent;
+
+        // Only for the real time, in ticks of the clock: the time until its next action, the whole length of this pause and the length of its last step.
+        int32_t delay{ 0 };
+        int32_t delayLength{ 0 };
+        int32_t stepLength{ 0 };
 
         // Free to use by the artificial intelligence of an enemy.
         int32_t timer{ 0 };
@@ -544,6 +568,11 @@ namespace Dungeon
         int32_t goldBonus{ 0 };
         // Enemies do not move after every Nth step of the hero. 0 means never.
         int32_t freeStepPeriod{ 0 };
+        // In percents.
+        int32_t attackSpeed{ 100 };
+        int32_t walkSpeed{ 100 };
+        // How much slower the clock of enemies is, in percents. It works only if they have their own clock.
+        int32_t enemySlowness{ 0 };
         // In turns.
         int32_t abilityCooldown{ 10 };
         int32_t shopDiscount{ 0 };
@@ -566,6 +595,49 @@ namespace Dungeon
         bool isKeg{ false };
         // The previous place of a bomb that moves, otherwise it is outside of the floor.
         Pos from{ -1, -1 };
+    };
+
+    // Shots do not care about tiles, they fly everywhere. One tile is so many units of length.
+    inline constexpr int32_t shotTileSize{ 480 };
+
+    enum class Projectile : uint8_t
+    {
+        ARROW,
+        MAGIC,
+        FIREBALL,
+        ICE,
+        BONE,
+        ROCK,
+        LIGHTNING
+    };
+
+    // Something that flies across the room in the real time and hurts the first foe on its way. Friends of the shooter let it pass.
+    struct Shot
+    {
+        // Unique for the whole run. The world sets it.
+        int32_t id{ 0 };
+        Projectile kind{ Projectile::ARROW };
+        Element element{ Element::PHYSICAL };
+        int32_t sourceId{ 0 };
+        // It belongs to a friend of the hero.
+        bool isFriendly{ false };
+
+        // The middle of the first tile of the floor is { shotTileSize / 2, shotTileSize / 2 }.
+        Pos place;
+        // For every tick of the clock.
+        Pos speed;
+        int32_t damage{ 1 };
+        // Ticks until it falls.
+        int32_t life{ 60 };
+        // Half of its size. The hero himself has a size too.
+        int32_t radius{ 60 };
+
+        Status status{ Status::COUNT };
+        int32_t statusTurns{ 0 };
+        // The number of tiles. A negative value pulls the target to the place where the shot comes from.
+        int32_t push{ 0 };
+        // It breaks into this number of small pieces when it hits a wall.
+        int32_t splinters{ 0 };
     };
 
     struct RunStats
@@ -633,17 +705,6 @@ namespace Dungeon
         VICTORY
     };
 
-    enum class Projectile : uint8_t
-    {
-        ARROW,
-        MAGIC,
-        FIREBALL,
-        ICE,
-        BONE,
-        ROCK,
-        LIGHTNING
-    };
-
     struct Event
     {
         EventType type{ EventType::MESSAGE };
@@ -672,17 +733,20 @@ namespace Dungeon
         ABILITY,
         // Uses the consumable with the index 'value'.
         USE,
-        // The clock of the world, the hero does nothing. Enemies act in groups at different moments, 'value' is the number of the group. The turn ends together with
-        // the last one.
+        // One tick of the clock of the world, the hero does nothing. Every enemy has its own pace, shots fly. The last tick ends the turn. 'direction' tells where
+        // inside of his tile the hero stands: {0, 0} is the middle third of it, {-1, 0} is the left one and so on.
         CLOCK,
         // A blow or a shot that has reached the enemy at 'offset' from the hero. The hero and enemies are not always in the middle of their tiles, so the player hits
         // the one who is visible there.
         STRIKE,
+        // A quick jump over 2 tiles, only in the real time. Nothing hurts the hero at this moment and nobody can stop him.
+        DASH,
 
         COUNT
     };
 
-    inline constexpr int32_t clockGroupCount{ 3 };
+    // The number of ticks in every turn.
+    inline constexpr int32_t clockGroupCount{ 6 };
 
     // The value of the action MOVE. The hero attacks only somebody who stands in his way. Without it he attacks everybody who can be reached in this direction.
     inline constexpr int32_t onlyWalk{ 1 };
@@ -747,7 +811,7 @@ namespace Dungeon
         int32_t sacrificedHealth{ 0 };
         // Damage that does not come from artifacts.
         int32_t bonusDamage{ 0 };
-        // Special rooms which were already in this run: one bit for every RoomType.
+        // Rooms which were already in this run: one bit for every RoomType.
         uint32_t usedRooms{ 0 };
         // The floor where something unusual happens.
         int32_t eventDepth{ 0 };
@@ -760,6 +824,15 @@ namespace Dungeon
 
         std::vector<Actor> enemies;
         std::vector<Bomb> bombs;
+        std::vector<Shot> shots;
+
+        // Everything below is only for the real time.
+        // Enemies have their own clock.
+        bool isRealTime{ false };
+        // Ticks while nobody can hurt the hero: after a wound and during a dash.
+        int32_t safeTicks{ 0 };
+        // Ticks until the next dash.
+        int32_t dashCooldown{ 0 };
 
         RunStats run;
 
@@ -767,6 +840,22 @@ namespace Dungeon
         const std::vector<int32_t> lockedItems;
 
         // ------------------------ Information
+
+        // The length of a turn in the real time. Enemies think faster on every next floor.
+        double getTurnDuration() const
+        {
+            return _getUsualTurnDuration() * 100 / std::max( 100 - stats.enemySlowness, 25 );
+        }
+        // Converts milliseconds into ticks of the clock. The result is never shorter and never 0.
+        int32_t getTicks( const int32_t milliseconds ) const;
+        // The length of the pause between two dashes in ticks.
+        int32_t getDashPeriod() const
+        {
+            return getTicks( 1300 );
+        }
+        // The place of the hero in units of shots and how it changes during a tick.
+        Pos getHeroPlace() const;
+        Pos getHeroSpeed() const;
 
         // The current radius of the hero's light. It depends on the torch.
         int32_t getLightRadius() const;
@@ -814,6 +903,9 @@ namespace Dungeon
         void push( Actor & target, const Pos & direction, const int32_t distance, const int32_t depthOfChain );
         // Returns the first creature on the way. The hero's projectiles ignore allies.
         Actor * findTarget( const Pos & from, const Pos & direction, const int32_t range, const bool isHeroShooting );
+
+        // The direction can have any length. 'speed' is in units per tick, see Shot.
+        void addShot( Shot shot, const Pos & direction, const int32_t speed );
 
         void addFire( const Pos & pos, const int32_t turns );
         void addPoison( const Pos & pos, const int32_t turns );
@@ -867,6 +959,25 @@ namespace Dungeon
         // Recalculates which cells the hero sees.
         void updateVision();
 
+        // ------------------------ Only for test runs, see dungeon_dev.h.
+
+        struct Cheats
+        {
+            // The hero is hurt as usual but he does not lose health.
+            bool isImmortal{ false };
+            // Everybody who is hurt by the hero dies.
+            bool isOneHitKill{ false };
+            // All others stand still.
+            bool areEnemiesFrozen{ false };
+        };
+
+        Cheats cheats;
+
+        // Moves the hero to any floor at once.
+        void goToFloor( const int32_t newDepth );
+        // Must be called after changes which were made not by act().
+        void finishChanges();
+
     private:
         void _enterFloor( const int32_t newDepth );
         void _registerEnemies( const bool isNewFloor );
@@ -877,9 +988,17 @@ namespace Dungeon
         void _collectPickups();
         void _openChest( const Pos & pos );
         void _finishTurn();
-        // Only enemies from the given group act if it is not negative.
-        void _moveEnemies( const int32_t group = -1 );
-        bool _runClock( const int32_t group );
+        // Without artifacts which make the time slower: ticks are counted with it, so shots and pauses of enemies become longer because of them as well.
+        double _getUsualTurnDuration() const
+        {
+            return 745.0 - 45.0 * depth;
+        }
+        void _moveEnemies();
+        bool _runClock( const Pos & heroShift );
+        void _moveShots();
+        // Returns true if the shot has hit somebody or something.
+        bool _moveShot( Shot & shot, const Pos & way );
+        bool _dashHero( const Pos & direction );
         bool _strikeAt( const Pos & direction, const Pos & target );
         void _finishFreeAction( const bool isStep );
         void _applyItemsOnTurn();
@@ -899,11 +1018,21 @@ namespace Dungeon
         std::vector<Actor> _newEnemies;
         int32_t _step{ 0 };
         int32_t _lastActorId{ heroId };
+        int32_t _lastShotId{ 0 };
+        // The number of the next tick in the current turn.
+        int32_t _tick{ 0 };
+        // The last places of the hero, the newest one is the first.
+        std::array<Pos, 4> _heroPlaces{};
         int32_t _heroSteps{ 0 };
         // Steps that were not turns. The torch burns because of them as well.
         int32_t _freeSteps{ 0 };
         // The enemy that was chosen by the player, see ActionType::STRIKE. It is 0 most of the time.
         int32_t _struckId{ 0 };
+        // The same spikes hurt the hero only once while they are up.
+        int32_t _spikesTurn{ -1 };
+        Pos _spikesPos{ -1, -1 };
+        // Faster attacks give an additional attack from time to time if there is no clock. In percents.
+        int32_t _spareTime{ 0 };
         bool _isStairsReached{ false };
         // The hero needs to press the key twice to jump into a chasm.
         Pos _jumpWarning{ -1, -1 };

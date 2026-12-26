@@ -37,6 +37,8 @@ namespace Dungeon
         const char * name{ "" };
         // One short sentence: what it does and how to beat it.
         const char * description{ "" };
+        // The same for the real time, if the enemy fights in another way there.
+        const char * fastDescription{ "" };
 
         int32_t hp{ 1 };
         int32_t damage{ 1 };
@@ -64,6 +66,9 @@ namespace Dungeon
 
     // Creates an enemy which is ready to be placed. Deeper floors make enemies stronger.
     Actor makeEnemy( const int32_t kind, const int32_t depth );
+
+    // The hero strikes several times during one turn in the real time, so enemies need more health to do anything at all.
+    void hardenEnemy( Actor & actor, const int32_t depth );
 
     // Called before an enemy is hurt. Returns the rest of the damage: some enemies can block it. 0 means that nothing happens.
     int32_t absorbDamage( World & world, Actor & target, const Damage & damage );

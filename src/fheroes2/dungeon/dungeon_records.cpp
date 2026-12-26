@@ -106,6 +106,14 @@ namespace
             records.isRealTime = config.IntParams( "real time" ) != 0;
         }
 
+        for ( const std::string & part : StringSplit( config.StrParams( "story" ), ',' ) ) {
+            const std::string id = StringTrim( part );
+            if ( !id.empty() ) {
+                records.story.push_back( id );
+            }
+        }
+        records.isWarlockSilent = config.IntParams( "silent warlock" ) != 0;
+
         return records;
     }
 }
@@ -143,6 +151,14 @@ void Dungeon::saveRecords()
 
     os << std::endl << "# 1: enemies have their own clock, 0: they act only after the hero" << std::endl;
     os << "real time = " << ( records.isRealTime ? 1 : 0 ) << std::endl;
+
+    os << std::endl << "# parts of the story that were told" << std::endl << "story = ";
+    for ( size_t i = 0; i < records.story.size(); ++i ) {
+        os << ( i == 0 ? "" : ", " ) << records.story[i];
+    }
+    os << std::endl;
+    os << std::endl << "# 1: the warlock does not comment on runs" << std::endl;
+    os << "silent warlock = " << ( records.isWarlockSilent ? 1 : 0 ) << std::endl;
 
     // The old file stays complete until the new one is ready.
     const std::string path = getRecordsFilePath();

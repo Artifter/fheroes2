@@ -57,7 +57,7 @@ namespace Dungeon
     void wakeEverybody( World & world, const Pos & chest );
 
     // Must be called when the hero takes an artifact.
-    void startDuel( World & world );
+    void startTrial( World & world );
 
     // Must be called every turn: broken floors, burning kegs, waves and so on.
     void updateHazards( World & world );

@@ -37,17 +37,12 @@ namespace
 
     constexpr std::array<uint8_t, 4> fileMark{ 'D', 'R', 'U', 'N' };
     // Must be changed together with the format of the file. Changes of the rules do not matter: they are found by checksums.
-    constexpr uint8_t formatVersion{ 2 };
+    constexpr uint8_t formatVersion{ 4 };
 
     // Nobody plays that long.
     constexpr size_t maxFileSize{ 16 * 1024 * 1024 };
 
     constexpr size_t checksumSize{ 4 };
-
-    std::string getSaveFilePath()
-    {
-        return getUserFilePath( "fheroes2_dungeon.save" );
-    }
 
     // FNV-1a.
     class Checksum
@@ -214,9 +209,8 @@ namespace
         file.flush();
     }
 
-    void deleteSaveFile()
+    void deleteFile( const std::string & path )
     {
-        const std::string path = getSaveFilePath();
         if ( System::IsFile( path ) ) {
             System::Unlink( path );
         }
@@ -279,6 +273,7 @@ uint32_t Dungeon::getChecksum( World & world )
         checksum.add( room.isEntered );
         checksum.add( room.isCleared );
         checksum.add( room.wavesLeft );
+        checksum.add( room.trialTurns );
     }
 
     for ( const Cell & cell : world.floor.cells ) {
@@ -299,6 +294,11 @@ std::string Dungeon::getUserFilePath( const std::string & name )
     return System::concatPath( System::GetConfigDirectory( "fheroes2" ), name );
 }
 
+std::string Dungeon::getSaveFilePath()
+{
+    return getUserFilePath( "fheroes2_dungeon.save" );
+}
+
 Dungeon::RunSetup Dungeon::getDailySetup()
 {
     const tm today = System::GetTM( std::time( nullptr ) );
@@ -313,10 +313,16 @@ Dungeon::RunSetup Dungeon::getDailySetup()
     return setup;
 }
 
-Dungeon::SavedRun::SavedRun( const RunSetup & setup )
+Dungeon::SavedRun::SavedRun( const RunSetup & setup, std::string path )
     : _setup( setup )
     , _world( std::make_unique<World>( setup.heroType, setup.seed, setup.lockedItems ) )
+    , _path( std::move( path ) )
 {
+    if ( _path.empty() ) {
+        _events = _world->takeEvents();
+        return;
+    }
+
     std::vector<uint8_t> data( fileMark.begin(), fileMark.end() );
     data.push_back( formatVersion );
     data.push_back( static_cast<uint8_t>( setup.heroType ) );
@@ -332,15 +338,14 @@ Dungeon::SavedRun::SavedRun( const RunSetup & setup )
     _events = _world->takeEvents();
 
     // The game works without this file as well, for example if the disk is full.
-    _file.open( getSaveFilePath(), std::ios::binary | std::ios::trunc );
+    _file.open( _path, std::ios::binary | std::ios::trunc );
     writeData( _file, data );
 }
 
-std::unique_ptr<Dungeon::SavedRun> Dungeon::SavedRun::load( LoadResult & result )
+std::unique_ptr<Dungeon::SavedRun> Dungeon::SavedRun::load( LoadResult & result, const std::string & path )
 {
     result = LoadResult::NOTHING;
 
-    const std::string path = getSaveFilePath();
     if ( !System::IsFile( path ) ) {
         return {};
     }
@@ -360,8 +365,9 @@ std::unique_ptr<Dungeon::SavedRun> Dungeon::SavedRun::load( LoadResult & result 
     }
 
     std::unique_ptr<SavedRun> run( new SavedRun() );
+    run->_path = path;
     if ( !run->_replay( data ) ) {
-        deleteSaveFile();
+        deleteFile( path );
         return {};
     }
 
@@ -421,10 +427,10 @@ bool Dungeon::SavedRun::_replay( const std::vector<uint8_t> & data )
     }
 
     if ( validSize == data.size() ) {
-        _file.open( getSaveFilePath(), std::ios::binary | std::ios::app );
+        _file.open( _path, std::ios::binary | std::ios::app );
     }
     else {
-        _file.open( getSaveFilePath(), std::ios::binary | std::ios::trunc );
+        _file.open( _path, std::ios::binary | std::ios::trunc );
         writeData( _file, { data.begin(), std::next( data.begin(), static_cast<ptrdiff_t>( validSize ) ) } );
     }
 
@@ -434,7 +440,9 @@ bool Dungeon::SavedRun::_replay( const std::vector<uint8_t> & data )
 bool Dungeon::SavedRun::act( const Action & action )
 {
     // If the game crashes now, this action will have no checksum.
-    writeData( _file, packAction( action ) );
+    if ( !isTest() ) {
+        writeData( _file, packAction( action ) );
+    }
 
     const bool isDone = _world->act( action );
 
@@ -444,6 +452,10 @@ bool Dungeon::SavedRun::act( const Action & action )
 
     if ( _world->state != RunState::PLAYING ) {
         remove();
+        return isDone;
+    }
+
+    if ( isTest() ) {
         return isDone;
     }
 
@@ -461,5 +473,20 @@ void Dungeon::SavedRun::remove()
     }
 
     _file.close();
-    deleteSaveFile();
+    deleteFile( _path );
+}
+
+void Dungeon::SavedRun::makeTest()
+{
+    if ( _file.is_open() ) {
+        _file.close();
+    }
+    _path.clear();
+}
+
+void Dungeon::SavedRun::collectEvents()
+{
+    std::vector<Event> events = _world->takeEvents();
+    _tracker.update( *_world, events );
+    std::move( events.begin(), events.end(), std::back_inserter( _events ) );
 }

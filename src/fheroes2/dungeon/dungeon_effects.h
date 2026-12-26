@@ -58,8 +58,10 @@ namespace Dungeon
     public:
         void clear();
 
-        // The power of the artifact worked at (x, y). The direction is {0, 0} if there is none. 'isBad' means that the hero was unlucky.
-        void add( const int32_t itemId, const bool isOnHero, const float x, const float y, const float directionX, const float directionY, const bool isBad );
+        // The power of the artifact worked at (x, y). The direction is {0, 0} if there is none. 'isBad' means that the hero was unlucky. The length is the way that
+        // it has already flown, in tiles.
+        void add( const int32_t itemId, const bool isOnHero, const float x, const float y, const float directionX, const float directionY, const bool isBad,
+                  const float length = 1 );
 
         void update( const double deltaTime, const std::vector<OwnedItem> & items, const float heroX, const float heroY, const bool isHeroLookingLeft );
 
@@ -81,6 +83,7 @@ namespace Dungeon
             float y{ 0 };
             float directionX{ 0 };
             float directionY{ 0 };
+            float length{ 1 };
             uint32_t seed{ 0 };
             double time{ 0 };
             double duration{ 500 };

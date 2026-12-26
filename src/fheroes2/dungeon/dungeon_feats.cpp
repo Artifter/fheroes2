@@ -70,8 +70,8 @@ namespace
         addHero( "turn", HeroType::ROGUE, gettext_noop( "Kill 3 enemies in one turn." ) ).isDone
             = []( const World & /* unused */, const RunTracker & tracker ) { return tracker.killsInTurn >= 3; };
 
-        addHero( "artifacts", HeroType::MAGE, gettext_noop( "Carry 12 artifacts." ) ).isDone
-            = []( const World & world, const RunTracker & /* unused */ ) { return world.items.size() >= 12; };
+        addHero( "artifacts", HeroType::MAGE, gettext_noop( "Carry 8 artifacts." ) ).isDone
+            = []( const World & world, const RunTracker & /* unused */ ) { return world.items.size() >= 8; };
 
         addItem( "wall", Artifact::ENDLESS_POUCH_SULFUR, gettext_noop( "Break a cracked wall." ) ).isDone
             = []( const World & /* unused */, const RunTracker & tracker ) { return tracker.isWallBroken; };

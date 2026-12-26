@@ -76,7 +76,9 @@ namespace Dungeon
         QUIT,
         CONTINUE,
         NEW_RUN,
-        DAILY_RUN
+        DAILY_RUN,
+        // Nothing is saved, and the developer panel is open.
+        TEST_RUN
     };
 
     struct StartChoice

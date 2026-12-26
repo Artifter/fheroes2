@@ -51,14 +51,16 @@ namespace Dungeon
 
     // The path to a file next to the settings of the game.
     std::string getUserFilePath( const std::string & name );
+    // The only run of the player.
+    std::string getSaveFilePath();
 
     // A run that cannot be lost. Every action is written to a file at once, together with the checksum of the world after it. The run is continued by repeating all
     // these actions, and checksums show whether the rules of the game are still the same as they were.
     class SavedRun
     {
     public:
-        // Starts a new run. It replaces the one that was saved before.
-        explicit SavedRun( const RunSetup & setup );
+        // Starts a new run. It replaces the one that was saved before in the same file. Nothing is written if there is no path.
+        SavedRun( const RunSetup & setup, std::string path );
 
         SavedRun( const SavedRun & ) = delete;
         SavedRun & operator=( const SavedRun & ) = delete;
@@ -72,7 +74,7 @@ namespace Dungeon
         };
 
         // Returns the run which was not finished, or nullptr. Unusable files are deleted.
-        static std::unique_ptr<SavedRun> load( LoadResult & result );
+        static std::unique_ptr<SavedRun> load( LoadResult & result, const std::string & path );
 
         const RunSetup & getSetup() const
         {
@@ -95,6 +97,18 @@ namespace Dungeon
         // Nobody is going to continue this run.
         void remove();
 
+        // From now on this is a test run: the player is changing the world with the developer panel, so it does not count and is not saved. The file still contains
+        // the run as it was before this moment.
+        void makeTest();
+
+        bool isTest() const
+        {
+            return _path.empty();
+        }
+
+        // Must be called after changes of the world that were made not by act(). They are possible only in test runs.
+        void collectEvents();
+
         // Returns all events since the last call.
         std::vector<Event> takeEvents()
         {
@@ -115,6 +129,7 @@ namespace Dungeon
         std::unique_ptr<World> _world;
         RunTracker _tracker;
         std::vector<Event> _events;
+        std::string _path;
         std::ofstream _file;
     };
 }

@@ -134,6 +134,200 @@ namespace
         world.bombs.push_back( bomb );
     }
 
+    // ---------------------------------------------------------------- Trials: they start when the hero takes an artifact
+
+    // The entrance of the collapsing hall, nothing happens to it.
+    constexpr int32_t entranceSize{ 3 };
+
+    double getTurnSeconds( const World & world )
+    {
+        return ( 745 - 45 * world.depth ) / 1000.0;
+    }
+
+    int32_t getTurns( const World & world, const double seconds )
+    {
+        return static_cast<int32_t>( seconds / getTurnSeconds( world ) + 0.5 );
+    }
+
+    Room * getHeroRoom( World & world )
+    {
+        const int16_t roomId = world.floor.at( world.hero.pos ).room;
+        return roomId < 0 ? nullptr : &world.floor.rooms[static_cast<size_t>( roomId )];
+    }
+
+    void startTimer( World & world, Room & room, const int32_t turns )
+    {
+        room.trialLength = turns;
+        room.trialTurns = turns;
+        room.trialSeed = world.random( 0, 9999 );
+    }
+
+    void closeRoom( World & world, Room & room )
+    {
+        room.isCleared = false;
+        world.setDoors( room, true );
+        addShake( world, world.hero.pos, 8 );
+    }
+
+    void showTimeLeft( World & world, const Room & room )
+    {
+        const auto getSeconds = [&world]( const int32_t turns ) { return static_cast<int32_t>( turns * getTurnSeconds( world ) + 0.5 ); };
+
+        const int32_t seconds = getSeconds( room.trialTurns );
+        const int32_t previous = getSeconds( room.trialTurns + 1 );
+        if ( seconds > 0 && seconds != previous && ( seconds <= 3 || ( seconds + 4 ) / 5 != ( previous + 4 ) / 5 ) ) {
+            world.addFloatingText( world.hero.pos, std::to_string( seconds ) );
+        }
+    }
+
+    // Lines of fire go through the whole room one after another. Every line has a gap.
+    void moveFlames( World & world, const Room & room )
+    {
+        const int32_t time = room.trialLength - room.trialTurns;
+        // New lines come more often at the end and on deeper floors, and the gaps become smaller.
+        const int32_t firstPause = world.depth < 3 ? 7 : ( world.depth < 5 ? 6 : 5 );
+        const int32_t gapSize = world.depth < 3 ? 4 : 3;
+        int32_t start = 0;
+        for ( int32_t line = 0; start <= time; ++line ) {
+            const int32_t age = time - start;
+            start += line < 3 ? firstPause : std::max( firstPause - 1, 3 );
+
+            // From the left, from above, from the right and from below.
+            const int32_t side = ( line + room.trialSeed ) % 4;
+            const bool isColumn = side % 2 == 0;
+            const int32_t way = isColumn ? room.width : room.height;
+            const int32_t length = isColumn ? room.height : room.width;
+            if ( age >= way || start > room.trialLength + 2 ) {
+                continue;
+            }
+
+            const int32_t gap = ( room.trialSeed / 7 + line * 5 + line * line ) % ( length - gapSize + 1 );
+            const int32_t place = side < 2 ? age : way - 1 - age;
+
+            for ( int32_t i = 0; i < length; ++i ) {
+                if ( i >= gap && i < gap + gapSize ) {
+                    continue;
+                }
+
+                const Pos pos = isColumn ? Pos{ room.x + place, room.y + i } : Pos{ room.x + i, room.y + place };
+                if ( world.floor.at( pos ).fire == 0 ) {
+                    world.addFire( pos, 1 );
+                }
+            }
+        }
+    }
+
+    void moveSiege( World & world, const Room & room )
+    {
+        const int32_t time = room.trialLength - room.trialTurns;
+        const auto count = std::count_if( world.enemies.begin(), world.enemies.end(),
+                                          [&room]( const Actor & enemy ) { return enemy.isAlive() && World::isHostile( enemy ) && room.contains( enemy.pos ); } );
+        // The last ones would have no time to fight.
+        if ( time % 3 != 0 || room.trialTurns < 4 || count >= 3 + world.depth ) {
+            return;
+        }
+
+        std::vector<Pos> places;
+        for ( int32_t y = room.y; y < room.y + room.height; ++y ) {
+            for ( int32_t x = room.x; x < room.x + room.width; ++x ) {
+                const Pos pos{ x, y };
+                if ( world.floor.at( pos ).type == TileType::FLOOR && getDistance( pos, world.hero.pos ) >= 4 && world.getActorAt( pos ) == nullptr ) {
+                    places.push_back( pos );
+                }
+            }
+        }
+        if ( places.empty() ) {
+            return;
+        }
+
+        const std::vector<int32_t> group = getRandomGroup( world, 2 + world.depth / 2 );
+        if ( !group.empty() ) {
+            world.spawnEnemy( Rand::GetWithGen( group, world.generator() ), Rand::GetWithGen( places, world.generator() ) );
+        }
+    }
+
+    void endSiege( World & world, const Room & room )
+    {
+        std::vector<int32_t> ids;
+        for ( const Actor & enemy : world.enemies ) {
+            if ( enemy.isAlive() && World::isHostile( enemy ) && room.contains( enemy.pos ) ) {
+                ids.push_back( enemy.id );
+            }
+        }
+
+        for ( const int32_t id : ids ) {
+            Actor * enemy = world.getActorById( id );
+            if ( enemy != nullptr && enemy->isAlive() ) {
+                Damage damage;
+                damage.amount = 999;
+                damage.element = Element::HOLY;
+                damage.depth = maxChainDepth;
+                world.hurt( *enemy, damage );
+            }
+        }
+    }
+
+    // The hall falls down behind the hero, from the pedestals to the entrance.
+    void moveCollapse( World & world, const Room & room )
+    {
+        const bool isHorizontal = room.width > room.height;
+        const int32_t size = isHorizontal ? room.width : room.height;
+        const int32_t brokenSize = ( size - entranceSize ) * ( room.trialLength - room.trialTurns ) / std::max( room.trialLength, 1 );
+
+        for ( int32_t y = room.y; y < room.y + room.height; ++y ) {
+            for ( int32_t x = room.x; x < room.x + room.width; ++x ) {
+                const int32_t place = isHorizontal ? x - room.x : y - room.y;
+                const int32_t distance = room.trialSeed == 0 ? place : size - 1 - place;
+                Cell & cell = world.floor.at( { x, y } );
+                if ( distance < brokenSize && cell.type == TileType::FLOOR ) {
+                    // It cracks now and falls a turn later.
+                    cell.type = TileType::CRUMBLING;
+                    cell.variant = 1;
+                }
+            }
+        }
+
+        if ( ( room.trialLength - room.trialTurns ) % 2 == 0 ) {
+            addShake( world, world.hero.pos, 5 );
+        }
+    }
+
+    void updateTrials( World & world )
+    {
+        for ( Room & room : world.floor.rooms ) {
+            if ( room.trialTurns <= 0 ) {
+                continue;
+            }
+
+            if ( room.type != RoomType::COLLAPSE && !room.contains( world.hero.pos ) ) {
+                // The hero has found another way out.
+                room.trialTurns = 0;
+                continue;
+            }
+
+            --room.trialTurns;
+
+            switch ( room.type ) {
+            case RoomType::FLAMES:
+                moveFlames( world, room );
+                showTimeLeft( world, room );
+                break;
+            case RoomType::SIEGE:
+                moveSiege( world, room );
+                showTimeLeft( world, room );
+                if ( room.trialTurns == 0 ) {
+                    endSiege( world, room );
+                }
+                break;
+            case RoomType::COLLAPSE:
+                moveCollapse( world, room );
+                break;
+            default:
+                break;
+            }
+        }
+    }
+
     constexpr int32_t wavePeriod{ 12 };
 
     // Everybody who stands near water is carried away.
@@ -352,6 +546,16 @@ namespace
         for ( const size_t index : indices ) {
             world.items.erase( world.items.begin() + static_cast<ptrdiff_t>( index ) );
         }
+        // A combination does not work without one of its parts.
+        world.items.erase( std::remove_if( world.items.begin(), world.items.end(),
+                                           [&world]( const OwnedItem & item ) {
+                                               const ItemInfo & info = getItem( item.itemId );
+                                               return info.isCombination() && !std::all_of( info.parents.begin(), info.parents.end(), [&world]( const int32_t part ) {
+                                                          return std::any_of( world.items.begin(), world.items.end(),
+                                                                              [part]( const OwnedItem & other ) { return getItem( other.itemId ).artifactId == part; } );
+                                                      } );
+                                           } ),
+                           world.items.end() );
         world.updateStats();
 
         removeFixture( world, pos );
@@ -490,6 +694,18 @@ namespace Dungeon
         case RoomType::DUEL:
             world.addBanner( _( "Hall of the Champion" ), _( "Take an artifact and the statue comes to life." ), true );
             break;
+        case RoomType::BLADES:
+            world.addBanner( _( "Corridor of blades" ), _( "Run when the blades are down. Only one of the artifacts is yours." ), true );
+            break;
+        case RoomType::COLLAPSE:
+            world.addBanner( _( "Rotten hall" ), _( "Take an artifact and run: the floor will fall down behind you!" ), true );
+            break;
+        case RoomType::FLAMES:
+            world.addBanner( _( "Dance of flames" ), _( "Take an artifact and survive for 20 seconds. Every line of fire has a gap." ), true );
+            break;
+        case RoomType::SIEGE:
+            world.addBanner( _( "Siege" ), _( "Take an artifact and survive for 20 seconds. They will come from everywhere." ), true );
+            break;
         case RoomType::CRUMBLING:
             world.addBanner( _( "Crumbling floor" ), _( "It breaks behind you. Choose your way!" ), false );
             break;
@@ -506,6 +722,10 @@ namespace Dungeon
 
     void announceFloorEvent( World & world )
     {
+        if ( std::any_of( world.floor.rooms.begin(), world.floor.rooms.end(), []( const Room & room ) { return room.type == RoomType::SECRET; } ) ) {
+            world.addMessage( _( "There is a draught: a secret room is behind some cracked wall." ) );
+        }
+
         switch ( world.floor.event ) {
         case FloorEvent::DARKNESS:
             world.addBanner( _( "Darkness" ), _( "Your torch is weak here, but the treasures are better." ), true );
@@ -561,14 +781,45 @@ namespace Dungeon
         dropArtifact( world, chest, Rarity::RARE, 0 );
     }
 
-    void startDuel( World & world )
+    void startTrial( World & world )
     {
-        const int16_t roomId = world.floor.at( world.hero.pos ).room;
-        if ( roomId < 0 || world.floor.rooms[static_cast<size_t>( roomId )].type != RoomType::DUEL ) {
+        Room * heroRoom = getHeroRoom( world );
+        if ( heroRoom == nullptr || heroRoom->trialLength > 0 ) {
             return;
         }
 
-        Room & room = world.floor.rooms[static_cast<size_t>( roomId )];
+        Room & room = *heroRoom;
+        switch ( room.type ) {
+        case RoomType::DUEL:
+            break;
+        case RoomType::BLADES:
+            startTimer( world, room, 1 );
+            for ( Cell & cell : world.floor.cells ) {
+                if ( cell.type == TileType::SPIKES && cell.variant != 0 && cell.room >= 0 && &world.floor.rooms[static_cast<size_t>( cell.room )] == &room ) {
+                    cell.type = TileType::FLOOR;
+                }
+            }
+            world.addMessage( _( "The blades have stopped." ) );
+            return;
+        case RoomType::COLLAPSE: {
+            // The way is about 18 steps long. Without a clock every step is a turn.
+            startTimer( world, room, world.isRealTime ? getTurns( world, 5.2 ) : 26 );
+            const bool isHorizontal = room.width > room.height;
+            // The hero stands at the end which falls down first. 0 is the left or the upper one.
+            room.trialSeed = ( isHorizontal ? ( world.hero.pos.x - room.x ) * 2 < room.width : ( world.hero.pos.y - room.y ) * 2 < room.height ) ? 0 : 1;
+            world.addFloatingText( world.hero.pos, _( "Run!" ) );
+            addShake( world, world.hero.pos, 14 );
+            return;
+        }
+        case RoomType::FLAMES:
+        case RoomType::SIEGE:
+            startTimer( world, room, getTurns( world, 20 ) );
+            closeRoom( world, room );
+            world.addFloatingText( world.hero.pos, _( "Survive!" ) );
+            return;
+        default:
+            return;
+        }
 
         std::vector<Fixture> statues;
         for ( const Fixture & fixture : world.floor.fixtures ) {
@@ -608,7 +859,8 @@ namespace Dungeon
             for ( int32_t x = 0; x < floor.width; ++x ) {
                 const Pos pos{ x, y };
                 Cell & cell = floor.at( pos );
-                if ( cell.type != TileType::CRUMBLING || cell.variant != 1 || world.getActorAt( pos ) != nullptr ) {
+                // New creatures also count.
+                if ( cell.type != TileType::CRUMBLING || cell.variant != 1 || !world.isFree( pos, world.hero ) ) {
                     continue;
                 }
 
@@ -641,6 +893,8 @@ namespace Dungeon
         for ( const Pos & pos : kegs ) {
             igniteKeg( world, pos, 2 );
         }
+
+        updateTrials( world );
 
         updateFloorEvent( world );
     }

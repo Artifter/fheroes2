@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -63,6 +64,8 @@ namespace Dungeon
         Family family{ Family::NONE };
         // It cannot be found. The hero gets it for the artifacts of its family.
         bool isTransformation{ false };
+        // Images of two artifacts. The hero gets this combination when he has both of them, it cannot be found as well.
+        std::array<int32_t, 2> parents{};
         // A shadow of the hero stands at OwnedItem::pos.
         bool hasShadow{ false };
 
@@ -78,6 +81,8 @@ namespace Dungeon
         void ( *onAttack )( World & world, OwnedItem & item, Attack & attack ){ nullptr };
         // After all other items have changed the attack, for those who multiply the damage. The order of items must not be important.
         void ( *onAttackReady )( World & world, OwnedItem & item, Attack & attack ){ nullptr };
+        // After the attack with all its consequences.
+        void ( *onAttackDone )( World & world, OwnedItem & item, const Attack & attack ){ nullptr };
         // The hero (or an effect caused by him) has hurt the target. Check damage.depth to avoid endless chains.
         void ( *onHit )( World & world, OwnedItem & item, Actor & target, const Damage & damage ){ nullptr };
         void ( *onKill )( World & world, OwnedItem & item, const Actor & target, const Damage & damage ){ nullptr };
@@ -89,12 +94,18 @@ namespace Dungeon
         // The hero wants to buy something but some gold is missing. Return true if the item has paid the rest.
         bool ( *onPoor )( World & world, OwnedItem & item, const int32_t missingGold ){ nullptr };
         void ( *onRoomCleared )( World & world, OwnedItem & item ){ nullptr };
+
+        bool isCombination() const
+        {
+            return parents.front() != 0;
+        }
     };
 
     const std::vector<ItemInfo> & getItems();
     const ItemInfo & getItem( const int32_t itemId );
 
     // Returns the ID of a random item that the hero does not have and which is not on the floor. The luck of the hero makes better items more frequent.
+    // Artifacts that suit the others of the hero are found more often.
     int32_t getRandomItem( World & world, const Rarity minRarity = Rarity::COMMON );
 
     int32_t getItemPrice( const int32_t itemId );
@@ -104,4 +115,9 @@ namespace Dungeon
     int32_t countFamily( const World & world, const Family family );
     // Returns 0 if there is nothing for this family.
     int32_t getTransformation( const Family family );
+
+    // Returns the ID of a combination which the hero does not have yet but would get together with this artifact, otherwise 0.
+    int32_t getNextCombination( const World & world, const int32_t itemId );
+    // The other artifact of the combination.
+    int32_t getPartner( const int32_t combinationId, const int32_t itemId );
 }

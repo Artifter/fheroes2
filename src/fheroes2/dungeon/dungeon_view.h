@@ -72,6 +72,9 @@ namespace Dungeon
         // Enemies have their own clock and this is the time between their actions, in milliseconds. Zero means that they act after the hero.
         void setTurnDuration( const double duration );
 
+        // Time since the last tick of the clock, in milliseconds. Shots move smoothly because of it. Must be called for every frame.
+        void setClockTime( const double time );
+
         // Starts all remaining events at once. It is called when the player is faster than the animation. Nothing jumps: creatures continue to move from the place
         // where they are visible now.
         void skip();

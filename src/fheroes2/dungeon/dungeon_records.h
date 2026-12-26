@@ -67,6 +67,10 @@ namespace Dungeon
         std::vector<std::string> feats;
         // Enemies have their own clock, otherwise they act only after the hero.
         bool isRealTime{ true };
+        // Parts of the story which have already been told, see dungeon_story.cpp.
+        std::vector<std::string> story;
+        // The warlock says nothing during runs.
+        bool isWarlockSilent{ false };
 
         const HeroRecord & getHero( const HeroType type ) const
         {

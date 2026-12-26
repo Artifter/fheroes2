@@ -55,6 +55,7 @@ namespace
     //   H  the place of the hero      >  stairs                     B  boss
     //   $  loot which is not easy to reach: nothing important is there
     //   =  crumbling floor            %  cracked wall               K  powder keg
+    //   -  floor without any doors near it
     //   I  idol    C  cage    S  statue    R  scroll    F  melting pot
 
     enum class Taste : uint8_t
@@ -396,6 +397,38 @@ namespace
                        { RoomType::FORGE, ANYWHERE, Taste::ANY, { ".......", ".f...f.", "...F...", ".f...f.", "......." } },
                        { RoomType::FORGE, ANYWHERE, Taste::ANY, { "  ...  ", ".#...#.", "...F...", ".#...#.", "  ...  " } },
 
+                       // ------------------------------------------------ Trials: the hero takes an artifact and something happens
+
+                       // Two steps through the blades, a safe place, and again.
+                       { RoomType::BLADES,
+                         ANYWHERE,
+                         Taste::ANY,
+                         { "....##########", "....11-22-11--", "....11-22-11a-", "....11-22-11a-", "....11-22-11--", "....##########" } },
+                       // Around the corner.
+                       { RoomType::BLADES,
+                         ANYWHERE,
+                         Taste::ANY,
+                         { ".....#--a--a", ".....#------", ".....####11#", ".....####11#", ".....#---22-", ".....2211---", ".....2211---" } },
+                       // Three walls stand in the way back.
+                       { RoomType::COLLAPSE, ANYWHERE, Taste::ANY, { "...---#--------", "...---#------a-", "...---#---#----", "...-------#--a-", "...-------#----" } },
+                       { RoomType::COLLAPSE, ANYWHERE, Taste::ANY, { "...-------#--a-", "...--##---#----", "...--##--------", "...--##---#----", "...-------#--a-" } },
+                       { RoomType::FLAMES,
+                         ANYWHERE,
+                         Taste::ANY,
+                         { "...........", "...........", "...........", "...a...a...", "...........", "...........", "..........." } },
+                       { RoomType::FLAMES,
+                         ANYWHERE,
+                         Taste::ANY,
+                         { ".........", ".........", ".........", "..a...a..", ".........", ".........", ".........", "........." } },
+                       { RoomType::SIEGE,
+                         ANYWHERE,
+                         Taste::ANY,
+                         { "...........", "..#.....#..", "...........", "....a.a....", "...........", "..#.....#..", "..........." } },
+                       { RoomType::SIEGE,
+                         ANYWHERE,
+                         Taste::ANY,
+                         { " ......... ", "...........", "..K.....K..", "....a.a....", "..K.....K..", "...........", " ......... " } },
+
                        { RoomType::SECRET, ANYWHERE, Taste::ANY, { "...", "*.*", "..." } },
                        { RoomType::SECRET, ANYWHERE, Taste::ANY, { "....", ".**." } },
                        { RoomType::SECRET, ANYWHERE, Taste::ANY, { " . ", "...", "***" } } };
@@ -602,40 +635,64 @@ namespace
 
         Plan plan;
         plan.hasBoss = getBossKind( depth ) >= 0;
-        plan.leaves.push_back( RoomType::TREASURE );
-        if ( depth > 1 ) {
-            plan.leaves.push_back( RoomType::SHOP );
+
+        const auto isUsed = [&world]( const RoomType type ) { return ( world.usedRooms & ( 1U << static_cast<uint32_t>( type ) ) ) != 0; };
+
+        // Artifacts are special: there are only two or three of them on every floor for the hero, and he has to do something for them.
+        std::vector<RoomType> trials{ RoomType::ARENA, RoomType::FLAMES, RoomType::SIEGE };
+        if ( depth < 5 ) {
+            // The blades are too fast on the last floors.
+            trials.push_back( RoomType::BLADES );
         }
-
-        std::vector<RoomType> extras{ RoomType::VAULT, RoomType::ALTAR, RoomType::SECRET };
-        Rand::ShuffleWithGen( extras, world.generator() );
-        // Artifacts are special: there are only about three of them on every floor for the hero.
-        const int32_t extraCount = ( depth == 1 || world.chance( 35 ) ) ? 1 : 0;
-        plan.leaves.insert( plan.leaves.end(), extras.begin(), extras.begin() + extraCount );
-
-        // Something special on every floor.
-        std::vector<RoomType> specials{ RoomType::PRISON, RoomType::LIBRARY };
         if ( !plan.hasBoss ) {
             // The hero must not jump over a boss.
-            specials.push_back( RoomType::CRUMBLING );
+            trials.push_back( RoomType::CRUMBLING );
+            trials.push_back( RoomType::COLLAPSE );
         }
         if ( depth > 1 ) {
+            trials.push_back( RoomType::CURSE );
+            trials.push_back( RoomType::DUEL );
+        }
+        trials.erase( std::remove_if( trials.begin(), trials.end(), isUsed ), trials.end() );
+        const RoomType trial = trials.empty() ? RoomType::ARENA : Rand::GetWithGen( trials, world.generator() );
+        if ( trial != RoomType::ARENA ) {
+            plan.leaves.push_back( trial );
+        }
+
+        if ( depth == 1 ) {
+            plan.leaves.push_back( RoomType::TREASURE );
+        }
+        else if ( world.chance( plan.hasBoss ? 75 : 35 ) ) {
+            plan.leaves.push_back( RoomType::SHOP );
+        }
+        else if ( world.chance( 15 ) ) {
+            plan.leaves.push_back( RoomType::TREASURE );
+        }
+
+        // A price, a key or a bomb is needed here. All of them are different.
+        std::vector<RoomType> extras{ RoomType::VAULT, RoomType::ALTAR, RoomType::SECRET };
+        Rand::ShuffleWithGen( extras, world.generator() );
+        std::stable_partition( extras.begin(), extras.end(), [&isUsed]( const RoomType type ) { return !isUsed( type ); } );
+        const bool hasExtra = depth > 1 && depth < floorCount && world.chance( 50 );
+        if ( hasExtra ) {
+            plan.leaves.push_back( extras.front() );
+        }
+
+        // Something without artifacts.
+        std::vector<RoomType> specials{ RoomType::PRISON, RoomType::LIBRARY };
+        if ( depth > 1 ) {
             specials.push_back( RoomType::GAMBLING );
-            specials.push_back( RoomType::CURSE );
-            specials.push_back( RoomType::DUEL );
         }
         if ( std::count_if( world.items.begin(), world.items.end(), []( const OwnedItem & item ) { return getItem( item.itemId ).rarity == Rarity::COMMON; } ) >= 3 ) {
             specials.push_back( RoomType::FORGE );
         }
-        specials.erase( std::remove_if( specials.begin(), specials.end(),
-                                        [&world]( const RoomType type ) { return ( world.usedRooms & ( 1U << static_cast<uint32_t>( type ) ) ) != 0; } ),
-                        specials.end() );
-        Rand::ShuffleWithGen( specials, world.generator() );
-        const size_t specialCount = std::min<size_t>( specials.size(), ( depth > 1 && world.chance( 30 ) ) ? 2 : 1 );
-        plan.leaves.insert( plan.leaves.end(), specials.begin(), specials.begin() + static_cast<ptrdiff_t>( specialCount ) );
+        specials.erase( std::remove_if( specials.begin(), specials.end(), isUsed ), specials.end() );
+        if ( !specials.empty() && ( !hasExtra || world.chance( 50 ) ) ) {
+            plan.leaves.push_back( Rand::GetWithGen( specials, world.generator() ) );
+        }
 
         size_t hubCount = plan.hasBoss ? 4 : 5;
-        if ( extraCount == 0 || world.chance( 40 ) ) {
+        if ( plan.leaves.size() < 3 ) {
             ++hubCount;
         }
 
@@ -643,9 +700,8 @@ namespace
         plan.chainLength = 3;
 
         // The first room after the start is never an arena.
-        plan.hubs[static_cast<size_t>( world.random( 1, static_cast<int32_t>( plan.chainLength ) ) )] = RoomType::ARENA;
-        if ( depth > 2 && !plan.hasBoss && world.chance( 10 ) ) {
-            plan.hubs.back() = RoomType::ARENA;
+        if ( trial == RoomType::ARENA ) {
+            plan.hubs[static_cast<size_t>( world.random( 1, static_cast<int32_t>( plan.chainLength ) ) )] = RoomType::ARENA;
         }
 
         return plan;
@@ -1300,7 +1356,7 @@ namespace
             pickup.healthPrice = healthPrice;
             if ( isForSale ) {
                 // The hero gets more and more gold.
-                pickup.goldPrice = getItemPrice( pickup.itemId ) * _world.depth * 5 / 2;
+                pickup.goldPrice = getItemPrice( pickup.itemId ) * _world.depth * 7 / 2;
             }
 
             _floor.pickups.push_back( pickup );
@@ -1632,9 +1688,9 @@ namespace
                 _addArtifact( pedestals[1], Rarity::LEGENDARY, group, false, 3 );
                 break;
             case RoomType::SHOP: {
-                // The hero can buy only one of the artifacts: a cheap one now or a better one if he has saved enough gold.
+                // The hero can buy as much as he likes but he never has enough gold for everything.
                 for ( const Pos & pos : pedestals ) {
-                    _addArtifact( pos, Rarity::COMMON, group, true, 0 );
+                    _addArtifact( pos, Rarity::COMMON, 0, true, 0 );
                 }
 
                 const std::vector<Pos> goods = _getTiles( roomId, 'c' );
@@ -1675,6 +1731,14 @@ namespace
                 break;
             case RoomType::PRISON:
                 _addPickup( PickupType::KEY, places.front(), 1 );
+                break;
+            case RoomType::BLADES:
+            case RoomType::COLLAPSE:
+            case RoomType::FLAMES:
+            case RoomType::SIEGE:
+                for ( const Pos & pos : _getTiles( roomId, 'a' ) ) {
+                    _addArtifact( pos, Rarity::COMMON, group, false, 0 );
+                }
                 break;
             case RoomType::DUEL:
                 for ( const Pos & pos : _getTiles( roomId, 'a' ) ) {
@@ -1737,8 +1801,11 @@ namespace
             else if ( node.type == RoomType::SECRET ) {
                 hasSecret = true;
                 assert( places.size() >= 2 );
-                _addPickup( PickupType::CHEST, places[0], 1 );
-                for ( size_t i = 1; i < places.size(); ++i ) {
+                // It is worth a bomb: a choice of two good artifacts.
+                for ( size_t i = 0; i < 2; ++i ) {
+                    _addArtifact( places[i], Rarity::RARE, 700, false, 0 );
+                }
+                for ( size_t i = 2; i < places.size(); ++i ) {
                     _addPickup( PickupType::CONSUMABLE, places[i], getConsumable() );
                 }
             }
@@ -1830,7 +1897,7 @@ namespace
         loot.emplace_back( PickupType::HEART, 3 );
         loot.emplace_back( PickupType::OIL, 40 );
 
-        if ( _floor.event == FloorEvent::DARKNESS || _floor.event == FloorEvent::INVASION ) {
+        if ( _floor.event == FloorEvent::DARKNESS ) {
             loot.front().second = 1;
         }
         if ( _floor.event == FloorEvent::DARKNESS ) {
@@ -1985,9 +2052,7 @@ namespace Dungeon
                 Filler( world, layout ).fill();
 
                 for ( const Room & room : world.floor.rooms ) {
-                    if ( room.type > RoomType::BOSS ) {
-                        world.usedRooms |= 1U << static_cast<uint32_t>( room.type );
-                    }
+                    world.usedRooms |= 1U << static_cast<uint32_t>( room.type );
                 }
                 return;
             }

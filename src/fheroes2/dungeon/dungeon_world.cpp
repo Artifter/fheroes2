@@ -22,8 +22,10 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <tuple>
 #include <utility>
 
 #include "dungeon_enemies.h"
@@ -37,11 +39,19 @@ namespace
 {
     using namespace Dungeon;
 
+    // The doors of such rooms are closed until the fight or the trial is over.
+    bool isLockingRoom( const RoomType type )
+    {
+        return type == RoomType::ARENA || type == RoomType::BOSS || type == RoomType::DUEL || type == RoomType::FLAMES || type == RoomType::SIEGE;
+    }
+
     // The hero always sees what is close to burning torches on the walls, even from far away.
     constexpr int32_t maxSightRange{ 14 };
     constexpr int32_t wallTorchLightRadius{ 3 };
 
     constexpr int32_t comboDuration{ 7 };
+    // The hero kills much faster when nobody waits for him.
+    constexpr int32_t realTimeComboDuration{ 5 };
     constexpr int32_t maxConsumables{ 9 };
 
     // How far enemies notice the hero.
@@ -58,6 +68,32 @@ namespace
             return true;
         default:
             return false;
+        }
+    }
+
+    // The middle of a tile in units of shots.
+    Pos getTileCenter( const Pos & pos )
+    {
+        return { pos.x * shotTileSize + shotTileSize / 2, pos.y * shotTileSize + shotTileSize / 2 };
+    }
+
+    Pos getShotTile( const Pos & place )
+    {
+        const auto divide = []( const int32_t value ) { return value >= 0 ? value / shotTileSize : -1; };
+        return { divide( place.x ), divide( place.y ) };
+    }
+
+    // Fear and charm become weaker.
+    void calmDown( Actor & enemy )
+    {
+        for ( const Status status : { Status::FEAR, Status::CHARM } ) {
+            if ( enemy.has( status ) ) {
+                --enemy[status];
+                if ( !enemy.has( status ) ) {
+                    // It was going to do something else.
+                    enemy.intent = {};
+                }
+            }
         }
     }
 
@@ -184,6 +220,27 @@ namespace Dungeon
     }
 
     // ------------------------------------------------------------------------------------------------------------------------------ Information
+
+    int32_t World::getTicks( const int32_t milliseconds ) const
+    {
+        return std::max( 1, static_cast<int32_t>( std::ceil( milliseconds * clockGroupCount / _getUsualTurnDuration() - 0.15 ) ) );
+    }
+
+    Pos World::getHeroPlace() const
+    {
+        return _heroPlaces.front();
+    }
+
+    Pos World::getHeroSpeed() const
+    {
+        constexpr int32_t period{ static_cast<int32_t>( std::tuple_size<decltype( _heroPlaces )>::value ) - 1 };
+        const Pos way = _heroPlaces.front() - _heroPlaces.back();
+        if ( getRange( {}, way ) > shotTileSize * 5 / 2 ) {
+            // It was a jump.
+            return {};
+        }
+        return { way.x / period, way.y / period };
+    }
 
     int32_t World::getLightRadius() const
     {
@@ -583,6 +640,12 @@ namespace Dungeon
             return 0;
         }
 
+        // Flames and poison are slow, they do not need this rule.
+        const bool isSlowDamage = damage.sourceId == 0 && damage.element != Element::PHYSICAL;
+        if ( isHero && isRealTime && !isSlowDamage && safeTicks > 0 ) {
+            return 0;
+        }
+
         Event event;
         event.actorId = target.id;
         event.monsterId = target.monsterId;
@@ -632,8 +695,14 @@ namespace Dungeon
             event.value = damage.amount;
             addEvent( std::move( event ) );
 
-            hero.hp -= damage.amount;
+            hero.hp -= cheats.isImmortal ? 0 : damage.amount;
             run.damageTaken += damage.amount;
+
+            if ( isRealTime && !isSlowDamage ) {
+                // A short time to understand what has happened. The one who was hit loses a half of his combo.
+                safeTicks = getTicks( 700 );
+                combo /= 2;
+            }
 
             if ( hero.hp <= 0 ) {
                 for ( size_t i = 0; i < items.size(); ++i ) {
@@ -649,7 +718,7 @@ namespace Dungeon
             return damage.amount;
         }
 
-        damage.amount = absorbDamage( *this, target, damage );
+        damage.amount = cheats.isOneHitKill && damage.sourceId == heroId ? std::max( damage.amount, target.hp ) : absorbDamage( *this, target, damage );
         if ( damage.amount <= 0 ) {
             target.isAwake = true;
             return 0;
@@ -814,7 +883,7 @@ namespace Dungeon
         if ( !actor.isAlly ) {
             ++run.kills;
             ++combo;
-            comboTurns = comboDuration;
+            comboTurns = isRealTime ? realTimeComboDuration : comboDuration;
             run.bestCombo = std::max( run.bestCombo, combo );
 
             if ( combo >= 2 ) {
@@ -836,7 +905,7 @@ namespace Dungeon
             else if ( actor.isElite ) {
                 // There is always a reward.
                 if ( chance( 12 ) ) {
-                    addPickup( { PickupType::CHEST, actor.pos, 1, 0, 0, 0, 0 } );
+                    addPickup( { PickupType::CHEST, actor.pos, 0, 0, 0, 0, 0 } );
                 }
                 else if ( chance( 50 ) ) {
                     addPickup( { PickupType::HEART, actor.pos, 3, 0, 0, 0, 0 } );
@@ -1103,6 +1172,121 @@ namespace Dungeon
         }
     }
 
+    void World::addShot( Shot shot, const Pos & direction, const int32_t speed )
+    {
+        const double x = direction.x;
+        const double y = direction.y;
+        const double length = std::sqrt( x * x + y * y );
+        if ( length < 1 ) {
+            return;
+        }
+
+        shot.id = ++_lastShotId;
+        shot.speed = { static_cast<int32_t>( std::lround( x * speed / length ) ), static_cast<int32_t>( std::lround( y * speed / length ) ) };
+        shots.push_back( shot );
+    }
+
+    bool World::_moveShot( Shot & shot, const Pos & way )
+    {
+        // The body of the hero is a bit narrower than a tile, so there is a place to slip through.
+        constexpr int32_t heroSize{ 125 };
+
+        shot.place = shot.place + way;
+
+        const Pos tile = getShotTile( shot.place );
+        if ( !floor.isInside( tile ) || isOpaque( tile ) ) {
+            return true;
+        }
+
+        Actor * target = nullptr;
+        if ( !shot.isFriendly && getRange( getHeroPlace(), shot.place ) <= heroSize + shot.radius && safeTicks == 0 && hero.isAlive() ) {
+            target = &hero;
+        }
+        else {
+            Actor * other = getActorAt( tile );
+            if ( other != nullptr && other->id != heroId && isHostile( *other ) == shot.isFriendly
+                 && getRange( getTileCenter( tile ), shot.place ) <= shotTileSize / 3 ) {
+                target = other;
+            }
+        }
+
+        if ( target == nullptr ) {
+            return false;
+        }
+
+        Damage damage;
+        damage.amount = shot.damage;
+        damage.element = shot.element;
+        damage.sourceId = shot.sourceId;
+        damage.direction = getDirection( {}, shot.speed );
+
+        const bool isHurt = hurt( *target, damage ) > 0;
+        if ( !isHurt || !target->isAlive() ) {
+            return true;
+        }
+
+        if ( shot.status != Status::COUNT ) {
+            addStatus( *target, shot.status, shot.statusTurns );
+        }
+
+        const Pos direction = shot.push > 0 ? damage.direction : damage.direction * -1;
+        for ( int32_t i = std::abs( shot.push ); i > 0; --i ) {
+            // There must not be any additional damage.
+            const Pos next = target->pos + direction;
+            if ( isFree( next, *target ) && floor.at( next ).type == TileType::FLOOR ) {
+                push( *target, direction, 1, maxChainDepth );
+            }
+        }
+
+        return true;
+    }
+
+    void World::_moveShots()
+    {
+        nextStep();
+
+        constexpr int32_t partCount{ 3 };
+
+        std::vector<Shot> pieces;
+        for ( Shot & shot : shots ) {
+            bool isOver = --shot.life <= 0;
+            for ( int32_t i = 0; i < partCount && !isOver && state == RunState::PLAYING; ++i ) {
+                const Pos before = shot.place;
+                isOver = _moveShot( shot, { shot.speed.x * ( i + 1 ) / partCount - shot.speed.x * i / partCount,
+                                            shot.speed.y * ( i + 1 ) / partCount - shot.speed.y * i / partCount } );
+                if ( !isOver ) {
+                    continue;
+                }
+
+                const Pos tile = getShotTile( shot.place );
+                if ( shot.splinters > 0 && ( !floor.isInside( tile ) || isOpaque( tile ) ) ) {
+                    shot.place = before;
+                    pieces.push_back( shot );
+                }
+            }
+            if ( isOver ) {
+                shot.life = 0;
+            }
+        }
+
+        shots.erase( std::remove_if( shots.begin(), shots.end(), []( const Shot & shot ) { return shot.life <= 0; } ), shots.end() );
+
+        for ( Shot & piece : pieces ) {
+            const int32_t count = std::min( piece.splinters, static_cast<int32_t>( directions8.size() ) );
+            const Pos speed = piece.speed;
+
+            piece.splinters = 0;
+            piece.push = 0;
+            piece.damage = std::max( 1, piece.damage / 2 );
+            piece.radius = piece.radius * 2 / 3;
+            piece.life = 14;
+            for ( int32_t i = 0; i < count; ++i ) {
+                addShot( piece, directions8[static_cast<size_t>( i ) * directions8.size() / static_cast<size_t>( count )],
+                         std::max( std::abs( speed.x ), std::abs( speed.y ) ) );
+            }
+        }
+    }
+
     void World::addFire( const Pos & pos, const int32_t turns )
     {
         Cell & cell = floor.at( pos );
@@ -1156,6 +1340,10 @@ namespace Dungeon
         Actor actor = makeEnemy( kind, depth );
         actor.isAlly = isAlly;
         actor.isAwake = true;
+        actor.delay = getTicks( 400 );
+        if ( isRealTime && !isAlly ) {
+            hardenEnemy( actor, depth );
+        }
         if ( health > 0 ) {
             actor.hp = health;
             actor.maxHp = health;
@@ -1300,6 +1488,10 @@ namespace Dungeon
                 addItem( transformationId );
             }
         }
+
+        if ( const int32_t combinationId = getNextCombination( *this, itemId ); combinationId > 0 ) {
+            addItem( combinationId );
+        }
     }
 
     bool World::hasItem( const int32_t itemId ) const
@@ -1364,7 +1556,7 @@ namespace Dungeon
             return;
         }
 
-        if ( isGood || chance( 10 + stats.luck ) ) {
+        if ( isGood || chance( 4 + stats.luck / 3 ) ) {
             const int32_t itemId = getRandomItem( *this, isGood && chance( 25 + stats.luck ) ? Rarity::RARE : Rarity::COMMON );
             if ( itemId > 0 ) {
                 addPickup( { PickupType::ARTIFACT, pos, 0, itemId, 0, 0, 0 } );
@@ -1453,7 +1645,7 @@ namespace Dungeon
 
         if ( pickup.type == PickupType::ARTIFACT ) {
             addItem( pickup.itemId );
-            startDuel( *this );
+            startTrial( *this );
             return;
         }
 
@@ -1765,6 +1957,18 @@ namespace Dungeon
                 }
             }
         }
+
+        if ( attack.depth > 0 ) {
+            return;
+        }
+
+        nextStep();
+        for ( size_t i = 0; i < items.size() && state == RunState::PLAYING; ++i ) {
+            const ItemInfo & info = getItem( items[i].itemId );
+            if ( info.onAttackDone != nullptr ) {
+                info.onAttackDone( *this, items[i], attack );
+            }
+        }
     }
 
     bool World::_strikeAt( const Pos & direction, const Pos & target )
@@ -1783,6 +1987,41 @@ namespace Dungeon
     }
 
     // ------------------------------------------------------------------------------------------------------------------------------ Turn
+
+    bool World::_dashHero( const Pos & direction )
+    {
+        if ( !isRealTime || dashCooldown > 0 || direction == Pos{} ) {
+            return false;
+        }
+
+        // Walls and deep water are the only obstacles, so it is possible to escape through a crowd or over a hole in the floor.
+        Pos to = hero.pos;
+        int32_t distance = 0;
+        for ( int32_t i = 1; i <= 3 && distance < 2; ++i ) {
+            const Pos pos = hero.pos + direction * i;
+            const bool isCorner = direction.x != 0 && direction.y != 0 && isOpaque( pos - Pos{ direction.x, 0 } ) && isOpaque( pos - Pos{ 0, direction.y } );
+            const TileType type = isOpaque( pos ) ? TileType::WALL : floor.at( pos ).type;
+            if ( type == TileType::WALL || isCorner || type == TileType::STAIRS || type == TileType::OBJECT
+                 || ( type == TileType::WATER && !stats.isFlying && !hero.isFlying ) ) {
+                break;
+            }
+            if ( isFree( pos, hero ) && ( type != TileType::CHASM || stats.isFlying || hero.isFlying ) ) {
+                to = pos;
+                distance = i;
+            }
+        }
+
+        if ( distance == 0 || !moveActor( hero, to, 1 ) ) {
+            return false;
+        }
+
+        dashCooldown = getDashPeriod();
+        // It is over a moment after the landing.
+        safeTicks = std::max( safeTicks, getTicks( 300 ) );
+        ++_heroSteps;
+        _collectPickups();
+        return true;
+    }
 
     bool World::_moveHero( const Pos & direction, const bool isWalking )
     {
@@ -1804,8 +2043,8 @@ namespace Dungeon
         Actor * ally = getActorAt( target );
         Cell & cell = floor.at( target );
 
-        if ( ally != nullptr && ( isHostile( *ally ) || !isPassable( target, hero ) ) ) {
-            // A ghost inside of a wall cannot be reached.
+        if ( ally != nullptr && ( isHostile( *ally ) || !isPassable( target, hero ) || !isPassable( hero.pos, *ally ) ) ) {
+            // A ghost inside of a wall cannot be reached. Friends without wings do not change places with a hero who flies over a chasm.
             return false;
         }
 
@@ -1996,6 +2235,8 @@ namespace Dungeon
             return true;
         case ActionType::USE:
             return _useConsumable( action.value );
+        case ActionType::DASH:
+            return _dashHero( action.direction );
         case ActionType::ABILITY: {
             if ( abilityCooldown > 0 ) {
                 return false;
@@ -2048,8 +2289,15 @@ namespace Dungeon
         _step = 0;
 
         if ( action.type == ActionType::CLOCK ) {
-            return _runClock( action.value );
+            isRealTime = true;
+            for ( Actor & enemy : enemies ) {
+                if ( !enemy.isAlly ) {
+                    hardenEnemy( enemy, depth );
+                }
+            }
+            return _runClock( action.direction );
         }
+        isRealTime = action.isFree;
 
         const int32_t stepsBefore = _heroSteps;
 
@@ -2076,11 +2324,21 @@ namespace Dungeon
         _applyTile( hero );
         _applyItemsOnTurn();
 
-        const bool isFreeStep = _heroSteps != stepsBefore && stats.freeStepPeriod > 0 && _heroSteps % stats.freeStepPeriod == 0;
+        bool isFreeStep = _heroSteps != stepsBefore && stats.freeStepPeriod > 0 && _heroSteps % stats.freeStepPeriod == 0;
+        if ( action.type == ActionType::MOVE && _heroSteps == stepsBefore ) {
+            _spareTime += stats.attackSpeed - 100;
+            if ( _spareTime >= 100 ) {
+                _spareTime -= 100;
+                isFreeStep = true;
+            }
+        }
 
         if ( state == RunState::PLAYING && !isFreeStep ) {
             _moveEnemies();
         }
+
+        // They could have stayed from the real time.
+        shots.clear();
 
         _finishTurn();
 
@@ -2097,11 +2355,17 @@ namespace Dungeon
         }
     }
 
-    bool World::_runClock( const int32_t group )
+    bool World::_runClock( const Pos & heroShift )
     {
-        assert( group >= 0 && group < clockGroupCount );
+        _tick = ( _tick + 1 ) % clockGroupCount;
+        const bool isLast = _tick == 0;
 
-        const bool isLast = group == clockGroupCount - 1;
+        std::rotate( _heroPlaces.rbegin(), _heroPlaces.rbegin() + 1, _heroPlaces.rend() );
+        _heroPlaces.front() = getTileCenter( hero.pos ) + heroShift * ( shotTileSize / 3 );
+
+        safeTicks = std::max( safeTicks - 1, 0 );
+        dashCooldown = std::max( dashCooldown - 1, 0 );
+
         // Blades go up at the end of the turn and must hurt at the same moment.
         const bool isOnBlades = floor.at( hero.pos ).type == TileType::SPIKES && floor.at( hero.pos ).variant != 0;
         if ( isLast ) {
@@ -2112,7 +2376,10 @@ namespace Dungeon
         }
 
         if ( state == RunState::PLAYING ) {
-            _moveEnemies( group );
+            _moveShots();
+        }
+        if ( state == RunState::PLAYING ) {
+            _moveEnemies();
         }
 
         if ( isLast ) {
@@ -2162,7 +2429,7 @@ namespace Dungeon
         updateVision();
     }
 
-    void World::_moveEnemies( const int32_t group )
+    void World::_moveEnemies()
     {
         nextStep();
 
@@ -2172,7 +2439,10 @@ namespace Dungeon
         // New enemies are added to another list, so the references are valid.
         for ( size_t i = 0; i < enemies.size() && state == RunState::PLAYING; ++i ) {
             Actor & enemy = enemies[i];
-            if ( !enemy.isAlive() || ( group >= 0 && enemy.id % clockGroupCount != group ) ) {
+            if ( !enemy.isAlive() || cheats.areEnemiesFrozen ) {
+                continue;
+            }
+            if ( isRealTime && enemy.isAwake && !enemy.has( Status::STUN ) && !enemy.has( Status::FROZEN ) && --enemy.delay > 0 ) {
                 continue;
             }
 
@@ -2190,7 +2460,12 @@ namespace Dungeon
             }
 
             if ( enemy.has( Status::STUN ) || enemy.has( Status::FROZEN ) ) {
+                enemy.delay = 1;
                 for ( const Status status : { Status::STUN, Status::FROZEN } ) {
+                    if ( isRealTime && _tick != 0 ) {
+                        // It is measured in turns.
+                        break;
+                    }
                     if ( enemy.has( status ) ) {
                         --enemy[status];
                     }
@@ -2206,17 +2481,17 @@ namespace Dungeon
                 info.act( *this, enemy );
             }
 
-            for ( const Status status : { Status::FEAR, Status::CHARM } ) {
-                if ( enemy.has( status ) ) {
-                    --enemy[status];
-                    if ( !enemy.has( status ) ) {
-                        // It was going to do something else.
-                        enemy.intent = {};
-                    }
-                }
+            if ( !isRealTime ) {
+                calmDown( enemy );
             }
 
             lastStep = std::max( lastStep, _step );
+        }
+
+        if ( isRealTime && _tick == 0 ) {
+            for ( Actor & enemy : enemies ) {
+                calmDown( enemy );
+            }
         }
 
         _step = lastStep;
@@ -2270,7 +2545,13 @@ namespace Dungeon
             floor.at( actor.pos ).variant = 1;
         }
 
-        if ( areSpikesUp( actor.pos ) ) {
+        const bool isHero = actor.id == heroId;
+        if ( areSpikesUp( actor.pos ) && !( isHero && _spikesTurn == run.turns && _spikesPos == actor.pos ) ) {
+            if ( isHero ) {
+                _spikesTurn = run.turns;
+                _spikesPos = actor.pos;
+            }
+
             Damage damage;
             damage.amount = depth <= 4 ? 1 : 2;
             damage.depth = 2;
@@ -2342,8 +2623,12 @@ namespace Dungeon
                 makeElite( enemy );
             }
 
+            // Everybody begins at a different moment.
+            enemy.delay = random( 1, clockGroupCount );
+
             if ( !isNewFloor ) {
                 enemy.isAwake = true;
+                enemy.delay += getTicks( 400 );
 
                 Event event;
                 event.type = EventType::SPAWN;
@@ -2368,13 +2653,16 @@ namespace Dungeon
                 Actor * actor = getActorAt( pos );
                 if ( actor != nullptr && actor->id != heroId ) {
                     // Nobody should be stuck in the bars.
-                    for ( const Pos & direction : directions8 ) {
-                        const Pos place = pos + direction;
-                        if ( room.contains( place ) && isFree( place, *actor ) ) {
-                            moveActor( *actor, place, 2 );
-                            break;
+                    Pos best = pos;
+                    for ( int32_t y = room.y; y < room.y + room.height; ++y ) {
+                        for ( int32_t x = room.x; x < room.x + room.width; ++x ) {
+                            const Pos place{ x, y };
+                            if ( isFree( place, *actor ) && ( best == pos || getDistance( pos, place ) < getDistance( pos, best ) ) ) {
+                                best = place;
+                            }
                         }
                     }
+                    moveActor( *actor, best, 2 );
                 }
 
                 cell.type = TileType::CLOSED_BARS;
@@ -2400,7 +2688,8 @@ namespace Dungeon
         for ( Room & room : floor.rooms ) {
             const bool isLocked
                 = std::any_of( room.doors.begin(), room.doors.end(), [this]( const Pos & pos ) { return floor.at( pos ).type == TileType::CLOSED_BARS; } );
-            if ( isLocked && !room.isCleared && !room.contains( hero.pos ) ) {
+            // The neighbours have the same doors, but they did not close them.
+            if ( isLocked && isLockingRoom( room.type ) && room.isEntered && !room.isCleared && !room.contains( hero.pos ) ) {
                 // The hero has slipped out somehow. The way must not stay closed forever.
                 setDoors( room, false );
                 room.isEntered = false;
@@ -2417,7 +2706,7 @@ namespace Dungeon
             return;
         }
 
-        const bool isLocking = room.type == RoomType::ARENA || room.type == RoomType::BOSS || room.type == RoomType::DUEL;
+        const bool isLocking = isLockingRoom( room.type );
 
         if ( !room.isEntered ) {
             room.isEntered = true;
@@ -2453,7 +2742,7 @@ namespace Dungeon
             return enemy.isAlive() && isHostile( enemy ) && ( room.contains( enemy.pos ) || ( !isLocking && enemy.isAwake && getRange( enemy.pos, hero.pos ) <= 6 ) );
         } );
 
-        if ( isSomebodyLeft ) {
+        if ( isSomebodyLeft || room.trialTurns > 0 ) {
             return;
         }
 
@@ -2481,10 +2770,30 @@ namespace Dungeon
         event.flag = isLocking;
         addEvent( std::move( event ) );
 
+        // The hero can take only one of the trophies.
+        const auto addTrophies = [this, &center]( const int32_t count, const Rarity rarity ) {
+            constexpr int32_t trophyGroup{ 1000 };
+            for ( int32_t i = 0; i < count; ++i ) {
+                Pos place{ center.x + i * 2 - ( count - 1 ), center.y + 1 };
+                if ( place == hero.pos ) {
+                    // It must not appear under the hero: he would take it without a choice.
+                    place.y += getActorAt( place + Pos{ 0, 1 } ) == nullptr && isFree( place + Pos{ 0, 1 }, hero ) ? 1 : -1;
+                }
+
+                const int32_t itemId = getRandomItem( *this, rarity );
+                if ( itemId > 0 ) {
+                    addPickup( { PickupType::ARTIFACT, place, 0, itemId, 0, 0, trophyGroup } );
+                }
+            }
+        };
+
         if ( room.type == RoomType::ARENA ) {
-            // The reward appears close to the hero but not under him.
-            const Pos place = getRange( hero.pos, center ) <= 1 ? hero.pos + hero.facing * 2 : center;
-            addPickup( { PickupType::CHEST, room.contains( place ) && !isOpaque( place ) ? place : hero.pos, 1, 0, 0, 0, 0 } );
+            addTrophies( 2, Rarity::COMMON );
+        }
+        else if ( room.type == RoomType::FLAMES || room.type == RoomType::SIEGE ) {
+            // Something for the wounds.
+            const Pos place = isFree( center, hero ) ? center : hero.pos;
+            addPickup( { PickupType::HEART, place, 3, 0, 0, 0, 0 } );
         }
         else if ( room.type == RoomType::BOSS ) {
             if ( depth >= floorCount ) {
@@ -2497,14 +2806,7 @@ namespace Dungeon
                 return;
             }
 
-            // The hero can take only one of the trophies.
-            constexpr int32_t trophyGroup{ 1000 };
-            for ( const int32_t shift : { -1, 1 } ) {
-                const int32_t itemId = getRandomItem( *this, Rarity::RARE );
-                if ( itemId > 0 ) {
-                    addPickup( { PickupType::ARTIFACT, { center.x + shift, center.y + 1 }, 0, itemId, 0, 0, trophyGroup } );
-                }
-            }
+            addTrophies( 3, Rarity::RARE );
 
             if ( floor.at( floor.stairs ).type != TileType::STAIRS ) {
                 Pos place = floor.isInside( floor.stairs ) && room.contains( floor.stairs ) && !isOpaque( floor.stairs ) ? floor.stairs : center;
@@ -2583,6 +2885,18 @@ namespace Dungeon
         updateVision();
     }
 
+    void World::goToFloor( const int32_t newDepth )
+    {
+        _fallDamage = 0;
+        _enterFloor( std::clamp( newDepth, 1, floorCount ) );
+    }
+
+    void World::finishChanges()
+    {
+        _removeDead();
+        updateVision();
+    }
+
     void World::_enterFloor( const int32_t newDepth )
     {
         assert( newDepth >= 1 && newDepth <= floorCount );
@@ -2603,6 +2917,7 @@ namespace Dungeon
         enemies.clear();
         _newEnemies.clear();
         bombs.clear();
+        shots.clear();
         hero.statuses = {};
 
         // The generator offers artifacts which the hero does not have, so his state must be correct already.
@@ -2613,6 +2928,7 @@ namespace Dungeon
         assert( floor.cells.size() == static_cast<size_t>( floor.width ) * floor.height );
 
         hero.pos = floor.start;
+        _heroPlaces.fill( getTileCenter( hero.pos ) );
         _registerEnemies( true );
 
         // Friends follow the hero.
