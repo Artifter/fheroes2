@@ -2698,7 +2698,8 @@ PauseResult Dungeon::showPause( const World & world )
             y += lineHeight + 1;
         }
 
-        const std::array<std::pair<const char *, const char *>, 6> controls{ { { "WASD", _( "move and attack" ) },
+        const std::array<std::pair<const char *, const char *>, 7> controls{ { { "WASD", _( "walk" ) },
+                                                                               { _( "Arrows" ), _( "attack" ) },
                                                                                { _( "Space" ), _( "ability" ) },
                                                                                { "1", _( "drink mercury" ) },
                                                                                { "2", _( "drop a bomb" ) },

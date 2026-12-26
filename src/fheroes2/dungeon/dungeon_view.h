@@ -34,8 +34,10 @@ namespace fheroes2
 
 namespace Dungeon
 {
-    // Time of one step in milliseconds. While the player holds a key a new step starts exactly when the previous one ends, so the movement never stops.
+    // Time that it takes to go from one tile to another, in milliseconds.
     inline constexpr double stepDuration{ 150 };
+    // The same while somebody dangerous is near: every step is a turn for enemies as well.
+    inline constexpr double carefulStepDuration{ 210 };
 
     // Draws the floor, creatures, light and all effects. It never changes the world.
     //
@@ -64,9 +66,17 @@ namespace Dungeon
         // where they are visible now.
         void skip();
 
-        // The player holds a key, so the hero makes one more step after this time in milliseconds. His speed is chosen in such a way that he does not stop between
-        // steps. A negative value means that the hero stops after the current step.
-        void setNextStepTime( const double time );
+        // The hero moves freely, his place is known by somebody else. It is in pixels of the floor, the speed is in pixels per millisecond. This must be called for
+        // every frame. Events about his usual steps are ignored since the first call.
+        void setHeroMotion( const float x, const float y, const float speedX, const float speedY );
+        // The hero goes to the middle of tiles again, like all others do.
+        void stopHeroMotion();
+        // Returns true if the hero is being moved by an event, for example by a jump. He cannot be controlled at this time.
+        bool isHeroMoving() const;
+        fheroes2::PointBase2D<float> getHeroPlace() const;
+
+        // The hero waves his weapon but there is nobody to hit.
+        void waveWeapon( const Pos & direction );
 
         // Draws the whole screen in its real resolution. The output is a single layer image. The time is in milliseconds since the last call.
         void draw( fheroes2::Image & output, const int32_t scale, const double deltaTime );

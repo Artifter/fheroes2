@@ -644,6 +644,9 @@ namespace Dungeon
         USE
     };
 
+    // The value of the action MOVE. The hero attacks only somebody who stands in his way. Without it he attacks everybody who can be reached in this direction.
+    inline constexpr int32_t onlyWalk{ 1 };
+
     struct Action
     {
         ActionType type{ ActionType::WAIT };
@@ -817,7 +820,7 @@ namespace Dungeon
         void _registerEnemies( const bool isNewFloor );
         void _breakWall( const Pos & pos );
         bool _performHeroAction( const Action & action );
-        bool _moveHero( const Pos & direction );
+        bool _moveHero( const Pos & direction, const bool isWalking );
         bool _useConsumable( const int32_t index );
         void _collectPickups();
         void _openChest( const Pos & pos );
