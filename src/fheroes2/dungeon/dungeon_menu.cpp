@@ -24,11 +24,14 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <random>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "audio.h"
 #include "audio_manager.h"
@@ -2711,8 +2714,8 @@ PauseResult Dungeon::showPause( const World & world )
             if ( y + 14 > sideArea.y + sideArea.height ) {
                 break;
             }
-            drawKeyName( canvas, control.first, x + 20, y );
-            drawText( canvas, control.second, textFont, x + 48, isBigCanvas( canvas ) ? y - 1 : y + 2 );
+            drawKeyName( canvas, control.first, x + 23, y );
+            drawText( canvas, control.second, textFont, x + 53, isBigCanvas( canvas ) ? y - 1 : y + 2 );
             y += controlHeight;
         }
 
@@ -2895,13 +2898,36 @@ bool Dungeon::showResults( const World & world, const RunReport & report )
 
 namespace
 {
-    // Many things happen at once in this game. The same sound is not repeated within a short time, otherwise it becomes just a loud noise.
-    void playSound( const int sound )
+    // Louder sounds take the place of others if there are too many of them.
+    enum class Importance : uint8_t
+    {
+        USUAL,
+        // Something that the hero does or gets.
+        HERO,
+        // It must be always heard.
+        GREAT
+    };
+
+    struct Voice
+    {
+        int channel{ -1 };
+        Importance importance{ Importance::USUAL };
+        uint64_t startTime{ 0 };
+    };
+
+    // Many things happen at once in this game. The same sound is not repeated within a short time and the number of sounds is limited, otherwise it is just a loud
+    // noise. Sounds come from the place where something happens.
+    void playSound( const int sound, const Importance importance, const Pos & place, const World & world )
     {
         static const fheroes2::Time timer;
         static std::map<int, uint64_t> lastTimes;
-        // The number of different sounds that can start together is also limited: nobody can distinguish more of them.
-        static std::array<uint64_t, 5> startTimes{};
+        static std::vector<Voice> voices;
+
+        constexpr size_t maxVoices{ 7 };
+        constexpr uint64_t shortestPause{ 60 };
+        // Nobody can distinguish sounds that start together.
+        constexpr uint64_t startPeriod{ 90 };
+        constexpr ptrdiff_t maxUsualStarts{ 3 };
 
         if ( sound == M82::UNKNOWN ) {
             return;
@@ -2909,18 +2935,53 @@ namespace
 
         const uint64_t now = timer.getMs() + 1000;
         uint64_t & last = lastTimes[sound];
-        if ( now < last + 60 ) {
+        if ( now < last + shortestPause ) {
             return;
         }
 
-        const auto oldest = std::min_element( startTimes.begin(), startTimes.end() );
-        if ( now < *oldest + 120 ) {
+        voices.erase( std::remove_if( voices.begin(), voices.end(), []( const Voice & voice ) { return !Mixer::isPlaying( voice.channel ); } ), voices.end() );
+
+        if ( importance == Importance::USUAL
+             && std::count_if( voices.begin(), voices.end(), [now]( const Voice & voice ) { return now < voice.startTime + startPeriod; } ) >= maxUsualStarts ) {
             return;
         }
 
-        *oldest = now;
+        if ( voices.size() >= maxVoices ) {
+            const auto weakest = std::min_element( voices.begin(), voices.end(), []( const Voice & left, const Voice & right ) {
+                return left.importance != right.importance ? left.importance < right.importance : left.startTime < right.startTime;
+            } );
+            if ( weakest->importance > importance ) {
+                return;
+            }
+            Mixer::Stop( weakest->channel );
+            voices.erase( weakest );
+        }
+
+        const int channel = AudioManager::PlaySound( sound );
+        if ( channel < 0 ) {
+            return;
+        }
         last = now;
-        AudioManager::PlaySound( sound );
+        voices.push_back( { channel, importance, now } );
+
+        if ( importance == Importance::GREAT ) {
+            return;
+        }
+
+        // The same sound is never exactly the same.
+        static std::minstd_rand generator;
+        int32_t quietness = static_cast<int32_t>( generator() % 20 ) + ( importance == Importance::USUAL ? 25 : 0 );
+
+        const Pos way = place - world.hero.pos;
+        const float distance = std::hypot( static_cast<float>( way.x ), static_cast<float>( way.y ) );
+        quietness += std::min( static_cast<int32_t>( distance * 11 ), 130 );
+        if ( !world.floor.at( place ).isVisible ) {
+            quietness += 45;
+        }
+
+        // 0 is in front of the listener, 90 is on the right side.
+        const int32_t angle = std::clamp( way.x * 11, -75, 75 );
+        Mixer::setPosition( channel, static_cast<int16_t>( angle < 0 ? angle + 360 : angle ), static_cast<uint8_t>( std::min( quietness, 215 ) ) );
     }
 
     const fheroes2::MonsterSound * getSounds( const Event & event, const World & world )
@@ -2941,6 +3002,28 @@ namespace
         }
 
         return &fheroes2::getMonsterData( monsterId ).sounds;
+    }
+
+    int getAbilitySound( const HeroType type )
+    {
+        switch ( type ) {
+        case HeroType::PIKEMAN:
+            return M82::BLOODLUS;
+        case HeroType::WOLF:
+            return M82::WOLFWNCE;
+        case HeroType::ELF:
+            return M82::ARCHSHOT;
+        case HeroType::VAMPIRE:
+            return M82::VAMPEXT1;
+        case HeroType::ROGUE:
+            return M82::MIRRORIM;
+        case HeroType::MAGE:
+            return M82::TELPTIN;
+        default:
+            break;
+        }
+
+        return M82::UNKNOWN;
     }
 
     int getExplosionSound( const Element element )
@@ -2992,42 +3075,47 @@ void Dungeon::playEventSound( const Event & event, const World & world )
 {
     const fheroes2::MonsterSound * sounds = getSounds( event, world );
 
+    const Importance usual = event.actorId == heroId ? Importance::HERO : Importance::USUAL;
+    const Pos place = event.to == Pos{} ? world.hero.pos : event.to;
+    const auto play = [&usual, &place, &world]( const int sound ) { playSound( sound, usual, place, world ); };
+    const auto playGreat = [&place, &world]( const int sound ) { playSound( sound, Importance::GREAT, place, world ); };
+
     switch ( event.type ) {
     case EventType::MOVE:
         if ( event.value == 3 ) {
-            playSound( M82::TELPTOUT );
+            play( M82::TELPTOUT );
         }
         else if ( event.value == 1 && sounds != nullptr ) {
-            playSound( sounds->movement );
+            play( sounds->movement );
         }
         break;
     case EventType::ATTACK:
         if ( sounds != nullptr ) {
-            playSound( sounds->meleeAttack );
+            play( sounds->meleeAttack );
         }
         break;
     case EventType::PROJECTILE:
         switch ( static_cast<Projectile>( event.value ) ) {
         case Projectile::ARROW:
-            playSound( M82::ELF_SHOT );
+            play( M82::ELF_SHOT );
             break;
         case Projectile::MAGIC:
-            playSound( M82::MAGESHOT );
+            play( M82::MAGESHOT );
             break;
         case Projectile::FIREBALL:
-            playSound( M82::DRGNATTK );
+            play( M82::DRGNATTK );
             break;
         case Projectile::ICE:
-            playSound( M82::COLDRAY );
+            play( M82::COLDRAY );
             break;
         case Projectile::BONE:
-            playSound( M82::LICHSHOT );
+            play( M82::LICHSHOT );
             break;
         case Projectile::ROCK:
-            playSound( M82::HALFSHOT );
+            play( M82::HALFSHOT );
             break;
         case Projectile::LIGHTNING:
-            playSound( M82::TITNSHOT );
+            play( M82::TITNSHOT );
             break;
         default:
             break;
@@ -3035,102 +3123,113 @@ void Dungeon::playEventSound( const Event & event, const World & world )
         break;
     case EventType::HIT:
         if ( event.value > 0 && sounds != nullptr ) {
-            playSound( sounds->wince );
+            play( sounds->wince );
         }
         break;
     case EventType::DEATH:
         if ( sounds != nullptr ) {
-            playSound( sounds->death );
+            if ( event.flag ) {
+                // The last moment of a boss.
+                playGreat( M82::MNRDEATH );
+                playGreat( sounds->death );
+            }
+            else {
+                play( sounds->death );
+            }
         }
         break;
     case EventType::HEAL:
         if ( event.actorId == heroId ) {
-            playSound( M82::CURE );
+            play( M82::CURE );
         }
         break;
     case EventType::EXPLOSION:
-        playSound( getExplosionSound( event.element ) );
+        play( getExplosionSound( event.element ) );
         break;
     case EventType::LIGHTNING:
-        playSound( M82::CHAINLTE );
+        play( M82::CHAINLTE );
         break;
     case EventType::STATUS:
         switch ( static_cast<Status>( event.value ) ) {
         case Status::STUN:
-            playSound( M82::PARALIZE );
+            play( M82::PARALIZE );
             break;
         case Status::FROZEN:
-            playSound( M82::COLDRAY );
+            play( M82::COLDRAY );
             break;
         case Status::CHARM:
-            playSound( M82::HYPNOTIZ );
+            play( M82::HYPNOTIZ );
             break;
         case Status::FEAR:
         case Status::MARK:
-            playSound( M82::CURSE );
+            play( M82::CURSE );
             break;
         default:
             break;
         }
         break;
     case EventType::SPAWN:
-        playSound( M82::SUMNELM );
+        play( M82::SUMNELM );
         break;
     case EventType::PICKUP:
         switch ( static_cast<PickupType>( event.value ) ) {
         case PickupType::GOLD:
-            playSound( M82::PICKUP02 );
+            // Coins do not sound like a machine.
+            play( world.gold % 3 == 0 ? M82::PICKUP02 : ( world.gold % 3 == 1 ? M82::PICKUP03 : M82::PICKUP06 ) );
             break;
         case PickupType::HEART:
-            playSound( M82::GOODMRLE );
+            play( M82::GOODMRLE );
             break;
         case PickupType::OIL:
-            playSound( M82::PICKUP05 );
+            play( M82::PICKUP05 );
             break;
         case PickupType::KEY:
-            playSound( M82::PICKUP04 );
+            play( M82::PICKUP04 );
             break;
         case PickupType::CHEST:
-            playSound( M82::TREASURE );
+            play( M82::TREASURE );
             break;
         case PickupType::ARTIFACT:
-            playSound( M82::EXPERNCE );
+            playGreat( M82::EXPERNCE );
             break;
         case PickupType::CONSUMABLE:
-            playSound( M82::PICKUP01 );
+            play( M82::PICKUP01 );
             break;
         default:
             break;
         }
         break;
     case EventType::DOORS:
-        playSound( M82::DRAWBRG );
+        play( M82::DRAWBRG );
         break;
     case EventType::BANNER:
-        playSound( event.flag ? M82::BADLUCK : M82::GOODLUCK );
+        playGreat( event.flag ? M82::BADLUCK : M82::GOODLUCK );
         break;
     case EventType::WALL_BROKEN:
         // Only a piece of the floor is not so loud.
-        playSound( event.flag ? M82::DIGSOUND : M82::CATSND02 );
+        play( event.flag ? M82::DIGSOUND : M82::CATSND02 );
+        break;
+    case EventType::ABILITY:
+        play( getAbilitySound( world.heroType ) );
         break;
     case EventType::ROOM_CLEARED:
-        playSound( M82::GOODLUCK );
+        playGreat( M82::GOODLUCK );
         break;
     case EventType::TORCH:
-        playSound( event.flag ? M82::FIREBALL : M82::BADLUCK );
+        play( event.flag ? M82::FIREBALL : M82::BADLUCK );
         break;
     case EventType::BOSS_APPEARED:
-        playSound( M82::PREBATTL );
+        playGreat( M82::PREBATTL );
         playMusic( world, true );
         break;
     case EventType::SHAKE:
-        playSound( M82::ERTHQUAK );
+        play( M82::ERTHQUAK );
         break;
     case EventType::NEW_FLOOR:
-        playSound( M82::DIGSOUND );
+        play( M82::DIGSOUND );
         break;
     case EventType::HERO_DIED:
-        playSound( M82::BADMRLE );
+        playGreat( M82::BADMRLE );
         break;
     default:
         break;
