@@ -40,6 +40,7 @@ namespace
     // Every enemy has one simple pattern which can be learned. The common rules are:
     // - an enemy does what it has announced, then it announces the next action. So there is always one turn to step away;
     // - an enemy which has missed loses its balance and needs more time to recover: dodging is rewarded;
+    // - below the crypt nobody rests after coming close, and most of the enemies of the last floors do not rest after a step at all;
     // - attacks hit everyone on the tiles, other enemies included;
     // - the hero always has a place to go. If there is none then only one weak enemy dares to attack and only every second turn.
     enum EnemyKind : int32_t
@@ -3169,6 +3170,11 @@ namespace
 
             if ( move == Move::EXHAUST ) {
                 finish();
+                if ( previous.type != IntentType::ATTACK ) {
+                    // The big attack was not possible, so there is no reason to be tired.
+                    continue;
+                }
+
                 exhaust( world, self, 3, _( "Exhausted!" ) );
                 return;
             }
@@ -3198,7 +3204,7 @@ namespace
                 }
 
                 Rand::ShuffleWithGen( places, world.generator() );
-                places.resize( std::min<size_t>( places.size(), self.kind == LICH_LORD ? 4 : 2 ) );
+                places.resize( std::min<size_t>( places.size(), self.kind == LICH_LORD ? 3 : 2 ) );
                 announce( self, IntentType::SPECIAL, std::move( places ) );
                 return;
             }
@@ -3477,7 +3483,7 @@ namespace
                            { performMummy, planMummy, Role::TANK, 2 } };
 
         entries[LICH] = { makeInfo( Monster::LICH, gettext_noop( "Lich" ), gettext_noop( "Throws clouds of death from afar and then rests for two turns. Get close." ),
-                                    Theme::CRYPT, 4, 3, 2, 5 ),
+                                    Theme::CRYPT, 4, 3, 1, 5 ),
                           { performLich, planLich, Role::SHOOTER, 1 } };
 
         entries[DWARF] = { makeInfo( Monster::DWARF, gettext_noop( "Dwarf" ), gettext_noop( "Its shield stops every blow from the front. It is open after a swing." ),
@@ -3705,12 +3711,12 @@ namespace Dungeon
         actor.isFireproof = ( kind == FIRE_ELEMENTAL || kind == PHOENIX || kind == IRON_GOLEM || kind == BLACK_DRAGON );
 
         // The hero gets a lot of artifacts, so everybody has to survive long enough to show what it can do.
-        const int32_t level = std::max( 0, depth - ( info.isBoss ? 2 : 1 ) );
-        actor.hp += ( info.hp * level * ( info.isBoss ? 80 : 60 ) + 50 ) / 100;
+        // The second floor is still a place to learn.
+        const int32_t percent = info.isBoss ? ( depth - 2 ) * 85 : ( depth - 1 ) * ( depth > 2 ? 70 : 35 );
+        actor.hp += ( info.hp * std::max( 0, percent ) + 50 ) / 100;
 
-        if ( depth > 3 ) {
-            actor.damage += depth > 5 ? 2 : 1;
-        }
+        // Every theme hits harder than the previous one.
+        actor.damage += ( depth - 1 ) / 2;
 
         actor.maxHp = actor.hp;
 
