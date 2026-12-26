@@ -41,6 +41,7 @@
 #include "dungeon_enemies.h"
 #include "dungeon_feats.h"
 #include "dungeon_heroes.h"
+#include "dungeon_hud_art.h"
 #include "dungeon_items.h"
 #include "dungeon_map.h"
 #include "dungeon_map_rooms.h"
@@ -84,8 +85,9 @@ namespace
     constexpr uint8_t colorGold{ 117 };
     constexpr uint8_t colorGoldDark{ 124 };
     constexpr uint8_t colorStone{ 26 };
-    constexpr uint8_t colorStoneDark{ 31 };
     constexpr uint8_t colorRed{ 187 };
+    // Violet.
+    constexpr uint8_t colorGem{ 134 };
 
     using ColorTable = std::array<uint8_t, 256>;
 
@@ -166,12 +168,6 @@ namespace
         return table;
     }
 
-    const ColorTable & getGlowTable()
-    {
-        static const ColorTable table = makeColorTable( 150, 95, 0, 45 );
-        return table;
-    }
-
     // Ordered dithering makes smooth transitions possible even with 256 colors. The result is from 0 to 15.
     int32_t getDither( const int32_t x, const int32_t y )
     {
@@ -228,6 +224,17 @@ namespace
         applyTable( image, area, getDarkTable( darkness ) );
         drawFrame( image, area, colorBlack );
         drawFrame( image, { area.x + 1, area.y + 1, area.width - 2, area.height - 2 }, color );
+        drawFrame( image, { area.x + 2, area.y + 2, area.width - 4, area.height - 4 }, colorBlack );
+
+        // The same gems as HudArt has.
+        for ( const int32_t x : { area.x + 1, area.x + area.width - 2 } ) {
+            for ( const int32_t y : { area.y + 1, area.y + area.height - 2 } ) {
+                fill( image, x - 1, y - 1, 3, 3, colorBlack );
+                fill( image, x - 1, y, 3, 1, color );
+                fill( image, x, y - 1, 1, 3, color );
+                fill( image, x, y, 1, 1, colorGem );
+            }
+        }
     }
 
     // The background of slots and buttons. The bigger the darkness the darker it is.
@@ -269,13 +276,6 @@ namespace
         static constexpr std::array<const char *, 12> pattern{ "...000000...", "..01111110..", ".0133333320.", "013344444120", "013444444120", "013444444120",
                                                                "013444444120", "013444444120", "011444441120", ".0211111220.", "..02222220..", "...000000..." };
         drawPattern( image, x, y, pattern, { 36, 115, 123, 109, 119 } );
-    }
-
-    void drawKey( Image & image, const int32_t x, const int32_t y )
-    {
-        static constexpr std::array<const char *, 10> pattern{ "..0000...........", ".011110..........", "01133110000000000", "01300113333333310", "01300111111111110",
-                                                               "01133112222121210", "0211112000010101.", ".022220...010101.", "..0000....000000.", "................." };
-        drawPattern( image, x, y, pattern, { 36, 113, 121, 108, 0 } );
     }
 
     void drawPadlock( Image & image, const int32_t x, const int32_t y )
@@ -1130,137 +1130,108 @@ namespace
         drawWrappedText( &canvas, info.details, detailsFont, x, y + 1, textWidth );
     }
 
-    void drawHealth( Image & canvas, const HudState & hud, const World & world, const Rect & area )
+    // The picture in a slot, the slot itself was drawn by HudArt.
+    void drawSlotPicture( Image & canvas, const Rect & area, const Image & picture, const bool isAvailable, const double flash )
     {
-        const int32_t maxHp = std::max( world.stats.maxHp, 1 );
-        const int32_t hp = std::clamp( world.hero.hp, 0, maxHp );
-        const int32_t shield = std::max( world.shield, 0 );
-        const int32_t total = maxHp + shield;
-
-        const auto getX = [&area, total]( const double value ) { return area.x + 1 + static_cast<int32_t>( value * ( area.width - 2 ) / total ); };
-
-        fill( canvas, area.x, area.y, area.width, area.height, colorBlack );
-
-        // The lost health disappears slowly.
-        const bool isLow = hp * 4 <= maxHp || hp <= 2;
-        const bool isBlinking = isLow && std::fmod( hud.time, 700 ) < 350;
-        const int32_t inside = area.height - 2;
-
-        fill( canvas, getX( 0 ), area.y + 1, getX( maxHp ) - getX( 0 ), inside, 197 );
-        if ( hud.hp > hp ) {
-            fill( canvas, getX( hp ), area.y + 1, getX( std::min( hud.hp, static_cast<double>( maxHp ) ) ) - getX( hp ), inside, 176 );
+        const Rect inside{ area.x + 4, area.y + 4, area.width - 8, area.height - 8 };
+        Image image = picture;
+        // There is a lot of place on big screens.
+        if ( picture.width() * 3 <= inside.width * 2 && picture.height() * 3 <= inside.height * 2 ) {
+            image = scaleImage( picture, 1.5 );
         }
 
-        const int32_t hpWidth = getX( hp ) - getX( 0 );
-        fill( canvas, getX( 0 ), area.y + 1, hpWidth, inside, isBlinking ? 184 : 188 );
-        fill( canvas, getX( 0 ), area.y + 1, hpWidth, 2, isBlinking ? 179 : 183 );
-        fill( canvas, getX( 0 ), area.y + area.height - 3, hpWidth, 2, 191 );
-
-        if ( shield > 0 ) {
-            fill( canvas, getX( maxHp ), area.y + 1, getX( total ) - getX( maxHp ), inside, 70 );
-            fill( canvas, getX( maxHp ), area.y + 1, getX( total ) - getX( maxHp ), 2, 65 );
-            fill( canvas, getX( maxHp ), area.y + area.height - 3, getX( total ) - getX( maxHp ), 2, 75 );
+        if ( !isAvailable || flash > 0 ) {
+            applyTable( image, { 0, 0, image.width(), image.height() }, flash > 0 ? getWhiteTable() : getGrayTable() );
         }
-
-        if ( total * 5 <= area.width ) {
-            for ( int32_t i = 1; i < total; ++i ) {
-                fill( canvas, getX( i ), area.y + 1, 1, inside, colorBlack );
-            }
-        }
-
-        std::string text = std::to_string( hp ) + " / " + std::to_string( maxHp );
-        if ( shield > 0 ) {
-            text += " +" + std::to_string( shield );
-        }
-
-        drawOutlinedText( canvas, text, FontType::smallWhite(), area.x + area.width / 2, area.y + ( area.height - 9 ) / 2, Align::CENTER );
-
-        if ( hud.hpFlash > 0 && std::fmod( hud.hpFlash, 120 ) > 60 ) {
-            applyTable( canvas, area, getWhiteTable() );
-        }
-    }
-
-    // The torch lies on its side: the fire eats the wood from right to left.
-    void drawTorch( Image & canvas, const HudState & hud, const World & world, const Rect & area )
-    {
-        const int32_t thickness = 7;
-        const int32_t y = area.y + area.height - thickness - 1;
-        const int32_t handle = 20;
-        const int32_t left = area.x + handle + 3;
-        const int32_t maxLength = area.width - handle - 10;
-        const bool isBurning = world.torch > 0;
-        const int32_t length = isBurning ? std::max( static_cast<int32_t>( hud.torch * maxLength / maxTorch ), 1 ) : 0;
-        const bool isLow = world.torch <= lowTorch;
-        const bool isBlinking = isLow && std::fmod( hud.time, 700 ) < 350;
-
-        // Handle with a metal ring.
-        fill( canvas, area.x, y, handle, thickness, colorBlack );
-        for ( int32_t i = 1; i < handle - 2; ++i ) {
-            const bool isDark = i % 4 == 0;
-            fill( canvas, area.x + i, y + 1, 1, 2, isDark ? 60 : 54 );
-            fill( canvas, area.x + i, y + 3, 1, thickness - 4, isDark ? 62 : 58 );
-        }
-        fill( canvas, area.x + handle - 2, y - 1, 5, thickness + 2, colorBlack );
-        fill( canvas, area.x + handle - 1, y, 3, thickness, colorGold );
-        fill( canvas, area.x + handle - 1, y, 3, 2, colorGoldBright );
-        fill( canvas, area.x + handle - 1, y + thickness - 2, 3, 2, colorGoldDark );
-
-        // The place which was already burnt.
-        fill( canvas, left, y + 1, maxLength + 1, thickness - 2, colorBlack );
-        fill( canvas, left, y + 2, maxLength, thickness - 4, isBlinking ? 191 : 33 );
-
-        for ( int32_t i = 0; i < length; ++i ) {
-            // The wood glows near the fire.
-            const int32_t distance = length - i;
-            std::array<uint8_t, 3> colors{ 45, 49, 54 };
-            if ( distance < 4 ) {
-                colors = { 108, 199, 202 };
-            }
-            else if ( distance < 9 ) {
-                colors = { 201, 205, 208 };
-            }
-            else if ( distance < 16 ) {
-                colors = { 206, 209, 212 };
-            }
-            else if ( i % 17 == 13 || i % 23 == 4 ) {
-                colors = { 49, 53, 58 };
-            }
-
-            fill( canvas, left + i, y, 1, thickness, colorBlack );
-            fill( canvas, left + i, y + 1, 1, 1, colors[0] );
-            fill( canvas, left + i, y + 2, 1, thickness - 5, colors[1] );
-            fill( canvas, left + i, y + thickness - 3, 1, 2, colors[2] );
-        }
-
-        if ( isBurning ) {
-            drawFlame( canvas, left + length - 1, y + thickness - 2, 17, 27, hud.time, 0.6 + 0.4 * world.torch / maxTorch );
-        }
-
-        if ( isLow && ( isBlinking || !isBurning ) ) {
-            drawOutlinedText( canvas, isBurning ? _( "Find fire!" ) : _( "Darkness!" ), FontType::smallYellow(), area.x + area.width - 2, y - 13, Align::RIGHT );
-        }
-    }
-
-    void drawSlot( Image & canvas, const Rect & area, const Image & picture, const bool isAvailable, const bool isHighlighted, const double flash )
-    {
-        drawStone( canvas, area, 5 );
-        drawFittedImage( canvas, picture, { area.x + 4, area.y + 4, area.width - 8, area.height - 8 } );
-
         if ( !isAvailable ) {
-            applyTable( canvas, area, getGrayTable() );
-            applyTable( canvas, area, getDarkTable( 9 ) );
+            applyTable( image, { 0, 0, image.width(), image.height() }, getDarkTable( 7 ) );
+        }
+        drawFittedImage( canvas, image, inside );
+    }
+
+    // Where everything is. Parts are drawn by two different ways, see Hud::drawArt().
+    struct HudLayout
+    {
+        // The number of pixels of the canvas for one pixel of the art.
+        int32_t size{ 1 };
+        Point torch;
+        Point hearts;
+        Rect gauge;
+        Point coin;
+        Point key;
+        int32_t statusBottom{ 0 };
+
+        int32_t mapScale{ 2 };
+        Rect map;
+
+        Rect ability;
+        std::array<Rect, 3> consumables;
+        Rect abilityKey;
+        std::array<Rect, 3> consumableKeys;
+    };
+
+    Rect getKeyArea( const Rect & slot, const std::string & name, const int32_t size )
+    {
+        const FontType font = size > 1 ? FontType::normalWhite() : FontType::smallWhite();
+        const int32_t width = std::max( getTextWidth( name, font ) + 10, 14 * size ) / size * size;
+        const int32_t height = size > 1 ? 20 : 14;
+        return { slot.x + ( slot.width - width ) / 2, slot.y + slot.height - height / 3, width, height };
+    }
+
+    HudLayout getLayout( const World & world, const int32_t width, const int32_t height )
+    {
+        HudLayout layout;
+        const int32_t size = height >= 700 && width >= 1000 ? 2 : 1;
+        layout.size = size;
+
+        layout.torch = { margin + 15 * size, margin + 45 * size };
+        layout.hearts = { margin + 33 * size, margin + 2 * size };
+
+        const int32_t hearts = ( std::max( world.stats.maxHp, 1 ) + 1 ) / 2 + ( std::max( world.shield, 0 ) + 1 ) / 2;
+        const int32_t rows = ( hearts + HudArt::heartsInRow - 1 ) / HudArt::heartsInRow;
+        layout.gauge = { layout.hearts.x + 3 * size, layout.hearts.y + ( rows * 12 + 6 ) * size, 104 * size, 11 * size };
+        layout.coin = { layout.hearts.x, layout.gauge.y + layout.gauge.height + 5 * size };
+        layout.key = { layout.hearts.x + 58 * size, layout.coin.y + size };
+        layout.statusBottom = std::max( layout.coin.y + 13 * size, layout.torch.y );
+
+        const int32_t border = 4 * size;
+        layout.mapScale = width >= 900 ? 3 : 2;
+        const int32_t mapWidth = std::min( world.floor.width, width / 5 / layout.mapScale ) * layout.mapScale + 2 * border;
+        const int32_t mapHeight = std::min( world.floor.height, height / 5 / layout.mapScale ) * layout.mapScale + 2 * border;
+        layout.map = { width - margin - mapWidth, margin, ( mapWidth + size - 1 ) / size * size, ( mapHeight + size - 1 ) / size * size };
+        layout.map.x = width - margin - layout.map.width;
+
+        const int32_t abilitySize = size > 1 ? 68 : slotSize;
+        const int32_t consumableSize = size > 1 ? 56 : 38;
+        const int32_t slotBottom = height - margin - 10 * size;
+        layout.ability = { margin + 2 * size, slotBottom - abilitySize, abilitySize, abilitySize };
+        layout.abilityKey = getKeyArea( layout.ability, _( "Space" ), size );
+        for ( int32_t i = 0; i < 3; ++i ) {
+            const Rect area{ layout.ability.x + abilitySize + 9 * size + i * ( consumableSize + 4 * size ), slotBottom - consumableSize, consumableSize, consumableSize };
+            layout.consumables[static_cast<size_t>( i )] = area;
+            layout.consumableKeys[static_cast<size_t>( i )] = getKeyArea( area, std::to_string( i + 1 ), size );
         }
 
-        if ( flash > 0 ) {
-            applyTable( canvas, area, getWhiteTable() );
-        }
+        return layout;
+    }
 
-        drawFrame( canvas, area, colorBlack );
-        drawFrame( canvas, { area.x + 1, area.y + 1, area.width - 2, area.height - 2 },
-                   isHighlighted ? colorGoldBright : ( isAvailable ? colorGoldDark : colorStoneDark ) );
-        if ( isHighlighted ) {
-            drawFrame( canvas, { area.x + 2, area.y + 2, area.width - 4, area.height - 4 }, colorGold );
-        }
+    void drawKeyText( Image & canvas, const std::string & name, const Rect & area, const int32_t size )
+    {
+        drawText( canvas, name, size > 1 ? FontType::normalWhite() : FontType::smallWhite(), area.x + area.width / 2, area.y + ( size > 1 ? 1 : 2 ), Align::CENTER );
+    }
+
+    // Between the slots and the same place at the other side.
+    Rect getBossGauge( const HudLayout & layout, const int32_t width, const int32_t bottom )
+    {
+        const Rect & lastSlot = layout.consumables.back();
+        const int32_t side = lastSlot.x + lastSlot.width + 10 * layout.size;
+        const int32_t length = std::clamp( width - 2 * side, 200, 480 ) / 2 * 2;
+        return { ( width - length ) / 2, bottom - 13 * layout.size, length, 13 * layout.size };
+    }
+
+    constexpr int32_t getBossStep( const int32_t size )
+    {
+        return size > 1 ? 50 : 34;
     }
 
     // The name of the key on a small plate.
@@ -1282,8 +1253,6 @@ namespace
 
     void drawMinimap( Image & canvas, const World & world, const Rect & area, const int32_t scale, const double time )
     {
-        drawPanel( canvas, area, colorStone, 13 );
-
         const Floor & floor = world.floor;
         const int32_t columns = ( area.width - 6 ) / scale;
         const int32_t rows = ( area.height - 6 ) / scale;
@@ -1396,36 +1365,19 @@ namespace
         }
     }
 
-    void drawBossHealth( Image & canvas, HudState & hud, const Actor & boss, const int32_t bottom, const double deltaTime )
+    void drawBossText( Image & canvas, HudState & hud, const Actor & boss, const int32_t bottom, const HudLayout & layout, const double deltaTime )
     {
         auto [iter, isNew] = hud.bossHp.try_emplace( boss.id, 0.0 );
         double & shownHp = iter->second;
         approach( shownHp, boss.hp, deltaTime, isNew || shownHp < boss.hp ? 350 : 500 );
 
-        const int32_t width = std::clamp( canvas.width() - 2 * 184, 240, 480 );
-        const Rect area{ ( canvas.width() - width ) / 2, bottom - 15, width, 15 };
-        const int32_t maxHp = std::max( boss.maxHp, 1 );
+        const Rect area = getBossGauge( layout, canvas.width(), bottom );
+        drawOutlinedText( canvas, _( getEnemy( boss.kind ).name ), FontType::normalYellow(), canvas.width() / 2, area.y - 18, Align::CENTER );
 
-        drawOutlinedText( canvas, _( getEnemy( boss.kind ).name ), FontType::normalYellow(), canvas.width() / 2, area.y - 17, Align::CENTER );
-
-        fill( canvas, area.x, area.y, area.width, area.height, colorBlack );
-        drawFrame( canvas, { area.x + 1, area.y + 1, area.width - 2, area.height - 2 }, colorGoldDark );
-
-        const int32_t inside = area.width - 6;
-        const int32_t hpWidth = boss.hp * inside / maxHp;
-        const int32_t shownWidth = static_cast<int32_t>( shownHp * inside / maxHp );
-        const int32_t y = area.y + 3;
-        const int32_t height = area.height - 6;
-
-        fill( canvas, area.x + 3, y, inside, height, 197 );
-        fill( canvas, area.x + 3, y, std::max( shownWidth, 0 ), height, 176 );
-        const int32_t redWidth = std::min( hpWidth, shownWidth );
-        fill( canvas, area.x + 3, y, redWidth, height, 189 );
-        fill( canvas, area.x + 3, y, redWidth, 2, 184 );
-        fill( canvas, area.x + 3, y + height - 2, redWidth, 2, 193 );
-
-        const std::string text = std::to_string( std::max( boss.hp, 0 ) ) + " / " + std::to_string( maxHp );
-        drawOutlinedText( canvas, text, FontType::smallWhite(), canvas.width() / 2, area.y + 3, Align::CENTER );
+        const std::string text = std::to_string( std::max( boss.hp, 0 ) ) + " / " + std::to_string( std::max( boss.maxHp, 1 ) );
+        const bool isBig = layout.size > 1;
+        drawOutlinedText( canvas, text, isBig ? FontType::normalWhite() : FontType::smallWhite(), canvas.width() / 2, area.y + ( area.height - ( isBig ? 16 : 9 ) ) / 2,
+                          Align::CENTER );
     }
 
     // The edges of the screen become red. The strength is from 0 to 1. Pixels are either red or not changed at all.
@@ -1683,6 +1635,59 @@ void Hud::announce( const FeatInfo & feat )
     AudioManager::PlaySound( M82::NWHEROLV );
 }
 
+void Hud::drawArt( Frame & frame, const int32_t scale ) const
+{
+    const HudState & hud = _data->state;
+    const World & world = _data->world;
+
+    const int32_t width = ( frame.width + scale - 1 ) / scale;
+    const int32_t height = ( frame.height + scale - 1 ) / scale;
+    const HudLayout layout = getLayout( world, width, height );
+
+    HudArt art( frame, scale, layout.size, hud.time );
+
+    HudArt::Health health;
+    health.hp = std::max( world.hero.hp, 0 );
+    health.maxHp = std::max( world.stats.maxHp, 1 );
+    health.shield = std::max( world.shield, 0 );
+    health.shownHp = hud.hp;
+    health.isHurt = hud.hpFlash > 0;
+    art.drawHearts( layout.hearts.x, layout.hearts.y, health );
+
+    const double torch = static_cast<double>( world.torch ) / maxTorch;
+    const bool isTorchLow = world.torch <= lowTorch;
+    art.drawTorch( layout.torch.x, layout.torch.y, torch );
+    art.drawGauge( layout.gauge, HudArt::GaugeType::FIRE, hud.torch / maxTorch, hud.torch / maxTorch, isTorchLow && std::fmod( hud.time, 700 ) < 350 );
+
+    art.drawCoin( layout.coin.x, layout.coin.y, hud.goldFlash > flashTime / 2 );
+    if ( world.keys > 0 ) {
+        art.drawKey( layout.key.x, layout.key.y, hud.keyFlash > flashTime / 2 );
+    }
+
+    art.drawFrame( layout.map, HudArt::FrameStyle::GOLD, 215 );
+
+    const bool isAbilityReady = world.abilityCooldown <= 0;
+    const double charge = 1 - static_cast<double>( world.abilityCooldown ) / std::max( world.stats.abilityCooldown, 1 );
+    art.drawSlot( layout.ability, isAbilityReady ? HudArt::FrameStyle::MAGIC : HudArt::FrameStyle::GOLD, charge );
+    art.drawKeyCap( layout.abilityKey );
+    for ( size_t i = 0; i < layout.consumables.size(); ++i ) {
+        art.drawSlot( layout.consumables[i], world.consumables[i] > 0 ? HudArt::FrameStyle::GOLD : HudArt::FrameStyle::IRON, 0 );
+        art.drawKeyCap( layout.consumableKeys[i] );
+    }
+
+    int32_t bottom = height - margin;
+    for ( const Actor & enemy : world.enemies ) {
+        if ( enemy.isBoss && enemy.isAlive() && enemy.isAwake && enemy.kind >= 0 ) {
+            const auto shown = hud.bossHp.find( enemy.id );
+            const double maxHp = std::max( enemy.maxHp, 1 );
+            const double shownHp = shown == hud.bossHp.end() ? 0 : shown->second;
+            // It is filled when the boss appears.
+            art.drawGauge( getBossGauge( layout, width, bottom ), HudArt::GaugeType::BLOOD, std::min<double>( enemy.hp, shownHp ) / maxHp, shownHp / maxHp, false );
+            bottom -= getBossStep( layout.size );
+        }
+    }
+}
+
 void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & tileUnderCursor )
 {
     HudState & hud = _data->state;
@@ -1725,29 +1730,38 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
     }
     hud.lastKeys = world.keys;
 
-    const int32_t barWidth = std::clamp( std::max( world.stats.maxHp, 14 ) * 10, isBigCanvas( canvas ) ? 190 : 140, width / 3 - 40 );
-    const Rect statusArea{ margin, margin, barWidth + 32, 71 };
-    drawPanel( canvas, statusArea );
+    const HudLayout layout = getLayout( world, width, height );
+    const int32_t size = layout.size;
+    const bool isBig = size > 1;
 
-    const int32_t left = statusArea.x + 7;
-    drawHeart( canvas, left, statusArea.y + 7 );
-    drawHealth( canvas, hud, world, { left + 18, statusArea.y + 6, barWidth, 14 } );
+    const FontType numberFont = FontType::normalWhite();
+    const int32_t hearts = ( std::max( world.stats.maxHp, 1 ) + 1 ) / 2 + ( std::max( world.shield, 0 ) + 1 ) / 2;
+    std::string healthText = std::to_string( std::max( world.hero.hp, 0 ) ) + "/" + std::to_string( world.stats.maxHp );
+    if ( world.shield > 0 ) {
+        healthText += "+" + std::to_string( world.shield );
+    }
+    drawOutlinedText( canvas, healthText, isBig ? numberFont : FontType::smallWhite(),
+                      layout.hearts.x + ( std::min( hearts, HudArt::heartsInRow ) * 14 + 5 ) * size, layout.hearts.y + ( isBig ? 6 : 2 ) );
 
-    drawTorch( canvas, hud, world, { left, statusArea.y + 24, barWidth + 18, 24 } );
+    const bool isTorchLow = world.torch <= lowTorch;
+    if ( isTorchLow && ( world.torch <= 0 || std::fmod( hud.time, 700 ) < 450 ) ) {
+        drawOutlinedText( canvas, world.torch > 0 ? _( "Find fire!" ) : _( "Darkness!" ), isBig ? FontType::normalYellow() : FontType::smallYellow(),
+                          layout.gauge.x + layout.gauge.width + 7 * size, layout.gauge.y + ( isBig ? 2 : 1 ) );
+    }
 
-    drawCoin( canvas, left + 1, statusArea.y + 54 );
-    drawText( canvas, std::to_string( world.gold ), hud.goldFlash > 0 ? FontType::normalYellow() : FontType::normalWhite(), left + 18, statusArea.y + 52 );
+    const int32_t numberShift = isBig ? 4 : -2;
+    drawOutlinedText( canvas, std::to_string( world.gold ), hud.goldFlash > 0 ? FontType::normalYellow() : numberFont, layout.coin.x + 14 * size,
+                      layout.coin.y + numberShift );
     if ( world.keys > 0 ) {
-        drawKey( canvas, left + 80, statusArea.y + 55 );
-        drawText( canvas, std::to_string( world.keys ), hud.keyFlash > 0 ? FontType::normalYellow() : FontType::normalWhite(), left + 102, statusArea.y + 52 );
+        drawOutlinedText( canvas, std::to_string( world.keys ), hud.keyFlash > 0 ? FontType::normalYellow() : numberFont, layout.key.x + 19 * size,
+                          layout.coin.y + numberShift );
     }
 
     // ---------------- Minimap
-    const int32_t mapScale = width >= 900 ? 3 : 2;
-    const int32_t mapWidth = std::min( world.floor.width, width / 5 / mapScale ) * mapScale + 6;
-    const int32_t mapHeight = std::min( world.floor.height, height / 5 / mapScale ) * mapScale + 6;
-    const Rect mapArea{ width - margin - mapWidth, margin, mapWidth, mapHeight };
-    drawMinimap( canvas, world, mapArea, mapScale, hud.time );
+    const Rect & mapArea = layout.map;
+    const int32_t mapBorder = 4 * size - 3;
+    drawMinimap( canvas, world, { mapArea.x + mapBorder, mapArea.y + mapBorder, mapArea.width - 2 * mapBorder, mapArea.height - 2 * mapBorder }, layout.mapScale,
+                 hud.time );
 
     const std::string floorName = replaceNumber( _( "Floor %{floor}" ), "%{floor}", world.depth ) + ". " + getThemeName( world.floor.theme );
     drawOutlinedText( canvas, floorName, FontType::smallWhite(), width - margin - 2, mapArea.y + mapArea.height + 3, Align::RIGHT );
@@ -1790,7 +1804,8 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
         const int32_t shift = static_cast<int32_t>( 6 * flashValue / flashTime );
 
         drawSprite( getSmallArtifact( itemId ), canvas, area.x - shift, area.y );
-        drawFrame( canvas, { area.x - shift, area.y, area.width, area.height }, flashValue > 0 ? colorWhite : colorBlack );
+        drawFrame( canvas, { area.x - shift, area.y, area.width, area.height }, colorBlack );
+        drawFrame( canvas, { area.x - shift + 1, area.y + 1, area.width - 2, area.height - 2 }, flashValue > 0 ? colorWhite : colorGoldDark );
         if ( flashValue > flashTime / 2 ) {
             applyTable( canvas, { area.x - shift, area.y, area.width, area.height }, getWhiteTable() );
         }
@@ -1811,25 +1826,22 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
 
     // ---------------- Ability and consumables
     const HeroInfo & hero = getHero( world.heroType );
-    const int32_t slotTop = height - margin - slotSize - 9;
+    const int32_t slotTop = layout.ability.y;
 
     if ( world.abilityCooldown == 0 && hud.lastCooldown > 0 ) {
         hud.abilityFlash = 160;
     }
     hud.lastCooldown = world.abilityCooldown;
 
-    const Rect abilityArea{ margin, slotTop, slotSize, slotSize };
+    const Rect & abilityArea = layout.ability;
     const bool isAbilityReady = world.abilityCooldown <= 0;
-    drawSlot( canvas, abilityArea, getAbilityImage( world.heroType ), isAbilityReady, isAbilityReady, hud.abilityFlash );
+    drawSlotPicture( canvas, abilityArea, getAbilityImage( world.heroType ), isAbilityReady, hud.abilityFlash );
     if ( !isAbilityReady ) {
-        const int32_t inside = abilityArea.height - 4;
-        const int32_t ready = inside - std::clamp( world.abilityCooldown * inside / std::max( world.stats.abilityCooldown, 1 ), 0, inside );
-        fill( canvas, abilityArea.x + 2, abilityArea.y + 2 + inside - ready, abilityArea.width - 4, 1, colorGoldDark );
-        applyTable( canvas, { abilityArea.x + 2, abilityArea.y + 3 + inside - ready, abilityArea.width - 4, ready - 1 }, getGlowTable() );
-        const Image number = scaleImage( makeTextImage( std::to_string( world.abilityCooldown ), FontType::normalWhite() ), 1.5 );
-        drawOutlinedImage( number, canvas, abilityArea.x + ( abilityArea.width - number.width() ) / 2 + 2, abilityArea.y + 9 );
+        const Image number = scaleImage( makeTextImage( std::to_string( world.abilityCooldown ), FontType::normalWhite() ), isBig ? 2 : 1.5 );
+        drawOutlinedImage( number, canvas, abilityArea.x + ( abilityArea.width - number.width() ) / 2 + 2,
+                           abilityArea.y + ( abilityArea.height - number.height() ) / 2 - ( isBig ? 4 : 2 ) );
     }
-    drawKeyName( canvas, _( "Space" ), abilityArea.x + abilityArea.width / 2, abilityArea.y + abilityArea.height - 4 );
+    drawKeyText( canvas, _( "Space" ), layout.abilityKey, size );
     if ( isCursorUsed && ( abilityArea & cursor ) ) {
         info.image = &getAbilityImage( world.heroType );
         info.title = _( hero.abilityName );
@@ -1845,13 +1857,12 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
         hud.lastConsumables[index] = count;
         decrease( hud.consumableFlashes[index], deltaTime );
 
-        const int32_t size = 38;
-        const Rect area{ margin + slotSize + 6 + i * ( size + 3 ), slotTop + slotSize - size, size, size };
-        drawSlot( canvas, area, getConsumableImage( i ), count > 0, false, hud.consumableFlashes[index] );
+        const Rect & area = layout.consumables[index];
+        drawSlotPicture( canvas, area, getConsumableImage( i ), count > 0, hud.consumableFlashes[index] );
         if ( count > 0 ) {
-            drawOutlinedText( canvas, std::to_string( count ), FontType::normalWhite(), area.x + area.width - 4, area.y + 2, Align::RIGHT );
+            drawOutlinedText( canvas, std::to_string( count ), FontType::normalWhite(), area.x + area.width - 4 * size, area.y + 3 * size, Align::RIGHT );
         }
-        drawKeyName( canvas, std::to_string( i + 1 ), area.x + area.width / 2, area.y + area.height - 4 );
+        drawKeyText( canvas, std::to_string( i + 1 ), layout.consumableKeys[index], size );
 
         if ( isCursorUsed && ( area & cursor ) ) {
             info.image = &getConsumableImage( i );
@@ -1873,7 +1884,7 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
 
         const std::vector<std::string> parts = splitText( line->text, logFont, logWidth );
         logBottom -= static_cast<int32_t>( parts.size() ) * logLineHeight + 2;
-        if ( logBottom < statusArea.y + statusArea.height + 70 ) {
+        if ( logBottom < layout.statusBottom + 70 ) {
             break;
         }
 
@@ -1895,7 +1906,7 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
         const Image number = scaleImage( makeTextImage( "x" + std::to_string( hud.combo ), hud.combo >= 5 ? largeGold() : largeSilver() ), scale );
 
         int32_t x = margin + 60 - number.width() / 2;
-        int32_t y = statusArea.y + statusArea.height + 32 - number.height() / 2;
+        int32_t y = layout.statusBottom + 32 - number.height() / 2;
         if ( hud.combo >= 5 || pop > 0 ) {
             const int32_t shake = std::min( 1 + hud.combo / 6 + static_cast<int32_t>( pop * 3 ), 5 );
             x += static_cast<int32_t>( getNoise() % static_cast<uint32_t>( 2 * shake + 1 ) ) - shake;
@@ -1903,7 +1914,7 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
         }
         drawOutlinedImage( number, canvas, std::max( x, 2 ), y );
 
-        const int32_t barY = statusArea.y + statusArea.height + 52;
+        const int32_t barY = layout.statusBottom + 52;
         const int32_t comboWidth = 80;
         const int32_t turnsWidth = std::clamp( world.comboTurns * ( comboWidth - 2 ) / std::max( hud.comboMaxTurns, 1 ), 0, comboWidth - 2 );
         fill( canvas, margin + 20, barY, comboWidth, 5, colorBlack );
@@ -1916,8 +1927,8 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
     int32_t bottom = height - margin;
     for ( const Actor & enemy : world.enemies ) {
         if ( enemy.isBoss && enemy.isAlive() && enemy.isAwake && enemy.kind >= 0 ) {
-            drawBossHealth( canvas, hud, enemy, bottom, deltaTime );
-            bottom -= 36;
+            drawBossText( canvas, hud, enemy, bottom, layout, deltaTime );
+            bottom -= getBossStep( size );
         }
     }
 
@@ -1953,7 +1964,8 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
     const double openness = getRibbonOpenness( hud.bannerTime, hud.bannerDuration );
     const bool isItem = hud.bannerItemId > 0;
     const int32_t ribbonHeight = isItem ? 96 : 66;
-    const int32_t centerY = std::max( height / 4, statusArea.y + statusArea.height + ribbonHeight / 2 + 4 );
+    // Below the map and the name of the floor.
+    const int32_t centerY = std::max( height / 4, std::max( layout.statusBottom, mapArea.y + mapArea.height + 14 ) + ribbonHeight / 2 + 4 );
     drawRibbon( canvas, centerY, ribbonHeight, openness, hud.isBannerRed ? colorRed : colorGold );
     if ( openness < 1 ) {
         return;

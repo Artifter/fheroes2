@@ -42,6 +42,8 @@ namespace Dungeon
 
     // Everything that is drawn above the game: health, torch, gold, items, combo, minimap, log, big announcements, description of an item under the hero or under
     // the mouse cursor.
+    struct Frame;
+
     class Hud
     {
     public:
@@ -55,6 +57,9 @@ namespace Dungeon
         void addEvents( const std::vector<Event> & events );
         // Shows for some time that a goal was reached.
         void announce( const FeatInfo & feat );
+
+        // Frames, hearts and so on. It must be drawn before grabScreen(), because it has more colors than the canvas. 'scale' is the size of pixels of the canvas.
+        void drawArt( Frame & frame, const int32_t scale ) const;
 
         // 'tileUnderCursor' is the tile of the floor which the mouse points at.
         void draw( fheroes2::Image & canvas, const double deltaTime, const Pos & tileUnderCursor );

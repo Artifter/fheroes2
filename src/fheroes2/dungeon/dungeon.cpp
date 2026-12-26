@@ -701,6 +701,7 @@ namespace
         void _draw( const double deltaTime )
         {
             _view.draw( getFrame(), getCanvasScale(), deltaTime );
+            _hud.drawArt( getFrame(), getCanvasScale() );
 
             grabScreen();
             _hud.draw( getCanvas(), deltaTime, _view.getTileAt( LocalEvent::Get().getMouseCursorPos() ) );
