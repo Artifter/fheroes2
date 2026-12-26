@@ -22,9 +22,10 @@
 
 #include <cstdint>
 #include <memory>
-#include <optional>
+#include <string>
 #include <vector>
 
+#include "dungeon_records.h"
 #include "dungeon_world.h"
 #include "math_base.h"
 
@@ -59,8 +60,22 @@ namespace Dungeon
 
     // All these functions have their own event loops and draw on the canvas.
 
-    // Returns nothing if the player wants to quit the game.
-    std::optional<HeroType> showHeroSelection();
+    enum class StartType : uint8_t
+    {
+        QUIT,
+        CONTINUE,
+        NEW_RUN
+    };
+
+    struct StartChoice
+    {
+        StartType type{ StartType::QUIT };
+        // For new runs.
+        HeroType heroType{ HeroType::PIKEMAN };
+    };
+
+    // 'savedWorld' is the run that can be continued or nullptr. The notice is shown under the title if it is not empty.
+    StartChoice showHeroSelection( const World * savedWorld, const std::string & notice );
 
     enum class PauseResult : uint8_t
     {
@@ -76,7 +91,7 @@ namespace Dungeon
 
     // Results of the run after a death or a victory. Returns true if the player wants to play again at once with the same creature.
     // Otherwise the hero selection is shown.
-    bool showResults( const World & world );
+    bool showResults( const World & world, const RunReport & report );
 
     // ---------------------------------------------------------------- Sounds
 
