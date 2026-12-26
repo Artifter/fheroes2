@@ -2108,9 +2108,16 @@ namespace Dungeon
         double torchPower{ 1 };
         double flicker{ 1 };
         float hurtPower{ 0 };
-        // The little flame which flies near the hero.
+        // The magical torch which flies near the hero: the place under it, the height above the floor and speeds in pixels per millisecond.
         float flameX{ 0 };
         float flameY{ 0 };
+        float flameZ{ 28 };
+        float flameSpeedX{ 0 };
+        float flameSpeedY{ 0 };
+        // How far it has flown since the last spark of its trail.
+        float flameWay{ 0 };
+        // Where the pointer of the ring under the hero looks, in radians.
+        float ringAngle{ 0 };
         // The place on the floor under the flame where the light comes from.
         float torchLightX{ 0 };
         float torchLightY{ 0 };
@@ -2323,6 +2330,8 @@ namespace Dungeon
         void drawSprite( const fheroes2::Sprite & sprite, const double x, const double y, const SpriteStyle & style );
         void drawIcon( const Icon icon, const double x, const double y, const uint32_t alpha );
         void drawTorchFlame( const float x, const float y, const float flameHeight, const float phase, const float power );
+        void drawMagicTorch();
+        void drawHeroRing();
         void drawScreenTorchFlame( const double x, const double y, const float flameHeight, const float phase );
         void drawScreenLine( const double fromX, const double fromY, const double toX, const double toY, const Color color, const uint32_t alpha );
         void drawBall( const double x, const double y, const int32_t radius, const Color outside, const Color inside );
@@ -5424,6 +5433,9 @@ namespace Dungeon
             lookY = 0;
             flameX = static_cast<float>( heroX );
             flameY = static_cast<float>( heroY );
+            flameSpeedX = 0;
+            flameSpeedY = 0;
+            flameWay = 0;
             torchLightX = flameX;
             torchLightY = flameY;
             torchShift = 0;
@@ -5510,9 +5522,54 @@ namespace Dungeon
         if ( hero != nullptr ) {
             const float shift = std::max( 21.0F, static_cast<float>( getCreatureImages( hero->actor.monsterId ).width ) * 0.5F + 5 );
             const float side = hero->isLookingLeft ? shift : -shift;
-            const float flameSpeed = static_cast<float>( 1.0 - std::exp( -deltaTime / 75.0 ) );
-            flameX += ( hero->x + side + static_cast<float>( std::sin( time * 0.0021 ) * 2.5 ) - flameX ) * flameSpeed;
-            flameY += ( hero->y - flameY ) * flameSpeed;
+
+            // It hangs on an invisible spring: it is always a bit late, flies too far and comes back. This is the exact solution, so the frame rate does not matter.
+            const auto fly = [deltaTime]( float & position, float & speed, const float target ) {
+                constexpr double frequency{ 1.0 / 72.0 };
+                constexpr double damping{ 0.5 * frequency };
+                const double swinging = std::sqrt( frequency * frequency - damping * damping );
+                const double difference = static_cast<double>( position - target );
+                const double decay = std::exp( -damping * deltaTime );
+                const double cosine = std::cos( swinging * deltaTime );
+                const double sine = std::sin( swinging * deltaTime );
+                const double second = ( static_cast<double>( speed ) + damping * difference ) / swinging;
+                position = target + static_cast<float>( decay * ( difference * cosine + second * sine ) );
+                speed = static_cast<float>( decay * ( static_cast<double>( speed ) * cosine - ( damping * second + swinging * difference ) * sine ) );
+            };
+            const float lastX = flameX;
+            const float lastY = flameY;
+            // When it has nowhere to fly it draws a lazy eight in the air.
+            fly( flameX, flameSpeedX, hero->x + side + static_cast<float>( 5.5 * std::sin( time * 0.0013 ) + 1.5 * std::sin( time * 0.0037 + 1 ) ) );
+            fly( flameY, flameSpeedY, hero->y + static_cast<float>( 2.5 * std::sin( time * 0.0026 ) ) );
+
+            // It flies over the head when the hero turns around.
+            const float bodyHeight = static_cast<float>( std::min( getCreatureImages( hero->actor.monsterId ).height, 90 ) );
+            const float above = std::max( 1 - std::fabs( flameX - hero->x ) / shift, 0.0F );
+            const float goalZ = 29 + 4 * std::sin( static_cast<float>( time ) * 0.0031F ) + 1.5F * std::sin( static_cast<float>( time ) * 0.0067F )
+                                 + std::max( bodyHeight - 24, 14.0F ) * above * above * ( 3 - 2 * above );
+            flameZ += ( goalZ - flameZ ) * static_cast<float>( 1.0 - std::exp( -deltaTime / 45.0 ) );
+
+            // A trail of magical sparks.
+            if ( isBurning ) {
+                flameWay += std::min( std::hypot( flameX - lastX, flameY - lastY ), 60.0F );
+                for ( ; flameWay > 9; flameWay -= 9 ) {
+                    const bool isGold = effectRandom.get( 0, 1 ) < 0.45F;
+                    addParticles( flameX, flameY, flameZ + 4, 1, 14, isGold ? makeColor( 255, 226, 130 ) : makeColor( 214, 160, 255 ),
+                                  isGold ? makeColor( 214, 90, 20 ) : makeColor( 96, 40, 190 ), 0.75F, ParticleKind::SPARK, -14, 1 );
+                }
+            }
+
+            // The pointer turns to the direction of the hero by the shortest way.
+            float goalX = static_cast<float>( world.hero.facing.x );
+            float goalY = static_cast<float>( world.hero.facing.y );
+            if ( isHeroFree && std::hypot( heroSpeedX, heroSpeedY ) > 0.03F ) {
+                goalX = heroSpeedX;
+                goalY = heroSpeedY;
+            }
+            if ( std::fabs( goalX ) + std::fabs( goalY ) > 0 ) {
+                const float difference = std::remainder( std::atan2( goalY, goalX ) - ringAngle, static_cast<float>( pi ) * 2 );
+                ringAngle += difference * static_cast<float>( 1.0 - std::exp( -deltaTime / 60.0 ) );
+            }
 
             // The light swings less than the flame, otherwise all shadows would jump when the hero turns around. It never gets into walls.
             const float lightSpeed = static_cast<float>( 1.0 - std::exp( -deltaTime / 170.0 ) );
@@ -5525,7 +5582,7 @@ namespace Dungeon
             torchLightX = hero->x + direction * std::min( std::fabs( torchShift ), std::max( freeWay - margin, 0.0F ) );
             torchLightY = hero->y + 4;
             if ( isBurning && effectRandom.get( 0, 1 ) < static_cast<float>( deltaTime / 1000 ) * 9 ) {
-                addParticles( flameX, flameY + 1, 58, 1, 26, makeColor( 255, 226, 120 ), makeColor( 210, 60, 10 ), 0.9F, ParticleKind::SPARK, -60, 1 );
+                addParticles( flameX, flameY + 1, flameZ + 26, 1, 26, makeColor( 255, 226, 120 ), makeColor( 210, 60, 10 ), 0.9F, ParticleKind::SPARK, -60, 1 );
             }
         }
     }
@@ -6740,7 +6797,9 @@ namespace Dungeon
         }
 
         if ( torchPower > 0.45 && world.state != RunState::DEAD ) {
-            drawGlow( flameX, flameY - 38, 76, makeColor( 255, 140, 50 ), static_cast<uint32_t>( 74 * flicker * torchPower ) );
+            drawGlow( flameX, flameY - flameZ - 10, 76, makeColor( 255, 140, 50 ), static_cast<uint32_t>( 74 * flicker * torchPower ) );
+            // The magic which holds it in the air.
+            drawGlow( flameX, flameY - flameZ + 4, 30, makeColor( 150, 80, 255 ), static_cast<uint32_t>( ( 74 + 22 * std::sin( time * 0.0044 ) ) * torchPower ) );
         }
     }
 
@@ -8310,23 +8369,201 @@ namespace Dungeon
         }
     }
 
-    void View::Data::drawEffects()
+    // The torch of the hero flies behind his shoulder.
+    void View::Data::drawMagicTorch()
     {
-        // The torch of the hero floats behind his shoulder.
-        if ( world.state != RunState::DEAD ) {
-            const double torchX = static_cast<double>( flameX );
-            const double torchY = static_cast<double>( flameY ) - 26 - 2 * std::sin( time * 0.004 );
-            for ( int32_t i = 0; i < 15; ++i ) {
-                const int32_t half = i < 4 ? 2 : 1;
-                drawBlock( torchX - half - 1, torchY + i, half * 2 + 2, 1, makeColor( 16, 8, 6 ) );
-                drawBlock( torchX - half, torchY + i, half, 1, i < 4 ? makeColor( 150, 150, 156 ) : makeColor( 170, 112, 56 ) );
-                drawBlock( torchX, torchY + i, half, 1, i < 4 ? makeColor( 90, 88, 98 ) : makeColor( 104, 62, 30 ) );
+        if ( world.state == RunState::DEAD ) {
+            return;
+        }
+
+        static const std::array<const char *, 17> shape{ "GK....Kg", "GGK..Kgg", "KGGGgggK", ".KGVvgK.", ".KGVvgK.", "..KGgK..", "..KWwK..", "..KWwK..", "..KWwK..",
+                                                         "..KGgK..", "..KWwK..", "..KWwK..", "..KWwK..", "..KWwK..", "..KGgK..", "...Gg...", "...KK..." };
+        constexpr int32_t shapeHeight{ static_cast<int32_t>( shape.size() ) };
+
+        const float now = static_cast<float>( std::fmod( time, 4096000.0 ) );
+        const bool isBurning = world.torch > 0;
+
+        // The top goes first and the bottom follows it. It also swings a bit on its own.
+        const float lean = std::clamp( flameSpeedX * 1.5F, -0.55F, 0.55F ) + 0.13F * std::sin( now * 0.0021F + 0.7F ) + 0.05F * std::sin( now * 0.0049F );
+        const double topX = static_cast<double>( flameX + lean * shapeHeight * 0.5F );
+        const double topY = static_cast<double>( flameY - flameZ ) - shapeHeight * 0.5 + 8;
+
+        // Sparks turn around the torch, a half of them is behind it.
+        const auto drawOrbit = [this, now, topX, topY, lean]( const bool isFront ) {
+            constexpr int32_t count{ 4 };
+            for ( int32_t i = 0; i < count; ++i ) {
+                for ( int32_t tail = 3; tail >= 0; --tail ) {
+                    const float angle = now * 0.0034F + static_cast<float>( i ) * static_cast<float>( pi ) * 2 / count - static_cast<float>( tail ) * 0.20F;
+                    if ( ( std::sin( angle ) > 0 ) != isFront ) {
+                        continue;
+                    }
+                    const float wave = 2.5F * std::sin( now * 0.0023F + static_cast<float>( i ) * 1.9F );
+                    const double x = topX - static_cast<double>( lean * 7 ) + static_cast<double>( std::cos( angle ) * 13.5F );
+                    const double y = topY + 7 + static_cast<double>( std::sin( angle ) * 5.0F + wave );
+                    const int32_t size = tail < 2 ? 2 : 1;
+                    const Color color = i % 2 == 0 ? makeColor( 206, 146, 255 ) : makeColor( 255, 222, 120 );
+                    drawBlock( x - size * 0.5, y - size * 0.5, size, size, tail == 0 ? blend( color, makeColor( 255, 255, 255 ), 110 ) : color,
+                               static_cast<uint32_t>( 240 - tail * 62 ) );
+                }
             }
-            if ( world.torch > 0 ) {
-                const float size = static_cast<float>( 14 + 15 * std::clamp( world.torch / static_cast<double>( maxTorch ), 0.0, 1.0 ) );
-                drawScreenTorchFlame( torchX, torchY + 1, size * static_cast<float>( 0.4 + 0.6 * flicker ), 1.3F );
+        };
+        if ( isBurning ) {
+            drawOrbit( false );
+
+            // The flame stays behind when the torch flies and becomes longer when it falls.
+            const float part = static_cast<float>( std::clamp( world.torch / static_cast<double>( maxTorch ), 0.0, 1.0 ) );
+            const float flameHeight = ( 14 + 15 * part ) * static_cast<float>( 0.4 + 0.6 * flicker ) * std::clamp( 1 + flameSpeedY * 0.8F, 0.8F, 1.25F );
+            const float bend = std::clamp( -flameSpeedX * 2.6F, -0.85F, 0.85F );
+            const int32_t half = static_cast<int32_t>( flameHeight * 0.6F );
+            for ( int32_t j = 0; j < static_cast<int32_t>( flameHeight ); ++j ) {
+                const float way = static_cast<float>( j ) / flameHeight;
+                const double shiftX = static_cast<double>( bend * way * std::sqrt( way ) * flameHeight );
+                for ( int32_t i = -half; i <= half; ++i ) {
+                    const float heat = getTorchHeat( static_cast<float>( i ), static_cast<float>( j ) + 0.5F, flameHeight, now, 1.3F );
+                    if ( heat > 0.12F ) {
+                        // The edge of the flame is violet.
+                        const Color color = heat > 0.40F ? getTorchColor( heat )
+                                                         : ( heat > 0.24F ? makeColor( 236, 92, 60 ) : ( way > 0.45F ? makeColor( 166, 66, 236 ) : makeColor( 190, 50, 120 ) ) );
+                        drawBlock( topX + shiftX + i, topY + 1 - j, 1, 1, color );
+                    }
+                }
             }
         }
+
+        const float pulse = 0.5F + 0.5F * std::sin( now * 0.0052F );
+        const uint32_t gemPower = isBurning ? static_cast<uint32_t>( 40 + 150 * pulse ) : 0U;
+        for ( int32_t row = 0; row < shapeHeight; ++row ) {
+            const double shiftX = static_cast<double>( -lean * static_cast<float>( row ) );
+            for ( int32_t column = 0; column < 8; ++column ) {
+                Color color = 0;
+                switch ( shape[static_cast<size_t>( row )][column] ) {
+                case 'K':
+                    color = makeColor( 22, 10, 14 );
+                    break;
+                case 'G':
+                    color = makeColor( 255, 216, 96 );
+                    break;
+                case 'g':
+                    color = makeColor( 176, 108, 28 );
+                    break;
+                case 'V':
+                    color = blend( makeColor( 190, 110, 255 ), makeColor( 255, 236, 255 ), gemPower );
+                    break;
+                case 'v':
+                    color = blend( makeColor( 96, 36, 170 ), makeColor( 210, 130, 255 ), gemPower );
+                    break;
+                case 'W':
+                    color = makeColor( 158, 98, 58 );
+                    break;
+                case 'w':
+                    color = makeColor( 92, 50, 34 );
+                    break;
+                default:
+                    continue;
+                }
+                drawBlock( topX + shiftX + column - 4, topY + row, 1, 1, color );
+            }
+        }
+        if ( isBurning ) {
+            drawOrbit( true );
+        }
+    }
+
+    // A golden ring under the creature of the player. Its pointer shows where the creature looks.
+    void View::Data::drawHeroRing()
+    {
+        const Visual * hero = getVisual( heroId );
+        if ( hero == nullptr || hero->deathTime >= 0 || world.state == RunState::DEAD ) {
+            return;
+        }
+
+        const float now = static_cast<float>( std::fmod( time, 4096000.0 ) );
+        const float radiusX = std::clamp( static_cast<float>( getCreatureImages( hero->actor.monsterId ).width ) * 0.36F + 7, 19.0F, 42.0F )
+                              + 0.8F * std::sin( now * 0.0040F );
+        const float radiusY = radiusX * 0.46F;
+        const float centerX = hero->x;
+        const float centerY = hero->y + 13;
+
+        const Rgb light = getLight( centerX, centerY );
+        const float brightness = std::clamp( light.r * 0.4F + light.g * 0.45F + light.b * 0.15F, 0.62F, 1.05F );
+
+        const auto draw = [this, brightness]( const float x, const float y, const Color color, const uint32_t alpha ) {
+            // It does not climb walls.
+            const Pos pos{ static_cast<int32_t>( std::floor( x / tileSize ) ), static_cast<int32_t>( std::floor( y / tileSize ) ) };
+            const Pos lower{ pos.x, static_cast<int32_t>( std::floor( ( y + wallLift ) / tileSize ) ) };
+            if ( !isInside( pos ) || !isInside( lower ) || isWallType( getType( pos ) ) || isWallType( getType( lower ) ) ) {
+                return;
+            }
+            drawBlock( static_cast<double>( x ), static_cast<double>( y ), 1, 1, addFog( darken( color, static_cast<uint32_t>( std::min( brightness, 1.0F ) * 256 ) ), x, y, 0.8F ),
+                       alpha );
+        };
+
+        const int32_t width2 = static_cast<int32_t>( radiusX ) + 3;
+        const int32_t height2 = static_cast<int32_t>( radiusY ) + 3;
+        for ( int32_t dy = -height2; dy <= height2; ++dy ) {
+            for ( int32_t dx = -width2; dx <= width2; ++dx ) {
+                const float x = static_cast<float>( dx );
+                const float y = static_cast<float>( dy );
+                const float distance = std::hypot( x / radiusX, y / radiusY );
+                // The distance to the line in pixels.
+                const float slope = std::hypot( x / ( radiusX * radiusX ), y / ( radiusY * radiusY ) ) / std::max( distance, 0.01F );
+                const float away = ( distance - 1 ) / std::max( slope, 0.001F );
+                if ( std::fabs( away ) >= 1.9F ) {
+                    continue;
+                }
+                if ( std::fabs( away ) >= 0.9F ) {
+                    draw( centerX + x, centerY + y, makeColor( 26, 12, 10 ), 190 );
+                    continue;
+                }
+                // A shine runs around the metal.
+                const float angle = std::atan2( y / radiusY, x / radiusX );
+                const float shine = std::pow( 0.5F + 0.5F * std::cos( angle * 2 - now * 0.0030F ), 10.0F );
+                const Color metal = away < 0 ? makeColor( 244, 190, 70 ) : makeColor( 182, 116, 30 );
+                draw( centerX + x, centerY + y, blend( metal, makeColor( 255, 250, 210 ), static_cast<uint32_t>( shine * 230 ) ), 256 );
+            }
+        }
+
+        // Four violet stones slide along the ring.
+        for ( int32_t i = 0; i < 4; ++i ) {
+            const float angle = now * 0.0007F + static_cast<float>( i ) * static_cast<float>( pi ) / 2;
+            const float x = centerX + std::round( std::cos( angle ) * radiusX );
+            const float y = centerY + std::round( std::sin( angle ) * radiusY );
+            for ( int32_t dy = -2; dy <= 2; ++dy ) {
+                for ( int32_t dx = -2; dx <= 2; ++dx ) {
+                    const int32_t far = std::abs( dx ) + std::abs( dy );
+                    if ( far <= 2 ) {
+                        draw( x + static_cast<float>( dx ), y + static_cast<float>( dy ),
+                              far == 2 ? makeColor( 40, 14, 40 ) : ( dx + dy < 0 ? makeColor( 236, 190, 255 ) : makeColor( 160, 80, 236 ) ), 256 );
+                    }
+                }
+            }
+        }
+
+        // The pointer.
+        const float cosine = std::cos( ringAngle );
+        const float sine = std::sin( ringAngle );
+        const float push = 3 + 1.2F * std::sin( now * 0.0065F );
+        for ( int32_t dy = -height2 - 14; dy <= height2 + 14; ++dy ) {
+            for ( int32_t dx = -width2 - 14; dx <= width2 + 14; ++dx ) {
+                // The same circle without the perspective.
+                const float x = static_cast<float>( dx );
+                const float y = static_cast<float>( dy ) / 0.46F;
+                const float along = x * cosine + y * sine - radiusX - push;
+                const float across = std::fabs( y * cosine - x * sine );
+                const float inside = ( 12 - along ) * 0.80F - across;
+                if ( along < 0 || inside < 0 ) {
+                    continue;
+                }
+                const bool isEdge = along < 1.3F || inside < 1.9F;
+                draw( centerX + static_cast<float>( dx ), centerY + static_cast<float>( dy ),
+                      isEdge ? makeColor( 40, 18, 10 ) : ( y * cosine - x * sine < 0 ? makeColor( 255, 230, 120 ) : makeColor( 230, 160, 50 ) ), 256 );
+            }
+        }
+    }
+
+    void View::Data::drawEffects()
+    {
+        drawMagicTorch();
 
         drawPuffs();
         drawSlashes();
@@ -8795,6 +9032,7 @@ namespace Dungeon
         data.drawBackground();
         Data::ScreenPainter painter( data );
         data.powerEffects.drawGround( painter );
+        data.drawHeroRing();
 
         // Everything that moves.
         data.drawObjects();
