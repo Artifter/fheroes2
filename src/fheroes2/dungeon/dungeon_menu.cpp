@@ -815,7 +815,7 @@ namespace
         }
 
         const EnemyInfo & enemy = getEnemy( actor.kind );
-        info.title = _( enemy.name );
+        info.title = getActorName( actor );
 
         if ( actor.isAlly || actor.has( Status::CHARM ) ) {
             info.text = _( "Fights for you." );
@@ -834,6 +834,10 @@ namespace
         }
         else if ( actor.isHeavy ) {
             info.text = _( "Too heavy to be pushed." );
+        }
+
+        if ( actor.trait != Trait::NONE ) {
+            info.text = std::string( _( getTraitDescription( actor.trait ) ) ) + ' ' + info.text;
         }
 
         info.details = replaceNumber( replaceNumber( _( "Health %{hp}/%{max}" ), "%{hp}", actor.hp ), "%{max}", actor.maxHp );

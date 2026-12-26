@@ -272,6 +272,24 @@ namespace Dungeon
         int32_t damage{ 0 };
     };
 
+    // What makes an elite enemy special.
+    enum class Trait : uint8_t
+    {
+        NONE,
+        // Leaves a bomb when it dies.
+        EXPLOSIVE,
+        // Two smaller ones appear when it dies.
+        SPLITTING,
+        // Gives shields to its friends.
+        GUARDIAN,
+        // Leaves fire behind.
+        FIERY,
+        // Does not rest and makes two steps at once.
+        SWIFT,
+        // Teleports after every wound.
+        BLINKING
+    };
+
     struct Actor
     {
         // Unique for the whole run. The hero always has 'heroId'.
@@ -303,6 +321,12 @@ namespace Dungeon
         bool isFireproof{ false };
         // Fights for the hero permanently.
         bool isAlly{ false };
+
+        Trait trait{ Trait::NONE };
+        // The player has already seen the name of the trait.
+        bool isIntroduced{ false };
+        // The number of blows which will be stopped by a shield.
+        int32_t guard{ 0 };
 
         Intent intent;
 

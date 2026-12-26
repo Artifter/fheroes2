@@ -807,13 +807,25 @@ namespace Dungeon
                 addPickup( { PickupType::HEART, actor.pos, 5, 0, 0, 0, 0 } );
                 addPickup( { PickupType::OIL, actor.pos, 60, 0, 0, 0, 0 } );
             }
-            else if ( chance( actor.isElite ? 40 : 6 ) ) {
+            else if ( actor.isElite ) {
+                // There is always a reward.
+                if ( chance( 12 ) ) {
+                    addPickup( { PickupType::CHEST, actor.pos, 1, 0, 0, 0, 0 } );
+                }
+                else if ( chance( 50 ) ) {
+                    addPickup( { PickupType::HEART, actor.pos, 3, 0, 0, 0, 0 } );
+                }
+                else {
+                    addPickup( { PickupType::CONSUMABLE, actor.pos, random( 0, static_cast<int32_t>( Consumable::COUNT ) - 1 ), 0, 0, 0, 0 } );
+                }
+            }
+            else if ( chance( 6 ) ) {
                 addPickup( { PickupType::HEART, actor.pos, 2, 0, 0, 0, 0 } );
             }
             else if ( chance( 5 ) ) {
                 addPickup( { PickupType::OIL, actor.pos, 25, 0, 0, 0, 0 } );
             }
-            else if ( chance( actor.isElite ? 40 : 3 ) ) {
+            else if ( chance( 3 ) ) {
                 addPickup( { PickupType::CONSUMABLE, actor.pos, random( 0, static_cast<int32_t>( Consumable::COUNT ) - 1 ), 0, 0, 0, 0 } );
             }
 
@@ -2072,7 +2084,7 @@ namespace Dungeon
 
             enemy.id = ++_lastActorId;
 
-            if ( !enemy.isBoss && !enemy.isAlly && depth > 1 && chance( 5 + depth ) ) {
+            if ( !enemy.isBoss && !enemy.isAlly && depth > 1 && chance( 6 + depth * 2 ) ) {
                 makeElite( enemy );
             }
 
