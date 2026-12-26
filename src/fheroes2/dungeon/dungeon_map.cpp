@@ -1321,7 +1321,7 @@ namespace
                 const std::vector<Pos> places = _getTiles( roomId, 'B' );
                 assert( places.size() == 1 );
 
-                Actor boss = makeEnemy( getBossKind( _world.depth ), _world.depth );
+                Actor boss = makeEnemy( getRandomBossKind( _world ), _world.depth );
                 boss.pos = places.front();
                 boss.isAwake = false;
                 _world.enemies.push_back( std::move( boss ) );

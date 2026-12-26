@@ -5967,6 +5967,28 @@ namespace Dungeon
         }
     }
 
+    Color getTraitColor( const Trait trait )
+    {
+        switch ( trait ) {
+        case Trait::EXPLOSIVE:
+            return makeColor( 255, 236, 70 );
+        case Trait::SPLITTING:
+            return makeColor( 180, 255, 50 );
+        case Trait::GUARDIAN:
+            return makeColor( 70, 150, 255 );
+        case Trait::FIERY:
+            return makeColor( 255, 130, 20 );
+        case Trait::SWIFT:
+            return makeColor( 255, 255, 255 );
+        case Trait::BLINKING:
+            return makeColor( 240, 70, 255 );
+        default:
+            break;
+        }
+
+        return makeColor( 255, 200, 60 );
+    }
+
     bool View::Data::getPose( const Visual & visual, Pose & pose ) const
     {
         const CreatureImages & images = getCreatureImages( visual.actor.monsterId );
@@ -6149,8 +6171,13 @@ namespace Dungeon
                 style.outline = darken( makeColor( 250, 40, 30 ), pulse );
                 style.outlinePower = 256;
             }
+            else if ( visual.actor.guard > 0 ) {
+                // One blow will be stopped.
+                style.outline = blend( makeColor( 70, 140, 255 ), makeColor( 220, 240, 255 ), pulse );
+                style.outlinePower = 256;
+            }
             else if ( visual.actor.isElite ) {
-                style.outline = darken( makeColor( 255, 200, 60 ), pulse );
+                style.outline = darken( getTraitColor( visual.actor.trait ), pulse );
                 style.outlinePower = 256;
             }
             else if ( visual.actor.id != heroId ) {

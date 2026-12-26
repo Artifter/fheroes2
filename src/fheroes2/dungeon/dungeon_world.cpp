@@ -623,6 +623,12 @@ namespace Dungeon
             return damage.amount;
         }
 
+        damage.amount = absorbDamage( *this, target, damage );
+        if ( damage.amount <= 0 ) {
+            target.isAwake = true;
+            return 0;
+        }
+
         if ( target.has( Status::MARK ) ) {
             ++damage.amount;
         }
@@ -801,13 +807,25 @@ namespace Dungeon
                 addPickup( { PickupType::HEART, actor.pos, 5, 0, 0, 0, 0 } );
                 addPickup( { PickupType::OIL, actor.pos, 60, 0, 0, 0, 0 } );
             }
-            else if ( chance( actor.isElite ? 40 : 6 ) ) {
+            else if ( actor.isElite ) {
+                // There is always a reward.
+                if ( chance( 12 ) ) {
+                    addPickup( { PickupType::CHEST, actor.pos, 1, 0, 0, 0, 0 } );
+                }
+                else if ( chance( 50 ) ) {
+                    addPickup( { PickupType::HEART, actor.pos, 3, 0, 0, 0, 0 } );
+                }
+                else {
+                    addPickup( { PickupType::CONSUMABLE, actor.pos, random( 0, static_cast<int32_t>( Consumable::COUNT ) - 1 ), 0, 0, 0, 0 } );
+                }
+            }
+            else if ( chance( 6 ) ) {
                 addPickup( { PickupType::HEART, actor.pos, 2, 0, 0, 0, 0 } );
             }
             else if ( chance( 5 ) ) {
                 addPickup( { PickupType::OIL, actor.pos, 25, 0, 0, 0, 0 } );
             }
-            else if ( chance( actor.isElite ? 40 : 3 ) ) {
+            else if ( chance( 3 ) ) {
                 addPickup( { PickupType::CONSUMABLE, actor.pos, random( 0, static_cast<int32_t>( Consumable::COUNT ) - 1 ), 0, 0, 0, 0 } );
             }
 
@@ -1090,7 +1108,7 @@ namespace Dungeon
         moveActor( actor, to, 3 );
     }
 
-    void World::spawnEnemy( const int32_t kind, const Pos & pos, const bool isAlly /* = false */ )
+    void World::spawnEnemy( const int32_t kind, const Pos & pos, const bool isAlly /* = false */, const int32_t health /* = 0 */ )
     {
         if ( enemies.size() + _newEnemies.size() > 80 ) {
             return;
@@ -1099,6 +1117,10 @@ namespace Dungeon
         Actor actor = makeEnemy( kind, depth );
         actor.isAlly = isAlly;
         actor.isAwake = true;
+        if ( health > 0 ) {
+            actor.hp = health;
+            actor.maxHp = health;
+        }
 
         // The closest free tile.
         for ( int32_t range = 0; range <= 3; ++range ) {
@@ -2062,7 +2084,7 @@ namespace Dungeon
 
             enemy.id = ++_lastActorId;
 
-            if ( !enemy.isBoss && !enemy.isAlly && depth > 1 && chance( 5 + depth ) ) {
+            if ( !enemy.isBoss && !enemy.isAlly && depth > 1 && chance( 6 + depth * 2 ) ) {
                 makeElite( enemy );
             }
 
