@@ -18,6 +18,8 @@
  *   59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.             *
  ***************************************************************************/
 
+#include "dungeon_view.h"
+
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -33,7 +35,6 @@
 #include "battle_animation.h"
 #include "dungeon_items.h"
 #include "dungeon_menu.h"
-#include "dungeon_view.h"
 #include "game_assets.h"
 #include "icn.h"
 #include "image.h"
@@ -617,6 +618,8 @@ namespace Dungeon
             std::vector<int32_t> moveOffsets;
             // Legs are together in these two frames. The creature stands on the middle of a tile at this moment, so it is able to stop there.
             std::array<int32_t, 2> movePoses{ 0, 0 };
+            // Legs are as far from each other as possible in these frames: between the first and the second pose and after the second one.
+            std::array<int32_t, 2> moveStrides{ 0, 0 };
             // Frames of the flight are played even if the creature does not move forward.
             bool isMoveInAir{ false };
             // How much lower these frames must be drawn.
@@ -747,6 +750,19 @@ namespace Dungeon
             }
 
             images.movePoses = { first, second % count };
+
+            for ( size_t leg = 0; leg < 2; ++leg ) {
+                const int32_t from = leg == 0 ? first : second;
+                const int32_t to = leg == 0 ? second : first + count;
+
+                int32_t best = ( from + to ) / 2;
+                for ( int32_t i = from + ( to - from ) / 4; i <= to - ( to - from ) / 4; ++i ) {
+                    if ( spread[static_cast<size_t>( i % count )] > spread[static_cast<size_t>( best % count )] ) {
+                        best = i;
+                    }
+                }
+                images.moveStrides[leg] = best % count;
+            }
         }
 
         const CreatureImages & getCreatureImages( const int32_t monsterId )
@@ -1194,6 +1210,14 @@ namespace Dungeon
             float walked{ 0 };
             // How long the creature has been standing.
             double restTime{ 10000 };
+            // How strong the movement is visible: 0 is standing, 1 is running.
+            float motion{ 0 };
+            // The body leans forward while running and swings a bit after a stop. This is the horizontal shift of a pixel for every pixel of its height.
+            float lean{ 0 };
+            float leanSpeed{ 0 };
+            // 1 is looking right, -1 is looking left. Everything between them is turning around.
+            float turn{ 1 };
+            bool isTurnReady{ false };
 
             float lungeX{ 0 };
             float lungeY{ 0 };
@@ -1831,6 +1855,11 @@ namespace Dungeon
             bool isFlipped{ false };
             float scaleX{ 1 };
             float scaleY{ 1 };
+            // Rows are shifted aside: it is a lean of the body. The value is for one row, the row of feet does not move.
+            float lean{ 0 };
+            int32_t feetRow{ 0 };
+            // Columns are shifted up: it is a swing of an animal which gallops. The value is for one column, the middle one does not move.
+            float pitch{ 0 };
             // 0 .. 256
             uint32_t alpha{ 256 };
             // The color which replaces the original one before and after the light. 0 .. 256.
@@ -2186,6 +2215,8 @@ namespace Dungeon
         void playEverything();
         void updateQueue( const double deltaTime );
         void moveVisual( Visual & visual, const double deltaTime );
+        void swingVisual( Visual & visual, const double deltaTime, const float speedX, const float speedY );
+        void makeFootstep( const Visual & visual );
         void land( const Visual & visual );
         void updateVisuals( const double deltaTime );
         int32_t getLostTarget( const Visual & visual ) const;
@@ -2843,6 +2874,14 @@ namespace Dungeon
             point.speed = point.length / duration;
         }
 
+        if ( visual.frames != nullptr ) {
+            // Nobody scratches his head while running.
+            const CreatureImages & images = getCreatureImages( visual.actor.monsterId );
+            if ( std::any_of( images.gestures.begin(), images.gestures.end(),
+                              [&visual]( const std::vector<int32_t> & gesture ) { return &gesture == visual.frames; } ) ) {
+                visual.frames = nullptr;
+            }
+        }
         if ( visual.path.empty() ) {
             // The next step is made with the other leg.
             visual.walked = std::round( visual.walked / static_cast<float>( tileSize ) ) * static_cast<float>( tileSize );
@@ -3439,9 +3478,14 @@ namespace Dungeon
 
     void View::Data::moveVisual( Visual & visual, const double deltaTime )
     {
+        const float oldX = visual.x;
+        const float oldY = visual.y;
+        const bool isStepping = !visual.path.empty() && visual.path.front().kind == 0;
+
         if ( visual.path.empty() ) {
             visual.speed = 0;
             visual.restTime += deltaTime;
+            swingVisual( visual, deltaTime, 0, 0 );
             return;
         }
         visual.restTime = 0;
@@ -3495,20 +3539,75 @@ namespace Dungeon
             if ( step >= distance ) {
                 visual.x = point.x;
                 visual.y = point.y;
-                visual.walked += distance;
+                // Every tile is exactly one step, a diagonal one too.
+                visual.walked = std::round( ( visual.walked + distance ) / static_cast<float>( tileSize ) ) * static_cast<float>( tileSize );
                 visual.path.erase( visual.path.begin() );
 
                 if ( visual.path.empty() ) {
                     visual.speed = 0;
                     land( visual );
                 }
+                else if ( point.kind == 0 ) {
+                    makeFootstep( visual );
+                }
             }
             else {
                 visual.x += dx / distance * step;
                 visual.y += dy / distance * step;
-                visual.walked += step;
+                visual.walked += point.kind == 0 && point.length > static_cast<float>( tileSize ) ? step * static_cast<float>( tileSize ) / point.length : step;
             }
         }
+
+        if ( isStepping && deltaTime > 0 ) {
+            const float fullSpeed = usualSpeed * static_cast<float>( deltaTime );
+            swingVisual( visual, deltaTime, ( visual.x - oldX ) / fullSpeed, ( visual.y - oldY ) / fullSpeed );
+        }
+        else {
+            swingVisual( visual, deltaTime, 0, 0 );
+        }
+    }
+
+    // The body does not follow legs at once: it leans forward when the creature runs and swings when it stops. The speed is 1 for a usual step.
+    void View::Data::swingVisual( Visual & visual, const double deltaTime, const float speedX, const float speedY )
+    {
+        const CreatureImages & images = getCreatureImages( visual.actor.monsterId );
+
+        // Big creatures are heavy and animals run with their whole body.
+        const float power = images.isWide ? 0.05F : std::clamp( 0.17F - static_cast<float>( images.height ) * 0.0009F, 0.06F, 0.13F );
+        const float targetLean = std::clamp( speedX, -1.5F, 1.5F ) * power;
+        const float targetMotion = std::min( std::hypot( speedX, speedY ), 1.0F );
+
+        double timeLeft = std::min( deltaTime, 200.0 );
+        while ( timeLeft > 0 ) {
+            const float part = static_cast<float>( std::min( timeLeft, 2.0 ) ) / 1000;
+            timeLeft -= 2.0;
+
+            // A spring which makes about 3 swings per second.
+            visual.leanSpeed += ( ( targetLean - visual.lean ) * 480.0F - visual.leanSpeed * 20.0F ) * part;
+            visual.lean += visual.leanSpeed * part;
+            visual.motion += ( targetMotion - visual.motion ) * std::min( part * ( targetMotion > visual.motion ? 30.0F : 11.0F ), 1.0F );
+        }
+
+        const float direction = visual.isLookingLeft ? -1.0F : 1.0F;
+        if ( !visual.isTurnReady ) {
+            // It has just appeared.
+            visual.isTurnReady = true;
+            visual.turn = direction;
+        }
+        const float turnStep = static_cast<float>( deltaTime / 40 );
+        visual.turn = direction > 0 ? std::min( visual.turn + turnStep, 1.0F ) : std::max( visual.turn - turnStep, -1.0F );
+    }
+
+    void View::Data::makeFootstep( const Visual & visual )
+    {
+        const Pos pos{ static_cast<int32_t>( visual.x ) / tileSize, static_cast<int32_t>( visual.y ) / tileSize };
+        if ( visual.actor.isFlying || visual.actor.isGhost || !isVisible( pos ) ) {
+            return;
+        }
+
+        const bool isWet = getType( pos ) == TileType::WATER;
+        addParticles( visual.x, visual.y + 14, 0, isWet ? 5 : 2, isWet ? 60.0F : 26.0F, isWet ? makeColor( 150, 210, 220 ) : makeColor( 150, 140, 128 ),
+                      isWet ? makeColor( 40, 90, 110 ) : makeColor( 70, 66, 60 ), 0.28F, ParticleKind::DUST, isWet ? 300.0F : 20.0F, 2 );
     }
 
     void View::Data::land( const Visual & visual )
@@ -3575,7 +3674,7 @@ namespace Dungeon
                     visual.gestureDelay = static_cast<double>( effectRandom.get( 1500, 6000 ) );
                 }
             }
-            else if ( !images.gestures.empty() && !visual.actor.has( Status::FROZEN ) ) {
+            else if ( !images.gestures.empty() && !visual.actor.has( Status::FROZEN ) && visual.path.empty() ) {
                 visual.gestureDelay -= deltaTime;
                 if ( visual.gestureDelay <= 0 && ( visual.actor.isAwake || visual.actor.id == heroId ) ) {
                     visual.frames = &images.gestures[static_cast<size_t>( effectRandom.getInt( 0, static_cast<int32_t>( images.gestures.size() ) - 1 ) )];
@@ -5493,6 +5592,7 @@ namespace Dungeon
             int32_t source{ -1 };
             int32_t from{ 0 };
             int32_t to{ 0 };
+            int32_t shiftY{ 0 };
             std::array<uint32_t, 3> light{};
         };
 
@@ -5504,6 +5604,7 @@ namespace Dungeon
             column.from = startX + static_cast<int32_t>( std::floor( static_cast<float>( i - 1 ) * stepX + 0.5F ) );
             column.to = startX + static_cast<int32_t>( std::floor( static_cast<float>( i ) * stepX + 0.5F ) );
             column.source = i == 0 || i == spriteWidth + 1 ? -1 : ( style.isFlipped ? spriteWidth - i : i - 1 );
+            column.shiftY = -static_cast<int32_t>( std::lround( static_cast<float>( i - 1 - spriteWidth / 2 ) * style.pitch * static_cast<float>( scale ) ) );
 
             Rgb light{ 1, 1, 1 };
             if ( style.lightY >= 0 ) {
@@ -5532,13 +5633,18 @@ namespace Dungeon
         for ( int32_t row = -1; row <= spriteHeight; ++row ) {
             const int32_t fromY = startY + static_cast<int32_t>( std::floor( static_cast<float>( row ) * stepY + 0.5F ) );
             const int32_t toY = startY + static_cast<int32_t>( std::floor( static_cast<float>( row + 1 ) * stepY + 0.5F ) );
-            if ( toY <= 0 || fromY >= outputHeight || fromY >= toY ) {
+            if ( fromY >= toY ) {
                 continue;
             }
+            const int32_t shiftX = static_cast<int32_t>( std::lround( static_cast<float>( style.feetRow - row ) * style.lean * static_cast<float>( scale ) ) );
 
             for ( int32_t i = 0; i < spriteWidth + 2; ++i ) {
                 const Column & column = columns[static_cast<size_t>( i )];
-                if ( column.to <= 0 || column.from >= outputWidth ) {
+                const int32_t blockLeft = column.from + shiftX;
+                const int32_t blockRight = column.to + shiftX;
+                const int32_t blockTop = fromY + column.shiftY;
+                const int32_t blockBottom = toY + column.shiftY;
+                if ( blockRight <= 0 || blockLeft >= outputWidth || blockBottom <= 0 || blockTop >= outputHeight ) {
                     continue;
                 }
 
@@ -5570,10 +5676,10 @@ namespace Dungeon
 
                     if ( style.alpha >= 250 ) {
                         // The dithering belongs to the sprite, so it moves together with it.
-                        fillScreen( column.from, fromY, column.to, toY, getColorId( color, column.source, row ) );
+                        fillScreen( blockLeft, blockTop, blockRight, blockBottom, getColorId( color, column.source, row ) );
                     }
                     else {
-                        blendScreen( column.from, fromY, column.to, toY, color, style.alpha );
+                        blendScreen( blockLeft, blockTop, blockRight, blockBottom, color, style.alpha );
                     }
                     continue;
                 }
@@ -5583,10 +5689,10 @@ namespace Dungeon
                           || ( i > 0 && isSolid( columns[static_cast<size_t>( i - 1 )].source, row ) )
                           || ( i <= spriteWidth && isSolid( columns[static_cast<size_t>( i + 1 )].source, row ) ) ) ) {
                     if ( isOutlineSolid ) {
-                        fillScreen( column.from, fromY, column.to, toY, outlineId );
+                        fillScreen( blockLeft, blockTop, blockRight, blockBottom, outlineId );
                     }
                     else {
-                        blendScreen( column.from, fromY, column.to, toY, style.outline, style.outlinePower );
+                        blendScreen( blockLeft, blockTop, blockRight, blockBottom, style.outline, style.outlinePower );
                     }
                 }
             }
@@ -5705,8 +5811,15 @@ namespace Dungeon
                 const size_t leg = static_cast<size_t>( std::floor( walkedTiles ) ) % 2;
                 const int32_t from = images.movePoses[leg];
                 const int32_t to = images.movePoses[1 - leg];
-                const int32_t length = to > from ? to - from : to - from + count;
-                moveIndex = ( from + static_cast<int32_t>( tilePart * static_cast<float>( length ) + 0.5F ) ) % count;
+                const int32_t stride = images.moveStrides[leg];
+
+                // Legs are together on the floor and wide apart in the air. The widest pose is the most expressive one, so it is visible longer.
+                const float side = tilePart * 2 - 1;
+                const float part = std::pow( std::fabs( side ), 1.5F );
+                const int32_t edge = side < 0 ? from : to;
+                const int32_t length = side < 0 ? ( stride - edge + count ) % count : ( edge - stride + count ) % count;
+                const int32_t shift = static_cast<int32_t>( std::lround( part * static_cast<float>( length ) ) );
+                moveIndex = ( side < 0 ? stride - shift + count : stride + shift ) % count;
             }
         }
         const bool isWalking = moveIndex >= 0;
@@ -5743,13 +5856,7 @@ namespace Dungeon
 
         if ( !isDead && !visual.path.empty() ) {
             const Waypoint & point = visual.path.front();
-            if ( point.kind == 0 ) {
-                // The walking animation has its own ups and downs.
-                if ( !isWalking ) {
-                    jump += ( 1 - std::cos( tilePart * 2 * static_cast<float>( pi ) ) ) * 1.2F;
-                }
-            }
-            else {
+            if ( point.kind != 0 ) {
                 const float distance = std::hypot( point.x - visual.x, point.y - visual.y );
                 const float progress = 1 - std::min( distance / std::max( point.length, 1.0F ), 1.0F );
                 jump += std::sin( progress * static_cast<float>( pi ) ) * ( point.kind == 1 ? 16.0F : 5.0F );
@@ -5762,6 +5869,37 @@ namespace Dungeon
             const float power = static_cast<float>( std::min( visual.restTime / 500, 1.0 ) );
             style.scaleY = 1.0F + power * 0.018F * std::sin( age * speed );
             style.scaleX = 1.0F - power * 0.010F * std::sin( age * speed );
+        }
+
+        if ( !isDead ) {
+            // Every step is a short leap. The body is pressed down when it lands and is stretched in the air. It fades out after a stop.
+            const float wave = std::cos( tilePart * 2 * static_cast<float>( pi ) );
+            const bool isGliding = images.isShapeshifter || visual.actor.isGhost;
+            const float weight = std::clamp( static_cast<float>( images.height ) / 60.0F, 0.6F, 2.0F );
+
+            if ( !visual.actor.isFlying && !isGliding ) {
+                jump += 4 * tilePart * ( 1 - tilePart ) * ( images.isWide ? 6.0F : 5.5F / weight ) * visual.motion;
+                style.scaleY *= 1.0F - 0.055F * wave * visual.motion;
+                style.scaleX *= 1.0F + 0.035F * wave * visual.motion;
+            }
+            else if ( isGliding ) {
+                jump += ( 1 - wave ) * 1.2F * visual.motion;
+            }
+
+            style.lean = visual.lean;
+            if ( images.isWide ) {
+                // The front part of an animal goes up at first and lands at first.
+                const float swing = std::sin( tilePart * 2 * static_cast<float>( pi ) ) * 0.075F * visual.motion;
+                style.pitch = visual.actor.isFlying ? 0.0F : ( visual.isLookingLeft ? -swing : swing );
+            }
+            else if ( !visual.actor.isFlying && !isGliding ) {
+                // Moving up and down is not visible from the side, so the body rolls from one leg to another.
+                const float sideways = std::max( 1.0F - std::fabs( visual.lean ) * 16.0F, 0.0F );
+                style.lean += std::sin( walkedTiles * static_cast<float>( pi ) ) * 0.075F * sideways * visual.motion;
+            }
+
+            // Turning around takes a moment.
+            style.scaleX *= 0.62F + 0.38F * ( visual.isTurnReady ? std::fabs( visual.turn ) : 1.0F );
         }
 
         if ( visual.actor.isFlying && !isDead ) {
@@ -5787,7 +5925,7 @@ namespace Dungeon
             x += std::sin( static_cast<float>( time ) * 0.045F ) * 0.8F;
         }
 
-        style.isFlipped = visual.isLookingLeft;
+        style.isFlipped = isDead || !visual.isTurnReady ? visual.isLookingLeft : visual.turn < 0;
         style.minLight = visual.actor.id == heroId ? 0.55F : 0.40F;
         style.lightY = visual.y + 9;
 
@@ -5845,6 +5983,7 @@ namespace Dungeon
         style.body = visual.body.get();
         style.bodyX = offset;
         style.bodyY = sprite.y();
+        style.feetRow = -sprite.y();
 
         pose.sprite = &sprite;
         pose.x = static_cast<double>( x + offsetX * style.scaleX );
