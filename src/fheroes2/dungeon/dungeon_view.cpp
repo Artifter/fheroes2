@@ -6182,6 +6182,26 @@ namespace Dungeon
             const float limit = static_cast<float>( ( y + 1 ) * tileSize );
             while ( next < order.size() && ( order[next]->y < limit || y == lastRow ) ) {
                 const Visual & visual = *order[next];
+                if ( visual.actor.id == heroId && visual.deathTime < 0 ) {
+                    // Every transformation is a circle of sparks which turns around the feet.
+                    for ( size_t i = 0; i < auras.size(); ++i ) {
+                        const double radius = 24 + 6 * static_cast<double>( i );
+                        const double turn = time * ( i % 2 == 0 ? 0.0016 : -0.0016 );
+                        drawGlow( visual.x, visual.y + 8, 40, auras[i], 90 );
+                        for ( int32_t dot = 0; dot < 36; ++dot ) {
+                            // Three arcs with gaps, the head of every arc is the brightest.
+                            const int32_t place = dot % 12;
+                            if ( place > 8 ) {
+                                continue;
+                            }
+                            const double angle = turn + 2 * pi * dot / 36;
+                            const bool isHead = place == ( i % 2 == 0 ? 8 : 0 );
+                            drawBlock( static_cast<double>( visual.x ) + std::cos( angle ) * radius,
+                                       static_cast<double>( visual.y ) + 13 + std::sin( angle ) * radius * 0.45, isHead ? 3 : 2, isHead ? 3 : 2,
+                                       isHead ? addLight( auras[i], makeColor( 90, 90, 90 ), 256 ) : auras[i] );
+                        }
+                    }
+                }
                 drawCreature( visual );
                 ++next;
 
