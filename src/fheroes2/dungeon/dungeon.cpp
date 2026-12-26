@@ -45,7 +45,7 @@ namespace
     using namespace Dungeon;
 
     // The key which is being held repeats the step after this time. A short press must always make only one step.
-    constexpr double firstRepeatDelay{ 170 };
+    constexpr double firstRepeatDelay{ 180 };
     // The next steps follow without a pause, see stepDuration.
 
     // The same when enemies are near: the player needs time to see what they are going to do.
@@ -294,8 +294,9 @@ namespace
 
         void _repeatStep( const double deltaTime )
         {
+            // The step begins during the next frame. It must be known already now, otherwise the hero would slow down for a moment.
             _repeatTime -= deltaTime;
-            if ( _repeatTime > 0 ) {
+            if ( _repeatTime >= deltaTime ) {
                 return;
             }
 
