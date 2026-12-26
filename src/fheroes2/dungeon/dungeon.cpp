@@ -52,7 +52,9 @@ namespace
     constexpr double carefulStepDuration{ 270 };
 
     // The last moments of the hero must be visible before the results.
-    constexpr double endingDuration{ 1700 };
+    constexpr double endingDuration{ 2100 };
+    // The player can skip the rest of it with any key.
+    constexpr double shortestEnding{ 650 };
 
     // The screen limits the frame rate itself in most cases. This is the limit for all others.
     constexpr double minFrameDuration{ 1000.0 / 144 };
@@ -119,6 +121,12 @@ namespace
                 // This call must not draw anything by itself, otherwise some frames would be shown twice and the movement would not be smooth.
                 if ( !le.HandleEvents( false, true ) ) {
                     return RunResult::QUIT;
+                }
+
+                if ( _world.state != RunState::PLAYING && _endingTime > shortestEnding
+                     && ( le.MouseClickLeft() || ( le.isAnyKeyPressed() && !le.isKeyPressRepeated() ) ) ) {
+                    _endingTime = endingDuration;
+                    continue;
                 }
 
                 // The operating system repeats key events with its own speed. They must be ignored, otherwise the hero would run too fast and without any control.
