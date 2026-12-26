@@ -25,6 +25,7 @@
 #include <cassert>
 #include <cstddef>
 
+#include "dungeon_enemies.h"
 #include "monster.h"
 #include "translations.h"
 
@@ -74,16 +75,45 @@ namespace
         return true;
     }
 
+    int32_t getWolfKind()
+    {
+        const std::vector<EnemyInfo> & kinds = getEnemies();
+        const auto iter = std::find_if( kinds.begin(), kinds.end(), []( const EnemyInfo & info ) { return info.monsterId == Monster::WOLF; } );
+        return iter == kinds.end() ? -1 : iter->kind;
+    }
+
     bool howl( World & world, const Pos & /* direction */ )
     {
+        constexpr int32_t packSize{ 2 };
+        static const int32_t wolfKind = getWolfKind();
+
         const std::vector<Actor *> targets = world.getEnemiesAround( world.hero.pos, 5 );
-        if ( targets.empty() ) {
+
+        int32_t wolves = 0;
+        bool isAnyoneHurt = false;
+        for ( Actor & actor : world.enemies ) {
+            if ( actor.isAlly && actor.isAlive() && actor.kind == wolfKind ) {
+                ++wolves;
+                isAnyoneHurt = isAnyoneHurt || actor.hp < actor.maxHp;
+            }
+        }
+
+        if ( targets.empty() && wolves >= packSize && !isAnyoneHurt ) {
             return false;
         }
 
         for ( Actor * target : targets ) {
             world.addStatus( *target, Status::MARK, 6 );
-            world.addStatus( *target, Status::FEAR, 2 );
+        }
+
+        for ( Actor & actor : world.enemies ) {
+            if ( actor.isAlly && actor.isAlive() && actor.kind == wolfKind ) {
+                world.heal( actor, actor.maxHp );
+            }
+        }
+
+        if ( wolves < packSize && wolfKind >= 0 ) {
+            world.spawnEnemy( wolfKind, world.hero.pos, true );
         }
 
         return true;
@@ -91,6 +121,12 @@ namespace
 
     bool volley( World & world, const Pos & direction )
     {
+        // At first away from those who are too close.
+        if ( dash( world, direction * -1, 2 ) > 0 ) {
+            world.hero.facing = direction;
+            world.nextStep();
+        }
+
         Attack attack = world.makeAttack( direction );
         attack.shootingRange = std::max( attack.shootingRange, 5 );
 
@@ -264,7 +300,7 @@ namespace
             info.name = gettext_noop( "Wolf" );
             info.attackDescription = gettext_noop( "Bites twice, so every item that works on a hit works twice." );
             info.abilityName = gettext_noop( "Howl" );
-            info.abilityDescription = gettext_noop( "Enemies within 5 tiles run away and take 1 more damage from everything." );
+            info.abilityDescription = gettext_noop( "A wolf of your pack joins you, up to 2, and enemies within 5 tiles take 1 more damage for 6 turns." );
             info.stats = makeStats( 10, 1, 10 );
             info.useAbility = howl;
             info.onAttack = []( World & /* world */, Attack & attack ) { ++attack.repeats; };
@@ -276,8 +312,8 @@ namespace
             info.name = gettext_noop( "Elf" );
             info.attackDescription = gettext_noop( "Shoots up to 4 tiles away, but has little health." );
             info.abilityName = gettext_noop( "Volley" );
-            info.abilityDescription = gettext_noop( "Shoot in all 8 directions at once." );
-            info.stats = makeStats( 8, 1, 7 );
+            info.abilityDescription = gettext_noop( "Jump 2 tiles back and shoot in all 8 directions at once." );
+            info.stats = makeStats( 9, 1, 7 );
             info.stats.shootingRange = 4;
             info.useAbility = volley;
         }
@@ -315,7 +351,7 @@ namespace
             info.attackDescription = gettext_noop( "Shoots 3 tiles away and the bolt jumps to 1 more enemy." );
             info.abilityName = gettext_noop( "Fire Blink" );
             info.abilityDescription = gettext_noop( "Teleport 4 tiles forward and leave an explosion behind." );
-            info.stats = makeStats( 7, 1, 8 );
+            info.stats = makeStats( 8, 1, 7 );
             info.stats.shootingRange = 3;
             info.useAbility = blink;
             info.onAttack = []( World & /* world */, Attack & attack ) { ++attack.bounces; };

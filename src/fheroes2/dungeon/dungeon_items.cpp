@@ -1430,9 +1430,9 @@ namespace
         };
 
         {
-            ItemInfo & info
-                = addTransformation( Artifact::ELEMENTAL_RING, Family::FIRE, gettext_noop( "Phoenix" ),
-                                     gettext_noop( "You fly and cannot burn. Once on every floor you rise from the ashes, and the explosion deals 8 damage." ) );
+            ItemInfo & info = addTransformation(
+                Artifact::ELEMENTAL_RING, Family::FIRE, gettext_noop( "Phoenix" ),
+                gettext_noop( "You fly and cannot burn. Once on every floor you rise from the ashes with a quarter of your health, and the explosion deals 8 damage." ) );
             info.updateStats = []( HeroStats & stats, const World & /* unused */ ) { stats.isFlying = true; };
             info.onHurt = stopBurning;
             info.onTurn = []( World & world, OwnedItem & /* unused */ ) { world.hero[Status::BURNING] = 0; };
@@ -1443,7 +1443,7 @@ namespace
                 }
 
                 item.counter = 1;
-                world.hero.hp = ( world.hero.maxHp + 1 ) / 2;
+                world.hero.hp = ( world.hero.maxHp + 3 ) / 4;
                 reportPower( world, item, world.hero.pos );
                 world.explode( world.hero.pos, 3, makeDamage( 8, Element::FIRE, 0 ), false );
                 return true;
