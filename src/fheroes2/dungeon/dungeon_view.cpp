@@ -33,7 +33,9 @@
 #include <utility>
 
 #include "battle_animation.h"
+#include "dungeon_enemies.h"
 #include "dungeon_items.h"
+#include "dungeon_map_rooms.h"
 #include "dungeon_menu.h"
 #include "game_assets.h"
 #include "icn.h"
@@ -1999,6 +2001,18 @@ namespace Dungeon
             }
         }
 
+        Color getScrollColor( const int32_t scroll )
+        {
+            switch ( static_cast<Scroll>( scroll ) ) {
+            case Scroll::SIGHT:
+                return makeColor( 255, 220, 90 );
+            case Scroll::SHIELD:
+                return makeColor( 90, 170, 255 );
+            default:
+                return makeColor( 255, 60, 50 );
+            }
+        }
+
         // The number of pixels of the background which are processed together.
         constexpr int32_t blockSize{ 16 };
 
@@ -2053,6 +2067,7 @@ namespace Dungeon
         // The copy which is changed at the moment when the player sees it.
         std::vector<Cell> cells;
         std::vector<Pickup> pickups;
+        std::vector<Fixture> fixtures;
         std::vector<Bomb> bombs;
 
         // They change smoothly: 0 .. 1.
@@ -2284,6 +2299,8 @@ namespace Dungeon
         void drawGrains();
         void drawCreature( const Visual & visual );
         void drawPickup( const Pickup & pickup );
+        void drawFixture( const Fixture & fixture );
+        void drawKeg( const Pos & pos, const bool isBurning );
         void drawObjects();
         void drawSigns();
         void drawFireOnScreen( const double x, const double y, const float flameHeight, const int32_t seed );
@@ -2302,6 +2319,7 @@ namespace Dungeon
         theme = world.floor.theme;
         cells = world.floor.cells;
         pickups = world.floor.pickups;
+        fixtures = world.floor.fixtures;
         bombs = world.bombs;
 
         visibility.assign( cells.size(), 0.0F );
@@ -2393,6 +2411,7 @@ namespace Dungeon
     {
         updateCells( true );
         pickups = world.floor.pickups;
+        fixtures = world.floor.fixtures;
         bombs = world.bombs;
 
         std::vector<const Actor *> actors;
@@ -2661,6 +2680,30 @@ namespace Dungeon
                             Color & color = ground.at( startX + holeX + x, startY + holeY + y );
                             color = y == 2 || ( y == 1 && std::abs( x ) > 2 ) ? blend( color, makeColor( 200, 190, 180 ), 90 ) : makeColor( 8, 6, 8 );
                         }
+                    }
+                }
+            }
+        }
+        else if ( type == TileType::CRUMBLING ) {
+            // Loose plates with holes between them.
+            for ( int32_t y = 0; y < tileSize; ++y ) {
+                for ( int32_t x = 0; x < tileSize; ++x ) {
+                    const int32_t noise = static_cast<int32_t>( getHash( ( startX + x ) / 3, ( startY + y ) / 3, 911 ) % 3 );
+                    // Every tile consists of four plates of different size.
+                    const int32_t splitX = 20 + static_cast<int32_t>( getHash( pos.x, pos.y, 912 ) % 9 );
+                    const int32_t splitY = 20 + static_cast<int32_t>( getHash( pos.x, pos.y, 913 ) % 9 );
+                    const int32_t edgeX = std::min( { x, tileSize - 1 - x, std::abs( x - splitX - ( y < splitY ? 0 : 4 ) ) } );
+                    const int32_t edgeY = std::min( { y, tileSize - 1 - y, std::abs( y - splitY - ( x < splitX ? 0 : 3 ) ) } );
+                    const int32_t edge = std::min( edgeX, edgeY ) - noise;
+                    Color & color = ground.at( startX + x, startY + y );
+                    if ( edge < 1 ) {
+                        color = makeColor( 6, 4, 8 );
+                    }
+                    else if ( edge < 2 ) {
+                        color = darken( color, 120 );
+                    }
+                    else {
+                        color = blend( color, toColor( mood.wall.bright ), edge < 4 ? 70 : 30 );
                     }
                 }
             }
@@ -3291,6 +3334,11 @@ namespace Dungeon
                     }
                 }
                 masks.clear();
+            }
+            if ( event.flag ) {
+                // Only a piece of the floor.
+                addParticles( x, y, 2, 18, 80, toColor( getMood( theme ).floor.bright ), toColor( getMood( theme ).floor.dark ), 0.5F, ParticleKind::DUST, 420, 4 );
+                break;
             }
             addParticles( x, y, 20, 40, 190, toColor( getMood( theme ).wall.bright ), toColor( getMood( theme ).wall.dark ), 0.8F, ParticleKind::DUST, 420, 4 );
             shakePower = std::max( shakePower, 7.0 );
@@ -4411,7 +4459,7 @@ namespace Dungeon
                 addSource( x, y, 100, color * 0.9F, pickup.pos );
             }
             else if ( pickup.type == PickupType::CHEST ) {
-                addSource( x, y, 70, { 0.40F, 0.32F, 0.12F }, pickup.pos );
+                addSource( x, y, 70, pickup.value == 2 ? Rgb{ 0.80F, 0.10F, 0.10F } : Rgb{ 0.40F, 0.32F, 0.12F }, pickup.pos );
             }
             else if ( pickup.type == PickupType::HEART ) {
                 addSource( x, y, 60, { 0.50F, 0.10F, 0.12F }, pickup.pos );
@@ -5306,6 +5354,36 @@ namespace Dungeon
             }
         }
 
+        for ( const Fixture & fixture : fixtures ) {
+            if ( !isVisible( fixture.pos ) ) {
+                continue;
+            }
+
+            const float x = getCenterX( fixture.pos );
+            const float y = getCenterY( fixture.pos );
+            const uint32_t pulse = static_cast<uint32_t>( 90 + 20 * std::sin( static_cast<float>( time ) * 0.0038F ) );
+
+            switch ( fixture.type ) {
+            case FixtureType::IDOL:
+                drawGlow( x, y - 8, 46, makeColor( 255, 200, 60 ), pulse );
+                break;
+            case FixtureType::STATUE:
+                drawGlow( x, y, 50, makeColor( 220, 40, 40 ), pulse );
+                break;
+            case FixtureType::SCROLL:
+                drawGlow( x, y - 8, 42, getScrollColor( fixture.value ), pulse );
+                break;
+            case FixtureType::FORGE:
+                drawGlow( x, y + 4, 60, makeColor( 255, 120, 30 ), pulse );
+                drawTorchFlame( x - 10, y + 20, 22, 0.4F, 1 );
+                drawTorchFlame( x + 10, y + 20, 24, 2.6F, 1 );
+                drawTorchFlame( x, y + 22, 28, 4.9F, 1 );
+                break;
+            default:
+                break;
+            }
+        }
+
         for ( const Pickup & pickup : pickups ) {
             if ( !isVisible( pickup.pos ) ) {
                 continue;
@@ -5315,6 +5393,11 @@ namespace Dungeon
             const float y = getCenterY( pickup.pos );
 
             switch ( pickup.type ) {
+            case PickupType::CHEST:
+                if ( pickup.value == 2 ) {
+                    drawGlow( x, y, 48 + 6 * std::sin( static_cast<float>( time ) * 0.004F ), makeColor( 230, 20, 30 ), 170 );
+                }
+                break;
             case PickupType::HEART:
                 drawGlow( x, y - 2, 26, makeColor( 255, 60, 70 ), 100 );
                 break;
@@ -6060,6 +6143,17 @@ namespace Dungeon
             drawIcon( Icon::KEY, x - 7, y - 5 - bob, 256 );
             break;
         case PickupType::CHEST:
+            if ( pickup.value == 2 ) {
+                // The curse is visible from afar.
+                style.outline = makeColor( 255, 40, 40 );
+                style.tint = makeColor( 150, 20, 30 );
+                style.tintPower = 70;
+                drawCentered( Assets::getImage( ICN::OBJNRSRC, 19 ), 1.2F, 0 );
+                style.tintPower = 0;
+                style.outline = makeColor( 40, 0, 0 );
+                drawCentered( Assets::getImage( ICN::SPELLS, 25 ), 0.7F, 26 + bob );
+                break;
+            }
             drawCentered( Assets::getImage( ICN::OBJNRSRC, 19 ), 1.0F, 0 );
             break;
         case PickupType::CONSUMABLE: {
@@ -6083,6 +6177,116 @@ namespace Dungeon
                           1.0F, 12 + bob );
             break;
         }
+        default:
+            break;
+        }
+    }
+
+    void View::Data::drawKeg( const Pos & pos, const bool isBurning )
+    {
+        const double x = static_cast<double>( getCenterX( pos ) );
+        const double y = static_cast<double>( getCenterY( pos ) );
+        const fheroes2::Sprite & sprite = Assets::getImage( ICN::COBJ0003, 0 );
+
+        SpriteStyle style;
+        style.lightY = static_cast<float>( y ) + 6;
+        style.minLight = 0.5F;
+        style.outline = makeColor( 10, 6, 8 );
+        style.outlinePower = 256;
+        if ( isBurning ) {
+            // It is going to explode at any moment.
+            style.flash = makeColor( 255, 90, 20 );
+            style.flashPower = static_cast<uint32_t>( 90 + 80 * std::sin( static_cast<float>( time ) * 0.03F ) );
+        }
+        drawSprite( sprite, x - sprite.width() / 2, y + 16 - sprite.height(), style );
+
+        // The powder is black and the fuse is always ready.
+        drawBlock( x + 2, y + 6 - sprite.height(), 2, 11, makeColor( 220, 200, 160 ) );
+        if ( isBurning ) {
+            drawFireOnScreen( x + 3, y + 8 - sprite.height(), 16, pos.x );
+        }
+    }
+
+    void View::Data::drawFixture( const Fixture & fixture )
+    {
+        const double x = static_cast<double>( getCenterX( fixture.pos ) );
+        const double y = static_cast<double>( getCenterY( fixture.pos ) );
+        const double bob = std::sin( time * 0.0038 + fixture.pos.x ) * 2.6;
+
+        SpriteStyle style;
+        style.lightY = static_cast<float>( y ) + 6;
+        style.minLight = 0.7F;
+        style.outline = makeColor( 10, 6, 8 );
+        style.outlinePower = 256;
+
+        const auto drawCentered = [this, &style, x, y]( const fheroes2::Sprite & sprite, const float size, const double lift ) {
+            style.scaleX = size;
+            style.scaleY = size;
+            const double realSize = static_cast<double>( size );
+            drawSprite( sprite, x - sprite.width() * realSize / 2, y + 16 - sprite.height() * realSize - lift, style );
+        };
+
+        // A plate of stone or iron with light upper edge.
+        const auto drawPlate = [this, x, y]( const int32_t half, const int32_t from, const int32_t thickness, const Color color ) {
+            drawBlock( x - half - 1, y + from - 1, half * 2 + 2, thickness + 2, makeColor( 10, 6, 8 ) );
+            drawBlock( x - half, y + from, half * 2, thickness, color );
+            drawBlock( x - half, y + from, half * 2, 2, blend( color, makeColor( 255, 250, 230 ), 90 ) );
+            drawBlock( x - half, y + from + thickness - 2, half * 2, 2, darken( color, 130 ) );
+        };
+
+        const auto drawStanding = [this, &style, x, y]( const int32_t kind, const double lift ) {
+            const CreatureImages & images = getCreatureImages( getEnemy( kind ).monsterId );
+            const fheroes2::Sprite & sprite = Assets::getImage( images.icnId, static_cast<uint32_t>( images.idle.front() ) );
+            style.isFlipped = false;
+            drawSprite( sprite, x + sprite.x() - images.centerX, y + 15 - lift + sprite.y(), style );
+        };
+
+        switch ( fixture.type ) {
+        case FixtureType::IDOL:
+            drawPlate( 18, 10, 10, makeColor( 110, 104, 100 ) );
+            drawCentered( Assets::getImage( ICN::OBJNMULT, 82 ), 1.6F, 5 );
+            break;
+        case FixtureType::CAGE: {
+            const Color iron = makeColor( 120, 122, 134 );
+            drawPlate( 21, 13, 6, iron );
+            style.minLight = 0.8F;
+            drawStanding( fixture.value, 2 );
+            for ( int32_t i = 0; i < 6; ++i ) {
+                const double barX = x - 21 + i * 8;
+                drawBlock( barX - 1, y - 52, 4, 66, makeColor( 8, 6, 10 ), 200 );
+                drawBlock( barX, y - 52, 2, 66, i % 2 == 0 ? iron : makeColor( 150, 152, 166 ) );
+            }
+            drawPlate( 23, -58, 7, iron );
+            // The lock.
+            drawBlock( x - 5, y - 14, 11, 10, makeColor( 40, 24, 4 ) );
+            drawBlock( x - 4, y - 13, 9, 8, makeColor( 232, 180, 60 ) );
+            drawBlock( x - 1, y - 11, 3, 5, makeColor( 40, 24, 4 ) );
+            break;
+        }
+        case FixtureType::STATUE:
+            drawPlate( 20, 12, 10, makeColor( 96, 92, 98 ) );
+            style.tint = makeColor( 128, 126, 132 );
+            style.tintPower = 215;
+            style.minLight = 0.75F;
+            drawStanding( fixture.value, 6 );
+            break;
+        case FixtureType::SCROLL: {
+            static const std::array<uint32_t, 3> icons{ 45, 15, 25 };
+            drawPlate( 12, 4, 16, makeColor( 116, 74, 40 ) );
+            drawPlate( 17, 0, 5, makeColor( 150, 100, 54 ) );
+            style.outline = getScrollColor( fixture.value );
+            style.minLight = 0.95F;
+            drawCentered( Assets::getImage( ICN::OBJNARTI, 53 ), 1.0F, 14 );
+            drawCentered( Assets::getImage( ICN::SPELLS, icons[static_cast<size_t>( std::clamp( fixture.value, 0, 2 ) )] ), 0.8F, 36 + bob );
+            break;
+        }
+        case FixtureType::FORGE:
+            style.minLight = 0.9F;
+            drawCentered( Assets::getImage( ICN::OBJNMUL2, 27 ), 1.5F, 4 );
+            break;
+        case FixtureType::POWDER_KEG:
+            drawKeg( fixture.pos, false );
+            break;
         default:
             break;
         }
@@ -6131,8 +6335,17 @@ namespace Dungeon
                 }
             }
 
+            for ( const Fixture & fixture : fixtures ) {
+                if ( fixture.pos.y == y && isVisible( fixture.pos ) ) {
+                    drawFixture( fixture );
+                }
+            }
+
             for ( const Bomb & bomb : bombs ) {
-                if ( bomb.pos.y == y && isVisible( bomb.pos ) ) {
+                if ( bomb.pos.y == y && bomb.isKeg && isVisible( bomb.pos ) ) {
+                    drawKeg( bomb.pos, true );
+                }
+                else if ( bomb.pos.y == y && isVisible( bomb.pos ) ) {
                     drawIcon( Icon::BOMB, bomb.pos.x * tileSize + 17, bomb.pos.y * tileSize + 20 + std::sin( time * 0.02 ), 256 );
                 }
             }
@@ -6424,7 +6637,12 @@ namespace Dungeon
 
     void View::Data::drawPrices()
     {
-        for ( const Pickup & pickup : pickups ) {
+        std::vector<Pickup> goods = pickups;
+        for ( const Fixture & fixture : fixtures ) {
+            goods.push_back( { PickupType::GOLD, fixture.pos, 0, 0, getFixtureInfo( world, fixture ).goldPrice, 0, 0 } );
+        }
+
+        for ( const Pickup & pickup : goods ) {
             if ( ( pickup.goldPrice <= 0 && pickup.healthPrice <= 0 ) || !isVisible( pickup.pos ) ) {
                 continue;
             }

@@ -53,6 +53,8 @@ namespace
     //   e  floor, an enemy likes it   *  floor, a good place for loot   x  floor that stays empty
     //   a  artifact                   c  goods of a shop
     //   H  the place of the hero      >  stairs                     B  boss
+    //   =  crumbling floor            %  cracked wall               K  powder keg
+    //   I  idol    C  cage    S  statue    R  scroll    F  melting pot
 
     enum class Taste : uint8_t
     {
@@ -280,6 +282,29 @@ namespace
                        { RoomType::ALTAR, ANYWHERE, Taste::ANY, { "^...^", ".....", ".a.a.", ".....", "^...^" } },
                        { RoomType::ALTAR, ANYWHERE, Taste::ANY, { " ... ", ".#.#.", ".a.a.", ".#.#.", " ... " } },
 
+                       // ------------------------------------------------ Special rooms
+
+                       { RoomType::GAMBLING, ANYWHERE, Taste::ANY, { ".......", ".#...#.", "...I...", ".#...#.", "......." } },
+                       { RoomType::GAMBLING, ANYWHERE, Taste::ANY, { "~.#I#.~", ".......", ".......", "~.....~" } },
+                       { RoomType::CURSE, ANYWHERE, Taste::ANY, { ".......", ".^^.^^.", ".^...^.", "...*...", ".^...^.", ".^^.^^.", "......." } },
+                       { RoomType::CURSE, ANYWHERE, Taste::ANY, { ".........", ".#.#.#.#.", "....*....", ".#.#.#.#.", "........." } },
+                       { RoomType::PRISON, ANYWHERE, Taste::STRONG, { "#C#...#C#", ".........", "..e...e..", "....*....", ".#.....#.", "....e...." } },
+                       { RoomType::PRISON, ANYWHERE, Taste::STRONG, { "..#C#C#..", ".........", "...e.e...", ".#.....#.", "...e.*...", "........." } },
+                       { RoomType::DUEL,
+                         ANYWHERE,
+                         Taste::ANY,
+                         { ".........", ".#.....#.", "....S....", ".........", "...a.a...", ".........", ".#.....#.", "........." } },
+                       { RoomType::DUEL, ANYWHERE, Taste::ANY, { "...........", "..#.....#..", "..a..S..a..", "..#.....#..", "...........", "..........." } },
+                       { RoomType::CRUMBLING, ANYWHERE, Taste::ANY, { ".........", ".=======.", ".=*===*=.", ".===a===.", ".=*===*=.", ".=======.", "........." } },
+                       { RoomType::CRUMBLING,
+                         ANYWHERE,
+                         Taste::ANY,
+                         { "...........", ".==oo=oo==.", ".=*o===o*=.", ".o===a===o.", ".=*o===o*=.", ".==oo=oo==.", "..........." } },
+                       { RoomType::LIBRARY, ANYWHERE, Taste::ANY, { "#.....#", "..R.R..", ".......", "...R...", "#.....#" } },
+                       { RoomType::LIBRARY, ANYWHERE, Taste::ANY, { ".#.#.#.", ".R.R.R.", ".......", "......." } },
+                       { RoomType::FORGE, ANYWHERE, Taste::ANY, { ".......", ".f...f.", "...F...", ".f...f.", "......." } },
+                       { RoomType::FORGE, ANYWHERE, Taste::ANY, { "  ...  ", ".#...#.", "...F...", ".#...#.", "  ...  " } },
+
                        { RoomType::SECRET, ANYWHERE, Taste::ANY, { "...", "*.*", "..." } },
                        { RoomType::SECRET, ANYWHERE, Taste::ANY, { "....", ".**." } },
                        { RoomType::SECRET, ANYWHERE, Taste::ANY, { " . ", "...", "***" } } };
@@ -497,6 +522,27 @@ namespace
         const int32_t extraCount = ( depth == 1 || world.chance( 35 ) ) ? 1 : 0;
         plan.leaves.insert( plan.leaves.end(), extras.begin(), extras.begin() + extraCount );
 
+        // Something special on every floor.
+        std::vector<RoomType> specials{ RoomType::PRISON, RoomType::LIBRARY };
+        if ( !plan.hasBoss ) {
+            // The hero must not jump over a boss.
+            specials.push_back( RoomType::CRUMBLING );
+        }
+        if ( depth > 1 ) {
+            specials.push_back( RoomType::GAMBLING );
+            specials.push_back( RoomType::CURSE );
+            specials.push_back( RoomType::DUEL );
+        }
+        if ( std::count_if( world.items.begin(), world.items.end(), []( const OwnedItem & item ) { return getItem( item.itemId ).rarity == Rarity::COMMON; } ) >= 3 ) {
+            specials.push_back( RoomType::FORGE );
+        }
+        specials.erase( std::remove_if( specials.begin(), specials.end(),
+                                        [&world]( const RoomType type ) { return ( world.usedRooms & ( 1U << static_cast<uint32_t>( type ) ) ) != 0; } ),
+                        specials.end() );
+        Rand::ShuffleWithGen( specials, world.generator() );
+        const size_t specialCount = std::min<size_t>( specials.size(), ( depth > 1 && world.chance( 30 ) ) ? 2 : 1 );
+        plan.leaves.insert( plan.leaves.end(), specials.begin(), specials.begin() + static_cast<ptrdiff_t>( specialCount ) );
+
         size_t hubCount = plan.hasBoss ? 4 : 5;
         if ( extraCount == 0 || world.chance( 40 ) ) {
             ++hubCount;
@@ -585,8 +631,9 @@ namespace
                 if ( !isRepeatAllowed && std::find( _usedTemplates.begin(), _usedTemplates.end(), &info ) != _usedTemplates.end() ) {
                     continue;
                 }
-                if ( !isChasmAllowed
-                     && std::any_of( info.rows.begin(), info.rows.end(), []( const char * row ) { return std::string( row ).find( 'o' ) != std::string::npos; } ) ) {
+                if ( !isChasmAllowed && std::any_of( info.rows.begin(), info.rows.end(), []( const char * row ) {
+                         return std::string( row ).find_first_of( "o=" ) != std::string::npos;
+                     } ) ) {
                     continue;
                 }
 
@@ -1105,6 +1152,7 @@ namespace
         {
             _placeEnemies();
             _placeGoods();
+            _fillSpecialRooms();
             _placeLoot();
             _placeTorches();
         }
@@ -1125,6 +1173,15 @@ namespace
             }
 
             return tiles;
+        }
+
+        void _addFixture( const FixtureType type, const Pos & pos )
+        {
+            Fixture fixture;
+            fixture.type = type;
+            fixture.pos = pos;
+            _floor.fixtures.push_back( fixture );
+            _floor.at( pos ).type = TileType::OBJECT;
         }
 
         void _addPickup( const PickupType type, const Pos & pos, const int32_t value )
@@ -1161,6 +1218,7 @@ namespace
         void _makeTiles( const Layout & layout );
         void _placeEnemies();
         void _placeGoods();
+        void _fillSpecialRooms();
         void _placeLoot();
         void _placeTorches();
         int32_t _getBudget( const Node & node );
@@ -1228,6 +1286,35 @@ namespace
                     case 'f':
                         cell.fire = eternalFire;
                         break;
+                    case '%':
+                        cell.type = TileType::CRACKED_WALL;
+                        break;
+                    case '=':
+                        cell.type = TileType::CRUMBLING;
+                        break;
+                    case '*':
+                        if ( node.type == RoomType::CRUMBLING ) {
+                            cell.type = TileType::CRUMBLING;
+                        }
+                        break;
+                    case 'I':
+                        _addFixture( FixtureType::IDOL, pos );
+                        break;
+                    case 'C':
+                        _addFixture( FixtureType::CAGE, pos );
+                        break;
+                    case 'S':
+                        _addFixture( FixtureType::STATUE, pos );
+                        break;
+                    case 'R':
+                        _addFixture( FixtureType::SCROLL, pos );
+                        break;
+                    case 'F':
+                        _addFixture( FixtureType::FORGE, pos );
+                        break;
+                    case 'K':
+                        _addFixture( FixtureType::POWDER_KEG, pos );
+                        break;
                     case 'H':
                         _floor.start = pos;
                         break;
@@ -1279,7 +1366,7 @@ namespace
                     cell.type = isNearFloor ? TileType::WALL : TileType::NOTHING;
                 }
 
-                if ( cell.type != TileType::SPIKES ) {
+                if ( cell.type != TileType::SPIKES && cell.type != TileType::CRUMBLING ) {
                     cell.variant = static_cast<uint8_t>( _world.random( 0, 255 ) );
                 }
             }
@@ -1330,7 +1417,7 @@ namespace
             }
 
             const bool isGuarded = node.type == RoomType::STAIRS && _world.depth > 1 && getBossKind( _world.depth ) < 0;
-            if ( node.type != RoomType::NORMAL && node.type != RoomType::ARENA && !isGuarded ) {
+            if ( node.type != RoomType::NORMAL && node.type != RoomType::ARENA && node.type != RoomType::PRISON && !isGuarded ) {
                 continue;
             }
 
@@ -1407,6 +1494,64 @@ namespace
             }
             default:
                 break;
+            }
+        }
+    }
+
+    void Filler::_fillSpecialRooms()
+    {
+        // The biggest and the most interesting creatures of this theme: they are prisoners and champions.
+        std::vector<int32_t> kinds;
+        for ( const EnemyInfo & info : getEnemies() ) {
+            if ( info.theme == _floor.theme && info.cost >= 3 && !info.isGhost ) {
+                kinds.push_back( info.kind );
+            }
+        }
+        Rand::ShuffleWithGen( kinds, _world.generator() );
+
+        for ( size_t roomId = 0; roomId < _nodes.size(); ++roomId ) {
+            const RoomType type = _nodes[roomId].type;
+            const std::vector<Pos> places = _getTiles( roomId, '*' );
+            const int32_t group = 500 + static_cast<int32_t>( roomId );
+
+            switch ( type ) {
+            case RoomType::CURSE:
+                _addPickup( PickupType::CHEST, places.front(), 2 );
+                break;
+            case RoomType::PRISON:
+                _addPickup( PickupType::KEY, places.front(), 1 );
+                break;
+            case RoomType::DUEL:
+                for ( const Pos & pos : _getTiles( roomId, 'a' ) ) {
+                    _addArtifact( pos, Rarity::RARE, group, false, 0 );
+                }
+                break;
+            case RoomType::CRUMBLING:
+                for ( const Pos & pos : _getTiles( roomId, 'a' ) ) {
+                    _addArtifact( pos, Rarity::COMMON, group, false, 0 );
+                }
+                for ( const Pos & pos : places ) {
+                    _addPickup( PickupType::GOLD, pos, _world.random( 6, 9 ) + _world.depth * 2 );
+                }
+                break;
+            default:
+                break;
+            }
+        }
+
+        int32_t scroll = 0;
+        for ( Fixture & fixture : _floor.fixtures ) {
+            if ( fixture.type == FixtureType::CAGE || fixture.type == FixtureType::STATUE ) {
+                assert( !kinds.empty() );
+                fixture.value = kinds.back();
+                // Prisoners are always different.
+                if ( kinds.size() > 1 ) {
+                    kinds.pop_back();
+                }
+            }
+            else if ( fixture.type == FixtureType::SCROLL ) {
+                fixture.value = scroll % static_cast<int32_t>( Scroll::COUNT );
+                ++scroll;
             }
         }
     }
@@ -1615,6 +1760,12 @@ namespace Dungeon
             Layout layout( world );
             if ( layout.build( makePlan( world ) ) ) {
                 Filler( world, layout ).fill();
+
+                for ( const Room & room : world.floor.rooms ) {
+                    if ( room.type > RoomType::BOSS ) {
+                        world.usedRooms |= 1U << static_cast<uint32_t>( room.type );
+                    }
+                }
                 return;
             }
         }

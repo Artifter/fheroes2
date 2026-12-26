@@ -39,6 +39,7 @@
 #include "dungeon_heroes.h"
 #include "dungeon_items.h"
 #include "dungeon_map.h"
+#include "dungeon_map_rooms.h"
 #include "game_assets.h"
 #include "icn.h"
 #include "image.h"
@@ -794,9 +795,14 @@ namespace
             break;
         case PickupType::KEY:
             info.title = _( "Key" );
-            info.text = _( "Opens one locked door." );
+            info.text = _( "Opens one locked door or one cage." );
             break;
         case PickupType::CHEST:
+            if ( pickup.value == 2 ) {
+                info.title = _( "Cursed chest" );
+                info.text = _( "A rare artifact is inside. Whoever opens it wakes up everybody on this floor." );
+                break;
+            }
             info.title = _( "Chest" );
             info.text = _( "Walk into it to open." );
             break;
@@ -877,6 +883,22 @@ namespace
             info.title = _( "Chasm" );
             info.text = _( "Push enemies into it. If you jump, you land on the next floor and get hurt." );
             return info;
+        case TileType::CRUMBLING:
+            info.title = _( "Crumbling floor" );
+            info.text = _( "It breaks when you leave it. Other creatures fall as well." );
+            return info;
+        case TileType::OBJECT: {
+            const Fixture * fixture = getFixture( world.floor, pos );
+            if ( fixture != nullptr ) {
+                const FixtureInfo fixtureInfo = getFixtureInfo( world, *fixture );
+                info.title = fixtureInfo.title;
+                info.text = fixtureInfo.text;
+                Pickup game;
+                game.goldPrice = fixtureInfo.goldPrice;
+                info.goldPrice = world.getPrice( game );
+            }
+            return info;
+        }
         case TileType::SPIKES:
             info.title = _( "Spikes" );
             info.text = cell.variant == 0 ? _( "They hurt everyone who steps on them." ) : _( "They go up and down. Pass when they are down." );
@@ -947,7 +969,8 @@ namespace
         for ( const Pos & pos : positions ) {
             for ( const Pickup & pickup : world.floor.pickups ) {
                 if ( pickup.pos == pos
-                     && ( pickup.type == PickupType::ARTIFACT || pickup.type == PickupType::CONSUMABLE || pickup.goldPrice > 0 || pickup.healthPrice > 0 ) ) {
+                     && ( ( pickup.type == PickupType::CHEST && pickup.value == 2 ) || pickup.type == PickupType::ARTIFACT || pickup.type == PickupType::CONSUMABLE
+                          || pickup.goldPrice > 0 || pickup.healthPrice > 0 ) ) {
                     return getPickupInfo( world, pickup );
                 }
             }
@@ -963,8 +986,9 @@ namespace
 
         for ( const Pos & pos : positions ) {
             const Cell & cell = world.floor.at( pos );
-            const bool isInteresting = cell.type == TileType::CRACKED_WALL || cell.type == TileType::LOCKED_DOOR || cell.type == TileType::STAIRS
-                                       || cell.type == TileType::CHASM || ( cell.torch == WallTorch::BURNING && world.torch < maxTorch * 3 / 4 );
+            const bool isInteresting = cell.type == TileType::OBJECT || cell.type == TileType::CRACKED_WALL || cell.type == TileType::LOCKED_DOOR
+                                       || cell.type == TileType::STAIRS || cell.type == TileType::CHASM
+                                       || ( cell.torch == WallTorch::BURNING && world.torch < maxTorch * 3 / 4 );
             if ( isInteresting && cell.isExplored ) {
                 return getCellInfo( world, pos );
             }
@@ -1244,6 +1268,13 @@ namespace
                             color = cell.isVisible ? 93 : 97;
                             break;
                         case RoomType::ALTAR:
+                        case RoomType::GAMBLING:
+                        case RoomType::CURSE:
+                        case RoomType::PRISON:
+                        case RoomType::DUEL:
+                        case RoomType::CRUMBLING:
+                        case RoomType::LIBRARY:
+                        case RoomType::FORGE:
                             color = cell.isVisible ? 138 : 142;
                             break;
                         case RoomType::BOSS:
@@ -1267,6 +1298,12 @@ namespace
             if ( floor.at( pickup.pos ).isExplored ) {
                 const bool isImportant = pickup.type == PickupType::ARTIFACT || pickup.type == PickupType::CHEST || pickup.type == PickupType::KEY;
                 drawPoint( pickup.pos, isImportant ? 111 : ( pickup.type == PickupType::HEART ? 179 : 118 ) );
+            }
+        }
+
+        for ( const Fixture & fixture : floor.fixtures ) {
+            if ( floor.at( fixture.pos ).isExplored ) {
+                drawPoint( fixture.pos, fixture.type == FixtureType::POWDER_KEG ? 206 : 111 );
             }
         }
 
@@ -1490,6 +1527,16 @@ void Hud::addEvents( const std::vector<Event> & events )
             hud.bannerDuration = floorBannerTime;
             hud.isBannerRed = true;
             break;
+        case EventType::BANNER: {
+            const size_t end = event.text.find( '\n' );
+            hud.bannerItemId = 0;
+            hud.bannerTitle = event.text.substr( 0, end );
+            hud.bannerText = end == std::string::npos ? std::string() : event.text.substr( end + 1 );
+            hud.bannerTime = floorBannerTime;
+            hud.bannerDuration = floorBannerTime;
+            hud.isBannerRed = event.flag;
+            break;
+        }
         case EventType::NEW_FLOOR:
             hud.combo = 0;
             break;
@@ -2893,8 +2940,12 @@ void Dungeon::playEventSound( const Event & event, const World & world )
     case EventType::DOORS:
         playSound( M82::DRAWBRG );
         break;
+    case EventType::BANNER:
+        playSound( event.flag ? M82::BADLUCK : M82::GOODLUCK );
+        break;
     case EventType::WALL_BROKEN:
-        playSound( M82::CATSND02 );
+        // Only a piece of the floor is not so loud.
+        playSound( event.flag ? M82::DIGSOUND : M82::CATSND02 );
         break;
     case EventType::ROOM_CLEARED:
         playSound( M82::GOODLUCK );
