@@ -75,4 +75,6 @@ namespace Dungeon
 
     // Returns -1 if there is no boss on this floor.
     int32_t getBossKind( const int32_t depth );
+    // There are several possible bosses for every such floor.
+    int32_t getRandomBossKind( World & world );
 }

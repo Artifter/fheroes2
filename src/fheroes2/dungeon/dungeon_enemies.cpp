@@ -29,6 +29,7 @@
 #include <utility>
 
 #include "monster.h"
+#include "rand.h"
 #include "translations.h"
 
 namespace
@@ -80,8 +81,11 @@ namespace
         WATER_ELEMENTAL,
 
         BONE_DRAGON,
+        LICH_LORD,
         CYCLOPS,
+        HYDRA,
         BLACK_DRAGON,
+        TITAN,
 
         KIND_COUNT
     };
@@ -2607,7 +2611,20 @@ namespace
         JUMP_WARNING,
         JUMP,
 
-        SUMMON
+        // Three heads bite one after another. The heads are tangled if all of them have missed.
+        BITE_1,
+        BITE_2,
+        BITE_3,
+        // Lightning falls on random tiles and on the hero.
+        RAIN,
+        // Several tiles of the arena change forever, every boss has its own way to do it.
+        BREAK,
+        // Appears far away from the hero.
+        BLINK,
+
+        SUMMON,
+        // The moment of weakness: it cannot move and every blow is stronger.
+        EXHAUST
     };
 
     struct Stage
@@ -2623,17 +2640,34 @@ namespace
 
         static const std::vector<Stage> boneDragon{
             { 100, { M::SWOOP, M::REST, M::REST, M::CHECKERS, M::CHECKERS_NEXT, M::REST, M::CLAW, M::REST, M::REST } },
-            { 55, { M::SUMMON, M::SWOOP, M::SWOOP, M::REST, M::REST, M::CHECKERS, M::CHECKERS_NEXT, M::CHECKERS_NEXT, M::REST, M::REST, M::SPIN, M::REST, M::REST } },
+            { 60,
+              { M::BREAK, M::SUMMON, M::SWOOP, M::SWOOP, M::EXHAUST, M::REST, M::CHECKERS, M::CHECKERS_NEXT, M::CHECKERS_NEXT, M::REST, M::REST, M::SPIN, M::REST,
+                M::REST } },
+        };
+
+        static const std::vector<Stage> lichLord{
+            { 100, { M::BOULDER, M::BOULDER, M::REST, M::REST, M::CROSS, M::REST, M::BLINK, M::REST } },
+            { 65,
+              { M::SUMMON, M::BOULDER, M::REST, M::BOULDER, M::REST, M::CROSS, M::DIAGONALS, M::REST, M::BREAK, M::BOULDER, M::BOULDER, M::REST, M::REST, M::BLINK,
+                M::REST } },
         };
 
         static const std::vector<Stage> cyclops{
-            { 100, { M::BEAM, M::REST, M::REST, M::REST, M::WAVE_1, M::WAVE_2, M::WAVE_3, M::REST, M::REST, M::BOULDER, M::BOULDER, M::REST, M::REST } },
+            { 100, { M::BEAM, M::REST, M::REST, M::REST, M::BOULDER, M::BOULDER, M::REST, M::REST, M::WAVE_1, M::WAVE_2, M::WAVE_3, M::REST, M::REST } },
             { 65,
-              { M::SUMMON, M::BREATH_WARNING, M::BREATH, M::REST, M::REST, M::REST, M::WAVE_1, M::WAVE_2, M::WAVE_3, M::REST, M::REST, M::BOULDER, M::BOULDER, M::BOULDER,
-                M::REST, M::REST } },
-            { 30,
-              { M::CROSS, M::DIAGONALS, M::CROSS, M::REST, M::REST, M::WAVE_1, M::WAVE_2, M::WAVE_1, M::WAVE_2, M::REST, M::REST, M::BREATH_WARNING, M::BREATH, M::REST,
+              { M::SUMMON, M::BOULDER, M::BOULDER, M::REST, M::BREATH_WARNING, M::BREATH, M::REST, M::REST, M::REST, M::WAVE_1, M::WAVE_2, M::WAVE_3, M::REST,
                 M::REST } },
+            { 30,
+              { M::BREAK, M::CROSS, M::DIAGONALS, M::CROSS, M::REST, M::REST, M::BOULDER, M::BOULDER, M::REST, M::BREATH_WARNING, M::BREATH, M::REST, M::REST, M::WAVE_1,
+                M::WAVE_2, M::WAVE_1, M::WAVE_2, M::REST, M::REST } },
+        };
+
+        static const std::vector<Stage> hydra{
+            { 100, { M::BITE_1, M::BITE_2, M::BITE_3, M::REST, M::REST, M::BOULDER, M::REST } },
+            { 65, { M::BREAK, M::BITE_1, M::BITE_2, M::BITE_3, M::REST, M::REST, M::BOULDER, M::BOULDER, M::REST, M::WAVE_1, M::WAVE_2, M::REST, M::REST } },
+            { 30,
+              { M::BREAK, M::STRIPES, M::STRIPES_NEXT, M::REST, M::BITE_1, M::BITE_2, M::BITE_3, M::REST, M::REST, M::WAVE_1, M::WAVE_2, M::WAVE_1, M::REST, M::REST,
+                M::BOULDER, M::BOULDER, M::REST } },
         };
 
         static const std::vector<Stage> blackDragon{
@@ -2641,18 +2675,33 @@ namespace
               { M::BREATH_WARNING, M::BREATH, M::REST, M::REST, M::REST, M::STRIPES, M::STRIPES_NEXT, M::REST, M::REST, M::CLAW, M::REST, M::REST, M::SWOOP, M::REST,
                 M::REST } },
             { 65,
-              { M::SUMMON, M::JUMP_WARNING, M::JUMP, M::REST, M::REST, M::REST, M::BREATH_WARNING, M::BREATH, M::REST, M::REST, M::STRIPES, M::STRIPES_NEXT,
-                M::STRIPES_NEXT, M::REST, M::REST, M::SPIN, M::REST, M::REST } },
+              { M::SUMMON, M::JUMP_WARNING, M::JUMP, M::EXHAUST, M::REST, M::BREATH_WARNING, M::BREATH, M::REST, M::REST, M::STRIPES, M::STRIPES_NEXT, M::STRIPES_NEXT,
+                M::REST, M::REST, M::SPIN, M::REST, M::REST } },
             { 30,
-              { M::CROSS, M::DIAGONALS, M::REST, M::REST, M::JUMP_WARNING, M::JUMP, M::REST, M::REST, M::CHECKERS, M::CHECKERS_NEXT, M::CHECKERS_NEXT, M::CHECKERS_NEXT,
-                M::REST, M::REST, M::BREATH_WARNING, M::BREATH, M::REST, M::REST, M::REST } },
+              { M::BREAK, M::CROSS, M::DIAGONALS, M::REST, M::REST, M::JUMP_WARNING, M::JUMP, M::EXHAUST, M::CHECKERS, M::CHECKERS_NEXT, M::CHECKERS_NEXT, M::REST,
+                M::REST, M::BREATH_WARNING, M::BREATH, M::REST, M::REST } },
+        };
+
+        static const std::vector<Stage> titan{
+            { 100, { M::RAIN, M::RAIN, M::REST, M::REST, M::BEAM, M::BEAM, M::REST, M::REST, M::WAVE_1, M::WAVE_2, M::REST, M::REST } },
+            { 65,
+              { M::BREAK, M::CROSS, M::DIAGONALS, M::REST, M::REST, M::BREATH_WARNING, M::BREATH, M::EXHAUST, M::REST, M::SUMMON, M::RAIN, M::RAIN, M::REST, M::REST } },
+            { 30,
+              { M::BREAK, M::RAIN, M::RAIN, M::RAIN, M::REST, M::REST, M::CROSS, M::DIAGONALS, M::CROSS, M::REST, M::BREATH_WARNING, M::BREATH, M::EXHAUST, M::WAVE_1,
+                M::WAVE_2, M::WAVE_3, M::REST, M::REST } },
         };
 
         switch ( kind ) {
         case BONE_DRAGON:
             return boneDragon;
+        case LICH_LORD:
+            return lichLord;
         case CYCLOPS:
             return cyclops;
+        case HYDRA:
+            return hydra;
+        case TITAN:
+            return titan;
         default:
             break;
         }
@@ -2663,6 +2712,9 @@ namespace
 
     // The state of a boss: 'phase' is the stage * 100 + the number of the next move, 'timer' is the announced move, 'memory' is the target of this move.
     constexpr int32_t stageSize{ 100 };
+    constexpr int32_t maxBossRange{ 20 };
+    // This value of 'memory' means that the boss has made a mistake and becomes helpless.
+    constexpr Pos helplessMark{ -100, -100 };
 
     // Tiles of the room for which the condition is true.
     template <typename Condition>
@@ -2703,28 +2755,172 @@ namespace
 
     Element getBossElement( const Actor & self, const Move move )
     {
-        if ( self.kind == BLACK_DRAGON && move != Move::CLAW && move != Move::SPIN && move != Move::SWOOP ) {
-            return Element::FIRE;
-        }
-        if ( self.kind == CYCLOPS && ( move == Move::BEAM || move == Move::BREATH || move == Move::CROSS || move == Move::DIAGONALS ) ) {
-            return Element::LIGHTNING;
+        const bool isFar = ( move == Move::BEAM || move == Move::BREATH || move == Move::CROSS || move == Move::DIAGONALS || move == Move::RAIN );
+
+        switch ( self.kind ) {
+        case BLACK_DRAGON:
+            return ( move == Move::CLAW || move == Move::SPIN || move == Move::SWOOP ) ? Element::PHYSICAL : Element::FIRE;
+        case CYCLOPS:
+        case TITAN:
+            return isFar ? Element::LIGHTNING : Element::PHYSICAL;
+        case LICH_LORD:
+            return Element::POISON;
+        case HYDRA:
+            return ( move == Move::BOULDER || move == Move::STRIPES || move == Move::STRIPES_NEXT ) ? Element::POISON : Element::PHYSICAL;
+        default:
+            break;
         }
 
         return Element::PHYSICAL;
     }
 
+    // It cannot do anything and every blow deals more damage.
+    void exhaust( World & world, Actor & self, const int32_t turns, const char * reason )
+    {
+        world.addFloatingText( self.pos, reason );
+        addEffect( world, EventType::SHAKE, self, self.pos, 2 );
+
+        // The usual way does not work for bosses.
+        self[Status::STUN] = static_cast<int16_t>( turns );
+        world.addStatus( self, Status::MARK, turns + 1 );
+        announceIdle( self );
+    }
+
+    void changeTile( World & world, const Actor & self, const Pos & pos, const TileType type )
+    {
+        Cell & cell = world.floor.at( pos );
+        cell.type = type;
+        cell.fire = 0;
+        cell.poison = 0;
+        if ( type == TileType::SPIKES ) {
+            cell.variant = 1;
+        }
+
+        addEffect( world, EventType::WALL_BROKEN, self, pos );
+    }
+
+    bool isSurroundedByFloor( const World & world, const Pos & pos )
+    {
+        return std::all_of( directions8.begin(), directions8.end(), [&world, &pos]( const Pos & direction ) {
+            const TileType type = world.floor.at( pos + direction ).type;
+            return type == TileType::FLOOR || type == TileType::WATER || type == TileType::SPIKES;
+        } );
+    }
+
+    // Tiles which can become holes and so on. They never touch each other or walls, so it is always possible to go around them.
+    std::vector<Pos> getBreakTiles( World & world, const Actor & self )
+    {
+        constexpr size_t maxCount{ 7 };
+
+        std::vector<Pos> places = selectRoomTiles( world, self, [&world, &self]( const Pos & pos ) {
+            return world.floor.at( pos ).type == TileType::FLOOR && pos != self.pos && pos != world.floor.stairs && isSurroundedByFloor( world, pos );
+        } );
+
+        std::vector<Pos> result;
+        while ( !places.empty() && result.size() < maxCount ) {
+            const Pos next = getRandomPlace( world, places );
+            result.push_back( next );
+            places.erase( std::remove_if( places.begin(), places.end(), [&next]( const Pos & pos ) { return getRange( pos, next ) < 2; } ), places.end() );
+        }
+
+        return result;
+    }
+
+    void breakTiles( World & world, Actor & self, const std::vector<Pos> & tiles )
+    {
+        constexpr int32_t longTime{ 40 };
+
+        for ( const Pos & pos : tiles ) {
+            Actor * other = world.getActorAt( pos );
+            if ( pos == world.hero.pos || ( other != nullptr && other->isHeavy ) || !isSurroundedByFloor( world, pos ) ) {
+                continue;
+            }
+
+            switch ( self.kind ) {
+            case BONE_DRAGON:
+                // Bones stick out of the floor.
+                changeTile( world, self, pos, TileType::SPIKES );
+                break;
+            case TITAN:
+                if ( self.phase / stageSize < 2 ) {
+                    // Water conducts his lightning.
+                    changeTile( world, self, pos, TileType::WATER );
+                    for ( const Pos & direction : directions4 ) {
+                        if ( world.floor.at( pos + direction ).type == TileType::FLOOR ) {
+                            changeTile( world, self, pos + direction, TileType::WATER );
+                        }
+                    }
+                    break;
+                }
+                [[fallthrough]];
+            case CYCLOPS:
+                changeTile( world, self, pos, TileType::CHASM );
+                if ( other != nullptr && !other->isFlying ) {
+                    Damage damage;
+                    damage.amount = 99;
+                    damage.sourceId = heroId;
+                    damage.depth = maxChainDepth;
+                    world.hurt( *other, damage );
+                }
+                break;
+            case BLACK_DRAGON:
+                world.addFire( pos, longTime );
+                break;
+            default:
+                for ( const Pos & near : getSquare( world, pos ) ) {
+                    if ( getDistance( near, pos ) <= 1 && near != world.hero.pos ) {
+                        world.addPoison( near, longTime / 2 );
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    // The heavy stone stays where it has fallen. It is possible to hide behind it.
+    void leaveStone( World & world, const Actor & self, const Pos & pos )
+    {
+        constexpr int32_t maxCount{ 5 };
+
+        const Cell & cell = world.floor.at( pos );
+        if ( world.getActorAt( pos ) != nullptr || cell.type != TileType::FLOOR || pos == world.floor.stairs || !isSurroundedByFloor( world, pos )
+             || std::any_of( world.floor.pickups.begin(), world.floor.pickups.end(), [&pos]( const Pickup & pickup ) { return pickup.pos == pos; } ) ) {
+            return;
+        }
+
+        const int16_t room = cell.room;
+        if ( std::count_if( world.floor.cells.begin(), world.floor.cells.end(),
+                            [room]( const Cell & other ) { return other.type == TileType::CRACKED_WALL && other.room == room; } )
+             < maxCount ) {
+            changeTile( world, self, pos, TileType::CRACKED_WALL );
+        }
+    }
+
     void performBoss( World & world, Actor & self, const Intent & intent )
     {
         if ( intent.type == IntentType::MOVE ) {
-            walk( world, self, intent, self.isFlying ? 1 : 0 );
+            walk( world, self, intent, self.kind == LICH_LORD ? 3 : ( self.isFlying ? 1 : 0 ) );
             return;
         }
 
         const Move move = static_cast<Move>( self.timer );
 
         if ( intent.type == IntentType::SPECIAL && move == Move::SUMMON ) {
-            // Every boss has its own servants.
-            const int32_t kind = self.kind == BONE_DRAGON ? SKELETON : ( self.kind == CYCLOPS ? GOBLIN : FIRE_ELEMENTAL );
+            // Every boss has its own servants: bones protect the lich, bombs of halflings hurt the cyclops as well, elementals spread fire and lightning.
+            const int32_t kind = [&self]() {
+                switch ( self.kind ) {
+                case LICH_LORD:
+                    return BONES;
+                case CYCLOPS:
+                    return HALFLING;
+                case BLACK_DRAGON:
+                    return FIRE_ELEMENTAL;
+                case TITAN:
+                    return AIR_ELEMENTAL;
+                default:
+                    return SKELETON;
+                }
+            }();
             for ( const Pos & pos : intent.tiles ) {
                 world.spawnEnemy( kind, pos );
             }
@@ -2774,7 +2970,9 @@ namespace
         case Move::BREATH:
             addEffect( world, EventType::ATTACK, self, intent.tiles.front(), 0, blow.element );
             if ( blow.element == Element::LIGHTNING && move != Move::BREATH ) {
-                addLightning( world, self, intent.tiles );
+                const std::vector<Pos> cross = getCross( world, self.pos, maxBossRange, move == Move::DIAGONALS );
+                const auto isDry = [&cross]( const Pos & pos ) { return contains( cross, pos ); };
+                addStorm( world, self, intent.tiles, static_cast<int32_t>( std::count_if( intent.tiles.begin(), intent.tiles.end(), isDry ) ) );
             }
             else {
                 addEffect( world, EventType::EXPLOSION, self, self.pos, 2, blow.element, intent.tiles );
@@ -2783,10 +2981,23 @@ namespace
             break;
         case Move::BOULDER:
             addEffect( world, EventType::ATTACK, self, self.memory );
-            addEffect( world, EventType::PROJECTILE, self, self.memory, static_cast<int32_t>( Projectile::ROCK ) );
+            addEffect( world, EventType::PROJECTILE, self, self.memory, static_cast<int32_t>( self.kind == CYCLOPS ? Projectile::ROCK : Projectile::MAGIC ),
+                       blow.element );
             world.nextStep();
             addEffect( world, EventType::EXPLOSION, self, self.memory, 1, blow.element, intent.tiles );
             addEffect( world, EventType::SHAKE, self, self.memory, 1 );
+            break;
+        case Move::RAIN:
+            addEffect( world, EventType::ATTACK, self, world.hero.pos, 0, blow.element );
+            for ( const Pos & pos : intent.tiles ) {
+                addEffect( world, EventType::EXPLOSION, self, pos, 1, blow.element, { pos } );
+            }
+            break;
+        case Move::BITE_1:
+        case Move::BITE_2:
+        case Move::BITE_3:
+            addEffect( world, EventType::ATTACK, self, intent.tiles.front() );
+            addEffect( world, EventType::SHAKE, self, self.pos, 1 );
             break;
         default:
             addEffect( world, EventType::ATTACK, self, world.hero.pos, 0, blow.element );
@@ -2795,13 +3006,54 @@ namespace
             break;
         }
 
-        hitTiles( world, self, intent.tiles, intent.damage, blow );
+        const bool isHit = hitTiles( world, self, intent.tiles, intent.damage, blow );
+        if ( !self.isAlive() || world.state != RunState::PLAYING ) {
+            return;
+        }
+
+        if ( move == Move::BREAK ) {
+            breakTiles( world, self, intent.tiles );
+        }
+        else if ( move == Move::BOULDER ) {
+            if ( self.kind == CYCLOPS ) {
+                leaveStone( world, self, self.memory );
+            }
+            else {
+                // Do not touch it for a while.
+                for ( const Pos & pos : intent.tiles ) {
+                    if ( pos != world.hero.pos ) {
+                        world.addPoison( pos, 4 );
+                    }
+                }
+            }
+        }
+        else if ( self.kind == HYDRA && ( move == Move::BITE_1 || move == Move::BITE_2 || move == Move::BITE_3 ) ) {
+            // 'memory.x' is the number of heads which have missed.
+            self.memory.x = ( move == Move::BITE_1 ? 0 : self.memory.x ) + ( isHit ? 0 : 1 );
+            if ( move == Move::BITE_3 && self.memory.x == 3 ) {
+                self.memory = helplessMark;
+            }
+        }
+        else if ( self.kind == CYCLOPS && ( move == Move::BEAM || move == Move::BREATH ) ) {
+            // The ray breaks stones, but a big ray also comes back and blinds the one who has sent it.
+            const Pos direction = getDirection( self.pos, intent.tiles.front() );
+            const std::vector<Pos> line = getLine( world, self.pos, direction, maxBossRange );
+            const Pos end = self.pos + direction * ( static_cast<int32_t>( line.size() ) + 1 );
+            const Cell & cell = world.floor.at( end );
+
+            if ( cell.type == TileType::CRACKED_WALL && cell.room == world.floor.at( self.pos ).room && cell.room >= 0 ) {
+                changeTile( world, self, end, TileType::FLOOR );
+                if ( move == Move::BREATH ) {
+                    self.memory = helplessMark;
+                }
+            }
+        }
 
         if ( self.kind == BLACK_DRAGON && ( move == Move::BREATH || move == Move::CROSS ) ) {
             // A part of the floor keeps burning, but there is always a way between the flames.
             for ( const Pos & pos : intent.tiles ) {
                 if ( pos != world.hero.pos && pos.x % 2 == 0 && pos.y % 2 == 0 ) {
-                    world.addFire( pos, 3 );
+                    world.addFire( pos, self.phase / stageSize > 0 ? 8 : 4 );
                 }
             }
         }
@@ -2810,9 +3062,8 @@ namespace
     // Fills tiles and damage of the attack. Returns false if this move is not possible now.
     bool prepareMove( World & world, Actor & self, const Actor & foe, const Move move, std::vector<Pos> & tiles, int32_t & damage )
     {
-        constexpr int32_t maxLength{ 20 };
-
         const Pos direction = getDirection( self.pos, foe.pos );
+        const Pos side{ direction.y, direction.x };
         const bool isAlignedWithFoe = self.pos.x == foe.pos.x || self.pos.y == foe.pos.y;
 
         damage = self.damage;
@@ -2841,12 +3092,12 @@ namespace
             if ( !isAlignedWithFoe || !world.hasLineOfSight( self.pos, foe.pos ) ) {
                 return false;
             }
-            tiles = getLine( world, self.pos, direction, maxLength );
+            tiles = getLine( world, self.pos, direction, maxBossRange );
             ++damage;
             return true;
         case Move::CROSS:
         case Move::DIAGONALS:
-            tiles = getCross( world, self.pos, maxLength, move == Move::DIAGONALS );
+            tiles = getCross( world, self.pos, maxBossRange, move == Move::DIAGONALS );
             return true;
         case Move::CHECKERS:
         case Move::CHECKERS_NEXT:
@@ -2880,20 +3131,51 @@ namespace
             return true;
         case Move::BREATH_WARNING:
             self.memory = direction;
-            tiles = getBreath( world, self.pos, self.memory, maxLength );
+            tiles = getBreath( world, self.pos, self.memory, maxBossRange );
             ++damage;
             return true;
         case Move::BREATH:
             if ( getDistance( {}, self.memory ) != 1 ) {
                 return false;
             }
-            tiles = getBreath( world, self.pos, self.memory, maxLength );
+            tiles = getBreath( world, self.pos, self.memory, maxBossRange );
             ++damage;
             return true;
         case Move::JUMP_WARNING:
             self.memory = foe.pos;
             tiles = getSquare( world, self.memory );
             ++damage;
+            return true;
+        case Move::BITE_1:
+        case Move::BITE_2:
+        case Move::BITE_3:
+            // Its necks are long.
+            if ( getRange( self.pos, foe.pos ) > 2 ) {
+                return false;
+            }
+            for ( const Pos & pos : { foe.pos, foe.pos + side, foe.pos - side } ) {
+                if ( !world.isOpaque( pos ) && pos != self.pos ) {
+                    tiles.push_back( pos );
+                }
+            }
+            return true;
+        case Move::RAIN: {
+            constexpr size_t count{ 14 };
+
+            tiles.push_back( foe.pos );
+            std::vector<Pos> places = selectRoomTiles( world, self, [&world, &self, &foe]( const Pos & pos ) {
+                return pos != foe.pos && getRange( pos, foe.pos ) <= 4 && pos != self.pos && world.floor.at( pos ).type != TileType::CHASM;
+            } );
+            Rand::ShuffleWithGen( places, world.generator() );
+            for ( const Pos & pos : places ) {
+                if ( tiles.size() < count ) {
+                    tiles.push_back( pos );
+                }
+            }
+            return true;
+        }
+        case Move::BREAK:
+            tiles = getBreakTiles( world, self );
             return true;
         case Move::JUMP:
             if ( !world.floor.isInside( self.memory ) ) {
@@ -2930,6 +3212,12 @@ namespace
         const std::vector<Move> & moves = stages[static_cast<size_t>( stage )].moves;
         const bool isWarned = previous.type == IntentType::SPECIAL && !previous.tiles.empty();
 
+        if ( self.memory == helplessMark ) {
+            self.memory = {};
+            exhaust( world, self, 3, self.kind == HYDRA ? _( "Tangled!" ) : _( "Blinded!" ) );
+            return;
+        }
+
         // Moves which are not possible now are skipped.
         for ( size_t attempt = 0; attempt < moves.size(); ++attempt ) {
             const int32_t index = self.phase % stageSize;
@@ -2942,13 +3230,31 @@ namespace
 
             if ( move == Move::REST ) {
                 finish();
-                if ( getRange( self.pos, foe->pos ) > 2 ) {
+                if ( getRange( self.pos, foe->pos ) > ( self.kind == LICH_LORD ? 6 : 2 ) ) {
                     approach( world, self, foe->pos );
                 }
                 else {
                     announceIdle( self );
                     turnTo( self, foe->pos );
                 }
+                return;
+            }
+
+            if ( move == Move::EXHAUST ) {
+                finish();
+                exhaust( world, self, 3, _( "Exhausted!" ) );
+                return;
+            }
+
+            if ( move == Move::BLINK ) {
+                finish();
+                const std::vector<Pos> places = findPlaces( world, self, foe->pos, 4, 6, self.pos, maxBossRange );
+                if ( places.empty() ) {
+                    continue;
+                }
+
+                turnTo( self, foe->pos );
+                announce( self, IntentType::MOVE, { getRandomPlace( world, places ) } );
                 return;
             }
 
@@ -2964,9 +3270,9 @@ namespace
                     continue;
                 }
 
-                const Pos first = getRandomPlace( world, places );
-                places.erase( std::find( places.begin(), places.end(), first ) );
-                announce( self, IntentType::SPECIAL, { first, getRandomPlace( world, places ) } );
+                Rand::ShuffleWithGen( places, world.generator() );
+                places.resize( std::min<size_t>( places.size(), self.kind == LICH_LORD ? 4 : 2 ) );
+                announce( self, IntentType::SPECIAL, std::move( places ) );
                 return;
             }
 
@@ -2978,7 +3284,8 @@ namespace
 
             if ( ( isAfterWarning && !isWarned ) || !prepareMove( world, self, *foe, move, tiles, damage ) || tiles.empty() ) {
                 // Some attacks need a better position. The boss does not try it forever.
-                const bool isPositionNeeded = ( move == Move::CLAW || move == Move::SPIN || move == Move::SWOOP || move == Move::BEAM || move == Move::WAVE_1 );
+                const bool isPositionNeeded
+                    = ( move == Move::BITE_1 || move == Move::CLAW || move == Move::SPIN || move == Move::SWOOP || move == Move::BEAM || move == Move::WAVE_1 );
                 if ( isPositionNeeded && world.chance( 80 ) ) {
                     if ( move == Move::SWOOP || move == Move::BEAM ) {
                         approachLine( world, self, foe->pos, 2, 20 );
@@ -2998,6 +3305,10 @@ namespace
 
             finish();
 
+            if ( self.kind == TITAN && getBossElement( self, move ) == Element::LIGHTNING ) {
+                addWetTiles( world, tiles );
+            }
+
             // It was possible to run away for two turns already.
             if ( !isAfterWarning && !canHeroEscape( world, tiles, isWarning ? 2 : 1, &self ) ) {
                 continue;
@@ -3011,6 +3322,23 @@ namespace
         }
 
         announceIdle( self );
+    }
+
+    // The Lich Lord is safe while his servants are alive.
+    bool isProtectedByBones( const World & world, const Actor & self )
+    {
+        return self.kind == LICH_LORD && std::any_of( world.enemies.begin(), world.enemies.end(), []( const Actor & other ) {
+                   return other.isAlive() && other.kind == BONES && World::isHostile( other );
+               } );
+    }
+
+    void dieAsBones( World & world, const Actor & /* self */ )
+    {
+        for ( Actor & other : world.enemies ) {
+            if ( other.isAlive() && other.isAwake && other.kind == LICH_LORD && !isProtectedByBones( world, other ) ) {
+                exhaust( world, other, 4, _( "The shield is broken!" ) );
+            }
+        }
     }
 
     // ------------------------------------------------------------------------------------------------------------------------------ All together
@@ -3129,6 +3457,8 @@ namespace
         entries[BONES] = { makeInfo( Monster::SKELETON, gettext_noop( "Risen Skeleton" ), gettext_noop( "Falls apart when the druid who called it dies." ), Theme::CRYPT,
                                      0, 1, 1, 0 ),
                            { performSkeleton, planMelee, Role::WEAK, 1 } };
+
+        entries[BONES].info.onDeath = dieAsBones;
 
         // Warrens.
         entries[GOBLIN] = { makeInfo( Monster::GOBLIN, gettext_noop( "Goblin" ), gettext_noop( "Fast and weak. Never comes alone." ), Theme::WARRENS, 1, 2, 1, 1 ),
@@ -3253,15 +3583,30 @@ namespace
                                            Theme::CRYPT, 0, 28, 2, 40 ),
                                  { performBoss, planBoss, Role::BOSS, 2 } };
 
-        entries[CYCLOPS] = { makeInfo( Monster::CYCLOPS, gettext_noop( "Cyclops" ),
-                                       gettext_noop( "Leave the line of its eye. Jump through the waves. Hit it while it is dizzy." ), Theme::WARRENS, 0, 60, 2, 70 ),
-                             { performBoss, planBoss, Role::BOSS, 4 } };
+        entries[LICH_LORD] = { makeInfo( Monster::POWER_LICH, gettext_noop( "Lich Lord" ),
+                                         gettext_noop( "His servants protect him. Destroy them all and he is helpless for a while." ), Theme::CRYPT, 0, 24, 2, 40 ),
+                               { performBoss, planBoss, Role::BOSS, 2 } };
 
-        entries[BLACK_DRAGON] = { makeInfo( Monster::BLACK_DRAGON, gettext_noop( "Black Dragon" ),
-                                            gettext_noop( "When it breathes in, get out of the way. Its shadow shows where it lands." ), Theme::FURNACE, 0, 110, 3, 150 ),
-                                  { performBoss, planBoss, Role::BOSS, 6 } };
+        entries[CYCLOPS]
+            = { makeInfo( Monster::CYCLOPS, gettext_noop( "Cyclops" ),
+                          gettext_noop( "Leave the line of its eye or hide behind a stone: the big ray comes back and blinds it." ), Theme::WARRENS, 0, 60, 2, 70 ),
+                { performBoss, planBoss, Role::BOSS, 4 } };
 
-        for ( const int32_t kind : { BONE_DRAGON, CYCLOPS, BLACK_DRAGON } ) {
+        entries[HYDRA] = { makeInfo( Monster::HYDRA, gettext_noop( "Hydra" ),
+                                     gettext_noop( "Its heads bite three times in a row. Avoid all of them and the necks are tangled." ), Theme::WARRENS, 0, 60, 2, 70 ),
+                           { performBoss, planBoss, Role::BOSS, 4 } };
+
+        entries[TITAN]
+            = { makeInfo( Monster::TITAN, gettext_noop( "Titan" ),
+                          gettext_noop( "Stay out of the water when he throws lightning. He is exhausted after the biggest bolt." ), Theme::FURNACE, 0, 105, 3, 150 ),
+                { performBoss, planBoss, Role::BOSS, 6 } };
+
+        entries[BLACK_DRAGON]
+            = { makeInfo( Monster::BLACK_DRAGON, gettext_noop( "Black Dragon" ),
+                          gettext_noop( "When it breathes in, get out of the way. Its claws are stuck in the floor after a jump." ), Theme::FURNACE, 0, 110, 3, 150 ),
+                { performBoss, planBoss, Role::BOSS, 6 } };
+
+        for ( const int32_t kind : { BONE_DRAGON, LICH_LORD, CYCLOPS, HYDRA, BLACK_DRAGON, TITAN } ) {
             entries[static_cast<size_t>( kind )].info.isBoss = true;
             entries[static_cast<size_t>( kind )].info.isHeavy = true;
         }
@@ -3348,6 +3693,11 @@ namespace Dungeon
         const bool isFalling = world.floor.at( target.pos ).type == TileType::CHASM && !target.isFlying;
         if ( target.kind < 0 || isFalling ) {
             return damage.amount;
+        }
+
+        if ( isProtectedByBones( world, target ) ) {
+            world.addFloatingText( target.pos, _( "Protected!" ) );
+            return 0;
         }
 
         if ( isBehindShield( target, damage ) ) {
@@ -3441,6 +3791,16 @@ namespace Dungeon
         }
 
         return result;
+    }
+
+    int32_t getRandomBossKind( World & world )
+    {
+        const int32_t kind = getBossKind( world.depth );
+        if ( kind < 0 || world.chance( 50 ) ) {
+            return kind;
+        }
+
+        return kind == BONE_DRAGON ? LICH_LORD : ( kind == CYCLOPS ? HYDRA : TITAN );
     }
 
     int32_t getBossKind( const int32_t depth )
