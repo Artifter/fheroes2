@@ -1641,6 +1641,11 @@ namespace Dungeon
         Actor * ally = getActorAt( target );
         Cell & cell = floor.at( target );
 
+        const auto isInRoom = [this]( const RoomType type ) {
+            const int16_t roomId = floor.at( hero.pos ).room;
+            return roomId >= 0 && floor.rooms[static_cast<size_t>( roomId )].type == type;
+        };
+
         if ( ally != nullptr ) {
             // Friends give way.
             const Pos from = hero.pos;
@@ -1674,7 +1679,17 @@ namespace Dungeon
             addEvent( std::move( event ) );
             return true;
         }
+        else if ( cell.type == TileType::CRACKED_WALL && isInRoom( RoomType::SECRET ) ) {
+            // Shadow steps and jumps can bring the hero into a closed room, but he always gets out of it.
+            _breakWall( target );
+            return true;
+        }
         else if ( cell.type == TileType::LOCKED_DOOR ) {
+            if ( isInRoom( RoomType::VAULT ) ) {
+                // The bolt is on this side.
+                ++keys;
+            }
+
             if ( keys <= 0 ) {
                 addMessage( _( "You need a key." ) );
                 return false;
@@ -2121,6 +2136,16 @@ namespace Dungeon
 
     void World::_updateRooms()
     {
+        for ( Room & room : floor.rooms ) {
+            const bool isLocked
+                = std::any_of( room.doors.begin(), room.doors.end(), [this]( const Pos & pos ) { return floor.at( pos ).type == TileType::CLOSED_BARS; } );
+            if ( isLocked && !room.isCleared && !room.contains( hero.pos ) ) {
+                // The hero has slipped out somehow. The way must not stay closed forever.
+                _setDoors( room, false );
+                room.isEntered = false;
+            }
+        }
+
         const int16_t roomId = floor.at( hero.pos ).room;
         if ( roomId < 0 || roomId >= static_cast<int16_t>( floor.rooms.size() ) || floor.at( hero.pos ).type == TileType::DOORWAY ) {
             return;
