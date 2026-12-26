@@ -213,6 +213,8 @@ namespace Dungeon
         int32_t healthPrice{ 0 };
         // All other pickups with the same group disappear when one of them is taken. 0 means no group.
         int32_t group{ 0 };
+        // Disappears when the time of the gold rush is over.
+        bool isMelting{ false };
     };
 
     enum class FixtureType : uint8_t
@@ -257,11 +259,33 @@ namespace Dungeon
         FURNACE
     };
 
+    // Something unusual happens to one floor of every run.
+    enum class FloorEvent : uint8_t
+    {
+        NONE,
+        // The torch gives almost no light, but treasures are better. Enemies do not see far as well.
+        DARKNESS,
+        // Water is everywhere and waves carry away everybody who stands in it.
+        FLOOD,
+        // A half of the enemies are from another part of the dungeon.
+        INVASION,
+        // A lot of gold which is going to disappear soon.
+        GOLD_RUSH,
+
+        COUNT
+    };
+
     struct Floor
     {
         int32_t width{ 0 };
         int32_t height{ 0 };
         Theme theme{ Theme::CRYPT };
+        // Where new enemies come from. It is different from the theme of the floor only during an invasion.
+        Theme enemyTheme{ Theme::CRYPT };
+        FloorEvent event{ FloorEvent::NONE };
+        // Turns until the next wave or until the end of the gold rush.
+        int32_t eventTurns{ 0 };
+        Pos waveDirection;
         std::vector<Cell> cells;
         std::vector<Room> rooms;
         std::vector<Pickup> pickups;
@@ -677,6 +701,8 @@ namespace Dungeon
         int32_t bonusDamage{ 0 };
         // Special rooms which were already in this run: one bit for every RoomType.
         uint32_t usedRooms{ 0 };
+        // The floor where something unusual happens.
+        int32_t eventDepth{ 0 };
 
         // Kills in a row and the number of turns until this row ends. Combos give more gold, and from 5 kills more damage as well.
         int32_t combo{ 0 };

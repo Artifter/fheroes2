@@ -132,6 +132,8 @@ namespace Dungeon
         updateStats();
         hero.hp = hero.maxHp;
 
+        eventDepth = random( 2, floorCount - 1 );
+
         _enterFloor( 1 );
     }
 
@@ -189,7 +191,7 @@ namespace Dungeon
 
         // The light stays bright for a long time and then shrinks.
         const int32_t dimmed = stats.lightRadius * ( 40 + torch * 60 / ( maxTorch * 6 / 10 ) ) / 100;
-        return std::clamp( dimmed, 3, std::max( 3, stats.lightRadius ) );
+        return std::clamp( dimmed, 3, floor.event == FloorEvent::DARKNESS ? 3 : std::max( 3, stats.lightRadius ) );
     }
 
     bool World::areSpikesUp( const Pos & pos ) const
@@ -2433,6 +2435,8 @@ namespace Dungeon
         event.to = hero.pos;
         event.value = depth;
         addEvent( std::move( event ) );
+
+        announceFloorEvent( *this );
 
         if ( isEvolving ) {
             addFloatingText( hero.pos, _( "You have evolved!" ) );

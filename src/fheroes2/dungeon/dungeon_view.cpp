@@ -6131,6 +6131,9 @@ namespace Dungeon
 
         switch ( pickup.type ) {
         case PickupType::GOLD:
+            if ( pickup.isMelting && world.floor.eventTurns < 30 ) {
+                style.alpha = static_cast<uint32_t>( 170 + 80 * std::sin( static_cast<float>( time ) * 0.012F ) );
+            }
             drawCentered( Assets::getImage( ICN::OBJNRSRC, 13 ), 1.0F, 0 );
             break;
         case PickupType::HEART:

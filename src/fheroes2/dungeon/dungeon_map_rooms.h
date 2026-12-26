@@ -50,12 +50,15 @@ namespace Dungeon
     // The first visit of a special room: tells what to do there.
     void announceRoom( World & world, const Room & room );
 
+    // Tells what is wrong with this floor, if there is something.
+    void announceFloorEvent( World & world );
+
     // The curse of a chest.
     void wakeEverybody( World & world, const Pos & chest );
 
     // Must be called when the hero takes an artifact.
     void startDuel( World & world );
 
-    // Must be called every turn: broken floors, burning kegs.
+    // Must be called every turn: broken floors, burning kegs, waves and so on.
     void updateHazards( World & world );
 }
