@@ -63,6 +63,8 @@ namespace Dungeon
         Family family{ Family::NONE };
         // It cannot be found. The hero gets it for the artifacts of its family.
         bool isTransformation{ false };
+        // A shadow of the hero stands at OwnedItem::pos.
+        bool hasShadow{ false };
 
         // Changes permanent parameters.
         void ( *updateStats )( HeroStats & stats, const World & world ){ nullptr };
@@ -84,6 +86,8 @@ namespace Dungeon
         // The hero is about to die. Return true to save him (his health must be restored by this function).
         bool ( *onDeath )( World & world, OwnedItem & item ){ nullptr };
         void ( *onAbility )( World & world, OwnedItem & item ){ nullptr };
+        // The hero wants to buy something but some gold is missing. Return true if the item has paid the rest.
+        bool ( *onPoor )( World & world, OwnedItem & item, const int32_t missingGold ){ nullptr };
         void ( *onRoomCleared )( World & world, OwnedItem & item ){ nullptr };
     };
 

@@ -2075,6 +2075,13 @@ namespace Dungeon
         std::vector<Bomb> bombs;
         // One color for every transformation of the hero.
         std::vector<Color> auras;
+        // Bombs which move need time for it.
+        double bombTime{ 0 };
+        // The shadow which follows the hero, see ItemInfo::hasShadow.
+        bool hasShadow{ false };
+        Pos shadowPos;
+        float shadowX{ 0 };
+        float shadowY{ 0 };
 
         // They change smoothly: 0 .. 1.
         std::vector<float> visibility;
@@ -2304,6 +2311,7 @@ namespace Dungeon
         bool getPose( const Visual & visual, Pose & pose ) const;
         void drawGrains();
         void drawCreature( const Visual & visual );
+        void drawShadowOfHero();
         void drawPickup( const Pickup & pickup );
         void drawObjects();
         void drawSigns();
@@ -2416,9 +2424,19 @@ namespace Dungeon
         pickups = world.floor.pickups;
         bombs = world.bombs;
 
+        bombTime = 0;
         auras.clear();
         for ( const OwnedItem & item : world.items ) {
             const ItemInfo & info = getItem( item.itemId );
+            if ( info.hasShadow ) {
+                shadowPos = item.pos;
+                if ( !hasShadow
+                     || std::fabs( getCenterX( shadowPos ) - shadowX ) + std::fabs( getCenterY( shadowPos ) - shadowY ) > static_cast<float>( tileSize ) * 3.5F ) {
+                    shadowX = getCenterX( shadowPos );
+                    shadowY = getCenterY( shadowPos );
+                }
+                hasShadow = true;
+            }
             if ( info.isTransformation ) {
                 auras.push_back( getFamilyColor( info.family ) );
             }
@@ -4337,6 +4355,13 @@ namespace Dungeon
 
         hurtPower = std::max( hurtPower - static_cast<float>( deltaTime / 420 ), 0.0F );
 
+        bombTime += deltaTime;
+        if ( hasShadow ) {
+            const float shadowSpeed = static_cast<float>( 1.0 - std::exp( -deltaTime / 90.0 ) );
+            shadowX += ( getCenterX( shadowPos ) - shadowX ) * shadowSpeed;
+            shadowY += ( getCenterY( shadowPos ) - shadowY ) * shadowSpeed;
+        }
+
         if ( hero != nullptr ) {
             const float shift = std::max( 21.0F, static_cast<float>( getCreatureImages( hero->actor.monsterId ).width ) * 0.5F + 5 );
             const float side = hero->isLookingLeft ? shift : -shift;
@@ -6041,6 +6066,32 @@ namespace Dungeon
         }
     }
 
+    void View::Data::drawShadowOfHero()
+    {
+        const Visual * hero = getVisual( heroId );
+        if ( hero == nullptr || hero->deathTime >= 0 ) {
+            return;
+        }
+
+        Visual shadow = *hero;
+        shadow.x = shadowX;
+        shadow.y = shadowY;
+        shadow.body = nullptr;
+
+        Pose pose;
+        if ( !getPose( shadow, pose ) ) {
+            return;
+        }
+
+        pose.style.body = nullptr;
+        pose.style.flash = makeColor( 40, 14, 70 );
+        pose.style.flashPower = 225;
+        pose.style.alpha = static_cast<uint32_t>( 165 + 30 * std::sin( time * 0.004 ) );
+        pose.style.outline = makeColor( 150, 80, 230 );
+        pose.style.outlinePower = 170;
+        drawSprite( *pose.sprite, pose.x, pose.y, pose.style );
+    }
+
     void View::Data::drawGrains()
     {
         for ( const Grain & grain : grains ) {
@@ -6175,8 +6226,15 @@ namespace Dungeon
 
             for ( const Bomb & bomb : bombs ) {
                 if ( bomb.pos.y == y && isVisible( bomb.pos ) ) {
-                    drawIcon( Icon::BOMB, bomb.pos.x * tileSize + 17, bomb.pos.y * tileSize + 20 + std::sin( time * 0.02 ), 256 );
+                    // It hops from tile to tile.
+                    const double rest = isInside( bomb.from ) ? std::max( 1 - bombTime / 180, 0.0 ) : 0;
+                    drawIcon( Icon::BOMB, ( bomb.pos.x + ( bomb.from.x - bomb.pos.x ) * rest ) * tileSize + 17,
+                              ( bomb.pos.y + ( bomb.from.y - bomb.pos.y ) * rest ) * tileSize + 20 + std::sin( time * 0.02 ) - 14 * std::sin( rest * pi ), 256 );
                 }
+            }
+
+            if ( hasShadow && shadowPos.y == y && shadowPos != world.hero.pos && isVisible( shadowPos ) ) {
+                drawShadowOfHero();
             }
 
             const float limit = static_cast<float>( ( y + 1 ) * tileSize );

@@ -422,6 +422,8 @@ namespace Dungeon
         int32_t itemId{ 0 };
         // Free to use by the item, for example for counting hits.
         int32_t counter{ 0 };
+        // Also free to use: a place on the floor.
+        Pos pos;
     };
 
     // Everything that items can change permanently. It is calculated from scratch by World::updateStats() whenever the hero gets an item.
@@ -463,6 +465,8 @@ namespace Dungeon
         int32_t turns{ 2 };
         int32_t radius{ 1 };
         int32_t damage{ 4 };
+        // The previous place of a bomb that moves, otherwise it is outside of the floor.
+        Pos from{ -1, -1 };
     };
 
     struct RunStats

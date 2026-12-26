@@ -1201,7 +1201,7 @@ namespace Dungeon
             return;
         }
 
-        items.push_back( { itemId, 0 } );
+        items.push_back( { itemId, 0, hero.pos } );
         updateStats();
 
         Event event;
@@ -1319,18 +1319,26 @@ namespace Dungeon
             return;
         }
 
-        const int32_t price = getPrice( pickup );
-        if ( price > gold ) {
-            addFloatingText( hero.pos, _( "Not enough gold" ) );
-            return;
-        }
-
         if ( pickup.healthPrice > 0 && hero.maxHp <= pickup.healthPrice ) {
             addFloatingText( hero.pos, _( "Not enough health" ) );
             return;
         }
 
-        gold -= price;
+        const int32_t price = getPrice( pickup );
+        if ( price > gold ) {
+            bool isPaid = false;
+            for ( size_t i = 0; i < items.size() && !isPaid; ++i ) {
+                const ItemInfo & info = getItem( items[i].itemId );
+                isPaid = info.onPoor != nullptr && info.onPoor( *this, items[i], price - gold );
+            }
+
+            if ( !isPaid ) {
+                addFloatingText( hero.pos, _( "Not enough gold" ) );
+                return;
+            }
+        }
+
+        gold = std::max( 0, gold - price );
 
         if ( pickup.healthPrice > 0 ) {
             sacrificedHealth += pickup.healthPrice;
@@ -1784,7 +1792,7 @@ namespace Dungeon
             heal( hero, 5 );
             break;
         case Consumable::SULFUR:
-            bombs.push_back( { hero.pos, 3, 1, 4 + depth } );
+            bombs.push_back( { hero.pos, 3, 1, 4 + depth, { -1, -1 } } );
             break;
         case Consumable::CRYSTAL: {
             const std::vector<Actor *> targets = getVisibleEnemies();
