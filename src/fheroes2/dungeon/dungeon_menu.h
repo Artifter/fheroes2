@@ -90,7 +90,8 @@ namespace Dungeon
         RESTART,
         LEAVE,
         // The menu has to be shown again after this.
-        TOGGLE_FULL_SCREEN
+        TOGGLE_FULL_SCREEN,
+        TOGGLE_REAL_TIME
     };
 
     // The list of all items with descriptions, controls and the choice what to do. The game is visible behind it.

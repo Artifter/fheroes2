@@ -672,9 +672,14 @@ namespace Dungeon
         ABILITY,
         // Uses the consumable with the index 'value'.
         USE,
+        // The clock of the world, the hero does nothing. Enemies act in groups at different moments, 'value' is the number of the group. The turn ends together with
+        // the last one.
+        CLOCK,
 
         COUNT
     };
+
+    inline constexpr int32_t clockGroupCount{ 3 };
 
     // The value of the action MOVE. The hero attacks only somebody who stands in his way. Without it he attacks everybody who can be reached in this direction.
     inline constexpr int32_t onlyWalk{ 1 };
@@ -684,6 +689,8 @@ namespace Dungeon
         ActionType type{ ActionType::WAIT };
         Pos direction;
         int32_t value{ 0 };
+        // The action is not a turn: enemies do not answer to it because they have their own clock, see ActionType::CLOCK.
+        bool isFree{ false };
     };
 
     enum class RunState : uint8_t
@@ -863,7 +870,11 @@ namespace Dungeon
         void _collectPickups();
         void _openChest( const Pos & pos );
         void _finishTurn();
-        void _moveEnemies();
+        // Only enemies from the given group act if it is not negative.
+        void _moveEnemies( const int32_t group = -1 );
+        bool _runClock( const int32_t group );
+        void _finishFreeAction( const bool isStep );
+        void _applyItemsOnTurn();
         void _applyStatuses( Actor & actor );
         void _applyTile( Actor & actor );
         void _updateTiles();
@@ -881,6 +892,8 @@ namespace Dungeon
         int32_t _step{ 0 };
         int32_t _lastActorId{ heroId };
         int32_t _heroSteps{ 0 };
+        // Steps that were not turns. The torch burns because of them as well.
+        int32_t _freeSteps{ 0 };
         bool _isStairsReached{ false };
         // The hero needs to press the key twice to jump into a chasm.
         Pos _jumpWarning{ -1, -1 };

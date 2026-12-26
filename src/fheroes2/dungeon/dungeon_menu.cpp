@@ -2927,7 +2927,8 @@ PauseResult Dungeon::showPause( const World & world )
     // Nothing may disturb the settings and the title.
     fill( back, 0, 0, width, 38, colorBlack );
 
-    const std::vector<Button> buttons = makeButtons( canvas, height - 38, { { _( "Continue" ), "Esc" }, { _( "Restart" ), "R" }, { _( "Save and leave" ), "Q" } } );
+    const std::vector<Button> buttons = makeButtons( canvas, height - 38, { { _( "Continue" ), "Esc" }, { _( "Restart" ), "R" }, { _( "Save and leave" ), "Q" },
+                                                                                { getRecords().isRealTime ? _( "Real time" ) : _( "Turns" ), "T" } } );
 
     const int32_t sideWidth = std::min( isBigCanvas( canvas ) ? 280 : 220, width / 3 );
     const FontType textFont = getTextFont( canvas );
@@ -2978,12 +2979,17 @@ PauseResult Dungeon::showPause( const World & world )
         if ( loop.isPressed( { Key::KEY_Q } ) || loop.isClicked( buttons[2].area ) ) {
             return PauseResult::LEAVE;
         }
+        if ( loop.isPressed( { Key::KEY_T } ) || loop.isClicked( buttons[3].area ) ) {
+            return PauseResult::TOGGLE_REAL_TIME;
+        }
         if ( loop.isPressed( { Key::KEY_ENTER, Key::KEY_KP_ENTER } ) ) {
             switch ( selected ) {
             case 1:
                 return PauseResult::RESTART;
             case 2:
                 return PauseResult::LEAVE;
+            case 3:
+                return PauseResult::TOGGLE_REAL_TIME;
             default:
                 return PauseResult::CONTINUE;
             }
@@ -3081,7 +3087,8 @@ PauseResult Dungeon::showPause( const World & world )
         const int32_t controlHeight = lineHeight + 6;
         y = std::max( y + 8, sideArea.y + sideArea.height - 6 - controlHeight * static_cast<int32_t>( controls.size() ) );
         for ( const std::pair<const char *, const char *> & control : controls ) {
-            if ( y + 14 > sideArea.y + sideArea.height ) {
+            if ( y + 14 > sideArea.y + sideArea.height || ( getRecords().isRealTime && control.first == controls.back().first ) ) {
+                // Nobody waits in the real time.
                 break;
             }
             drawKeyName( canvas, control.first, x + 23, y );

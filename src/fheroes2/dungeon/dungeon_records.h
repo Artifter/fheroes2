@@ -65,6 +65,8 @@ namespace Dungeon
         DailyRecord daily;
         // Goals that were reached, see FeatInfo::id.
         std::vector<std::string> feats;
+        // Enemies have their own clock, otherwise they act only after the hero.
+        bool isRealTime{ true };
 
         const HeroRecord & getHero( const HeroType type ) const
         {

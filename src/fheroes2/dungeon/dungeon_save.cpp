@@ -177,20 +177,22 @@ namespace
         assert( directionIndex != 0 || action.direction == Pos{} );
         assert( action.value >= 0 && action.value < 16 );
 
-        return { static_cast<uint8_t>( static_cast<size_t>( action.type ) | ( static_cast<size_t>( action.value ) << 4 ) ), static_cast<uint8_t>( directionIndex ) };
+        return { static_cast<uint8_t>( static_cast<size_t>( action.type ) | ( action.isFree ? 8U : 0U ) | ( static_cast<size_t>( action.value ) << 4 ) ),
+                 static_cast<uint8_t>( directionIndex ) };
     }
 
     std::optional<Action> unpackAction( Reader & reader )
     {
         const uint8_t packed = reader.read8();
         const size_t directionIndex = reader.read8();
-        const uint8_t type = packed & 15;
+        const uint8_t type = packed & 7;
+        const bool isFree = ( packed & 8 ) != 0;
         const int32_t value = packed >> 4;
         if ( type >= static_cast<uint8_t>( ActionType::COUNT ) || directionIndex > directions8.size() || value >= static_cast<int32_t>( Consumable::COUNT ) ) {
             return {};
         }
 
-        return Action{ static_cast<ActionType>( type ), directionIndex == 0 ? Pos{} : directions8[directionIndex - 1], value };
+        return Action{ static_cast<ActionType>( type ), directionIndex == 0 ? Pos{} : directions8[directionIndex - 1], value, isFree };
     }
 
     void writeData( std::ofstream & file, const std::vector<uint8_t> & data )

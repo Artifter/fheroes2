@@ -68,6 +68,9 @@ namespace Dungeon
         // Returns true while the player should wait before the next turn. It must be short: the game has to feel fast.
         bool isBusy() const;
 
+        // Enemies have their own clock and this is the time between their actions, in milliseconds. Zero means that they act after the hero.
+        void setTurnDuration( const double duration );
+
         // Starts all remaining events at once. It is called when the player is faster than the animation. Nothing jumps: creatures continue to move from the place
         // where they are visible now.
         void skip();

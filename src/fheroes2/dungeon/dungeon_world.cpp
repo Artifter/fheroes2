@@ -1978,6 +1978,10 @@ namespace Dungeon
 
         _step = 0;
 
+        if ( action.type == ActionType::CLOCK ) {
+            return _runClock( action.value );
+        }
+
         const int32_t stepsBefore = _heroSteps;
 
         if ( !_performHeroAction( action ) ) {
@@ -1994,14 +1998,14 @@ namespace Dungeon
         }
 
         nextStep();
-        _applyTile( hero );
 
-        for ( size_t i = 0; i < items.size() && state == RunState::PLAYING; ++i ) {
-            const ItemInfo & info = getItem( items[i].itemId );
-            if ( info.onTurn != nullptr ) {
-                info.onTurn( *this, items[i] );
-            }
+        if ( action.isFree ) {
+            _finishFreeAction( _heroSteps != stepsBefore );
+            return true;
         }
+
+        _applyTile( hero );
+        _applyItemsOnTurn();
 
         const bool isFreeStep = _heroSteps != stepsBefore && stats.freeStepPeriod > 0 && _heroSteps % stats.freeStepPeriod == 0;
 
@@ -2014,7 +2018,73 @@ namespace Dungeon
         return true;
     }
 
-    void World::_moveEnemies()
+    void World::_applyItemsOnTurn()
+    {
+        for ( size_t i = 0; i < items.size() && state == RunState::PLAYING; ++i ) {
+            const ItemInfo & info = getItem( items[i].itemId );
+            if ( info.onTurn != nullptr ) {
+                info.onTurn( *this, items[i] );
+            }
+        }
+    }
+
+    bool World::_runClock( const int32_t group )
+    {
+        assert( group >= 0 && group < clockGroupCount );
+
+        const bool isLast = group == clockGroupCount - 1;
+        if ( isLast ) {
+            _applyTile( hero );
+            _applyItemsOnTurn();
+        }
+
+        if ( state == RunState::PLAYING ) {
+            _moveEnemies( group );
+        }
+
+        if ( isLast ) {
+            _finishTurn();
+            return true;
+        }
+
+        _removeDead();
+
+        if ( _isStairsReached && state == RunState::PLAYING ) {
+            _enterFloor( depth + 1 );
+            return true;
+        }
+
+        updateVision();
+        return true;
+    }
+
+    void World::_finishFreeAction( const bool isStep )
+    {
+        if ( isStep ) {
+            _applyTile( hero );
+
+            ++_freeSteps;
+            if ( ( run.turns + _freeSteps ) % stats.torchTurns == 0 && torch > 0 ) {
+                addTorch( -1 );
+            }
+        }
+
+        _removeDead();
+
+        if ( _isStairsReached && state == RunState::PLAYING ) {
+            _enterFloor( depth + 1 );
+            return;
+        }
+
+        if ( state == RunState::PLAYING ) {
+            _updateRooms();
+            _removeDead();
+        }
+
+        updateVision();
+    }
+
+    void World::_moveEnemies( const int32_t group )
     {
         nextStep();
 
@@ -2024,7 +2094,7 @@ namespace Dungeon
         // New enemies are added to another list, so the references are valid.
         for ( size_t i = 0; i < enemies.size() && state == RunState::PLAYING; ++i ) {
             Actor & enemy = enemies[i];
-            if ( !enemy.isAlive() ) {
+            if ( !enemy.isAlive() || ( group >= 0 && enemy.id % clockGroupCount != group ) ) {
                 continue;
             }
 
@@ -2428,7 +2498,7 @@ namespace Dungeon
             combo = 0;
         }
 
-        if ( run.turns % stats.torchTurns == 0 && torch > 0 ) {
+        if ( ( run.turns + _freeSteps ) % stats.torchTurns == 0 && torch > 0 ) {
             addTorch( -1 );
         }
 

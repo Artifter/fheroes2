@@ -55,6 +55,11 @@ namespace
     constexpr double strikePeriod{ 260 };
     constexpr double shortestStrikePeriod{ 120 };
 
+    // The same when enemies have their own clock: the hero must not be faster than everybody.
+    constexpr double realTimeStrikePeriod{ 380 };
+    constexpr double shortestRealTimeStrikePeriod{ 320 };
+    constexpr double realTimeStepDuration{ 175 };
+
     // Even the shortest press moves the hero.
     constexpr double shortestPress{ 45 };
 
@@ -143,6 +148,7 @@ namespace
             _processEvents();
             // A continued run starts in the middle of a floor, so there is no event about it.
             playFloorMusic( _world );
+            _startClock();
         }
 
         RunResult play()
@@ -168,9 +174,16 @@ namespace
 
                     if ( key == fheroes2::Key::KEY_ESCAPE || key == fheroes2::Key::KEY_P || key == fheroes2::Key::KEY_TAB ) {
                         PauseResult result = showPause( _world );
-                        while ( result == PauseResult::TOGGLE_FULL_SCREEN ) {
+                        while ( result == PauseResult::TOGGLE_FULL_SCREEN || result == PauseResult::TOGGLE_REAL_TIME ) {
                             // The game is visible behind the menu.
-                            toggleFullScreen();
+                            if ( result == PauseResult::TOGGLE_FULL_SCREEN ) {
+                                toggleFullScreen();
+                            }
+                            else {
+                                getRecords().isRealTime = !getRecords().isRealTime;
+                                saveRecords();
+                                _startClock();
+                            }
                             _draw( 0 );
                             result = showPause( _world );
                         }
@@ -203,12 +216,17 @@ namespace
                     _queuedAction = _getMouseAction();
                 }
 
-                if ( _queuedAction && _world.state == RunState::PLAYING ) {
+                // Quick clicks do not make the hero stronger.
+                const bool isTooEarly = _isRealTime() && _queuedAction && _queuedAction->type == ActionType::MOVE && _strikeTime > 0;
+                if ( _queuedAction && !isTooEarly && _world.state == RunState::PLAYING ) {
                     // The player is never slowed down by animations.
                     if ( _view.isBusy() ) {
                         _view.skip();
                     }
 
+                    if ( _isRealTime() && _queuedAction->type == ActionType::MOVE ) {
+                        _strikeTime = realTimeStrikePeriod;
+                    }
                     _act( *_queuedAction, _world.hero.pos );
                     _queuedAction.reset();
                 }
@@ -224,6 +242,9 @@ namespace
                 const double time = std::min( deltaTime, 100.0 );
 
                 _updateHero( time );
+                if ( !le.isWindowInactive() ) {
+                    _updateClock( time );
+                }
                 _draw( time );
 
                 if ( _world.state != RunState::PLAYING ) {
@@ -272,11 +293,17 @@ namespace
         // Time until the next attack.
         double _strikeTime{ 0 };
 
+        // Time since the last moment when enemies did something.
+        double _clockTime{ 0 };
+        int32_t _clockGroup{ 0 };
+
         // The hero can get into the given tile, but if he gets into any other one then somebody else has moved him.
         void _act( const Action & action, const Pos target )
         {
             const Pos from = _world.hero.pos;
-            _savedRun.act( action );
+            Action currentAction = action;
+            currentAction.isFree = _isRealTime() && action.type != ActionType::CLOCK;
+            _savedRun.act( currentAction );
 
             if ( _isFree && _world.hero.pos != from && _world.hero.pos != target ) {
                 _isFree = false;
@@ -313,10 +340,46 @@ namespace
                 _tapTime = 0;
                 // The player must look around first.
                 _isWaitingForKey = true;
+                _startClock();
             }
 
             _view.addEvents( events );
             _hud.addEvents( events );
+        }
+
+        static bool _isRealTime()
+        {
+            return getRecords().isRealTime;
+        }
+
+        // Enemies think faster on every next floor.
+        double _getTurnDuration() const
+        {
+            return 745.0 - 45.0 * _world.depth;
+        }
+
+        void _startClock()
+        {
+            _clockTime = -900;
+            _view.setTurnDuration( _isRealTime() ? _getTurnDuration() : 0.0 );
+        }
+
+        void _updateClock( const double time )
+        {
+            if ( !_isRealTime() ) {
+                return;
+            }
+
+            _clockTime += time;
+
+            const double period = _getTurnDuration() / clockGroupCount;
+            while ( _clockTime >= period && _world.state == RunState::PLAYING ) {
+                _clockTime -= period;
+
+                const int32_t group = _clockGroup;
+                _clockGroup = ( _clockGroup + 1 ) % clockGroupCount;
+                _act( { ActionType::CLOCK, {}, group }, _world.hero.pos );
+            }
         }
 
         bool _isEnemyNear()
@@ -410,7 +473,7 @@ namespace
                 } );
             };
             // Nothing must hold the hero who is already running away.
-            const bool isAttackImportant = !isUnderAttack( center );
+            const bool isAttackImportant = !_isRealTime() && !isUnderAttack( center );
 
             size_t index = 0;
             for ( int32_t y = -barrierDistance; y <= barrierDistance; ++y ) {
@@ -450,7 +513,7 @@ namespace
         // Shots and long weapons reach enemies that are far away.
         void _strike( const Pos & direction )
         {
-            _strikeTime = strikePeriod;
+            _strikeTime = _isRealTime() ? realTimeStrikePeriod : strikePeriod;
             _facing = direction;
 
             const int32_t reach = std::max( { 1, _world.stats.reach, _world.stats.shootingRange } );
@@ -484,6 +547,12 @@ namespace
             _act( { ActionType::MOVE, direction, onlyWalk }, _world.hero.pos );
         }
 
+        // The player can press keys faster than the hero attacks while a key is held.
+        static double _getEarlyStrikeTime()
+        {
+            return _isRealTime() ? realTimeStrikePeriod - shortestRealTimeStrikePeriod : strikePeriod - shortestStrikePeriod;
+        }
+
         void _updateHero( const double time )
         {
             Pos walk = _getWalk();
@@ -509,13 +578,13 @@ namespace
                 // He tries to do something but the turn is lost.
                 const Pos direction = strike != Pos{} ? strike : ( walk.x != 0 ? Pos{ walk.x, 0 } : walk );
                 _newStrike = {};
-                if ( direction != Pos{} && _strikeTime <= 0 ) {
+                if ( direction != Pos{} && _strikeTime <= 0 && !_isRealTime() ) {
                     _strikeTime = strikePeriod;
                     _act( { ActionType::MOVE, direction, onlyWalk }, _world.hero.pos );
                 }
                 walk = {};
             }
-            else if ( strike != Pos{} && _strikeTime <= ( isNewStrike ? strikePeriod - shortestStrikePeriod : 0.0 ) ) {
+            else if ( strike != Pos{} && _strikeTime <= ( isNewStrike ? _getEarlyStrikeTime() : 0.0 ) ) {
                 _newStrike = {};
                 _strike( strike );
             }
@@ -549,7 +618,12 @@ namespace
 
             const bool isEnemyNear = _isEnemyNear();
             _motion.setInput( direction );
-            _motion.setTopSpeed( HeroMotion::tileSize / static_cast<float>( isEnemyNear ? carefulStepDuration : stepDuration ) );
+            double duration = isEnemyNear ? carefulStepDuration : stepDuration;
+            if ( _isRealTime() ) {
+                // There are no free steps without turns, so the hero runs instead.
+                duration = realTimeStepDuration / ( _world.stats.freeStepPeriod > 0 ? 1.35 : 1.0 );
+            }
+            _motion.setTopSpeed( HeroMotion::tileSize / static_cast<float>( duration ) );
             _motion.setCareful( isEnemyNear );
 
             double timeLeft = time;

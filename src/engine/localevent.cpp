@@ -878,11 +878,13 @@ namespace EventProcessing
         static bool onWindowEvent( const SDL_WindowEvent & event )
         {
             if ( event.event == SDL_WINDOWEVENT_FOCUS_LOST ) {
+                LocalEvent::Get()._isWindowInactive = true;
                 LocalEvent::StopSounds();
                 return false;
             }
 
             if ( event.event == SDL_WINDOWEVENT_FOCUS_GAINED ) {
+                LocalEvent::Get()._isWindowInactive = false;
                 LocalEvent::ResumeSounds();
                 return true;
             }

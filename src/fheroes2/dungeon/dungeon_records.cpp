@@ -102,6 +102,10 @@ namespace
             }
         }
 
+        if ( config.Exists( "real time" ) ) {
+            records.isRealTime = config.IntParams( "real time" ) != 0;
+        }
+
         return records;
     }
 }
@@ -136,6 +140,9 @@ void Dungeon::saveRecords()
         os << ( i == 0 ? "" : ", " ) << records.feats[i];
     }
     os << std::endl;
+
+    os << std::endl << "# 1: enemies have their own clock, 0: they act only after the hero" << std::endl;
+    os << "real time = " << ( records.isRealTime ? 1 : 0 ) << std::endl;
 
     // The old file stays complete until the new one is ready.
     const std::string path = getRecordsFilePath();

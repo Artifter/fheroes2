@@ -1206,6 +1206,8 @@ namespace Dungeon
 
             // An enemy which is going to attack raises its weapon and waits: 0 is a usual pose, 1 is ready.
             float windup{ 0 };
+            // When the current intent was announced.
+            double intentTime{ 0 };
             const std::vector<int32_t> * windupFrames{ nullptr };
             int32_t windupFrame{ 0 };
 
@@ -2045,6 +2047,8 @@ namespace Dungeon
         size_t queuePosition{ 0 };
         double stepTime{ 0 };
         double timeScale{ 1 };
+        // See View::setTurnDuration().
+        double turnDuration{ 0 };
 
         // See View::setHeroMotion(). The speed is in pixels per millisecond.
         bool isHeroFree{ false };
@@ -2499,6 +2503,9 @@ namespace Dungeon
                 visual = &addVisual( *actor );
             }
 
+            if ( visual->actor.intent.type != actor->intent.type || visual->actor.intent.tiles != actor->intent.tiles ) {
+                visual->intentTime = time;
+            }
             visual->actor = *actor;
             visual->hp = actor->hp;
             visual->maxHp = actor->maxHp;
@@ -3602,8 +3609,10 @@ namespace Dungeon
         visual.restTime = 0;
 
         // While the hero walks there is a turn for every tile of his way, so others go with the same speed and never stop between turns.
-        const bool isChasing = isHeroFree && isHeroWalking();
-        const float usualSpeed = static_cast<float>( tileSize / ( isHeroFree ? carefulStepDuration : stepDuration ) );
+        const bool hasOwnClock = turnDuration > 0 && visual.actor.id != heroId;
+        const bool isChasing = hasOwnClock || ( isHeroFree && isHeroWalking() );
+        // With their own clock enemies go all the time and do not jump from tile to tile.
+        const float usualSpeed = static_cast<float>( tileSize / ( hasOwnClock ? turnDuration * 0.94 : ( isHeroFree ? carefulStepDuration : stepDuration ) ) );
         // The creature starts to slow down here. If the next step begins before this moment then the speed never changes.
         const float brakeDistance = isChasing ? 3.0F : 9.0F;
 
@@ -6491,7 +6500,8 @@ namespace Dungeon
     {
         const float wave = 0.5F + 0.5F * std::sin( static_cast<float>( time ) * 0.0105F );
 
-        const auto mark = [this]( const Pos & pos, const Color color, const Color border, const uint32_t inside, const uint32_t outside ) {
+        // The mark is being filled from the middle until the blow, a negative progress means that nobody knows this moment.
+        const auto mark = [this]( const Pos & pos, const Color color, const Color border, const uint32_t inside, const uint32_t outside, const float progress = -1 ) {
             if ( !isVisible( pos ) || isWallType( getType( pos ) ) ) {
                 return;
             }
@@ -6518,13 +6528,15 @@ namespace Dungeon
                         const uint32_t edge = distance < 10 ? static_cast<uint32_t>( ( 10 - distance ) * 7 ) : 0;
                         // Thin stripes look like a warning sign.
                         const uint32_t stripe = ( x + y ) % 8 < 3 ? 26 : 0;
-                        cover( pixel, color, std::min( inside + edge + stripe, 220U ) );
+                        const float away = static_cast<float>( tileSize / 2 - distance ) - progress * static_cast<float>( tileSize / 2 );
+                        const uint32_t filled = progress >= 0 && away <= 0 ? ( away > -1.5F ? 130U : 62U ) : 0U;
+                        cover( pixel, color, std::min( inside + edge + stripe + filled, 220U ) );
                     }
                 }
             }
         };
 
-        if ( isSynchronized ) {
+        if ( isSynchronized || turnDuration > 0 ) {
             std::vector<Pos> marked;
             for ( const Visual & visual : visuals ) {
                 const Intent & intent = visual.actor.intent;
@@ -6532,6 +6544,8 @@ namespace Dungeon
                      || !World::isHostile( visual.actor ) ) {
                     continue;
                 }
+
+                const float progress = turnDuration > 0 ? static_cast<float>( std::min( ( time - visual.intentTime ) / turnDuration, 1.0 ) ) : -1.0F;
 
                 for ( const Pos & pos : intent.tiles ) {
                     if ( std::find( marked.begin(), marked.end(), pos ) != marked.end() ) {
@@ -6541,11 +6555,11 @@ namespace Dungeon
 
                     if ( intent.type == IntentType::ATTACK ) {
                         mark( pos, makeColor( 210, 24, 16 ), makeColor( 255, static_cast<int32_t>( 90 + wave * 110 ), 60 ), static_cast<uint32_t>( 46 + wave * 66 ),
-                              static_cast<uint32_t>( 110 + wave * 90 ) );
+                              static_cast<uint32_t>( 110 + wave * 90 ), progress );
                     }
                     else {
                         mark( pos, makeColor( 120, 50, 190 ), makeColor( 200, 140, 255 ), static_cast<uint32_t>( 30 + wave * 44 ),
-                              static_cast<uint32_t>( 90 + wave * 80 ) );
+                              static_cast<uint32_t>( 90 + wave * 80 ), progress );
                     }
                 }
             }
@@ -8805,6 +8819,15 @@ namespace Dungeon
     {
         Data & data = *_data;
 
+        // Steps of the hero happen all the time in the real time. They must not interrupt everything else that is being shown.
+        if ( data.turnDuration > 0 && data.isHeroFree && !data.isSynchronized
+             && std::all_of( events.begin(), events.end(), []( const Event & event ) { return event.type == EventType::MOVE && event.actorId == heroId && event.value == 0; } ) ) {
+            for ( const Event & event : events ) {
+                data.playEvent( event );
+            }
+            return;
+        }
+
         data.freezeTime = 0;
         // The player is not going to wait.
         data.deathMoment.isSlow = data.deathMoment.isHero;
@@ -8854,6 +8877,11 @@ namespace Dungeon
         data.timeScale = std::min( 1.0, 230.0 / std::max( duration, 1.0 ) );
 
         data.playStep();
+    }
+
+    void View::setTurnDuration( const double duration )
+    {
+        _data->turnDuration = duration;
     }
 
     bool View::isBusy() const

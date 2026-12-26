@@ -234,6 +234,12 @@ public:
     }
 
     bool MouseClickLeft();
+
+    // The player is using another window.
+    bool isWindowInactive() const
+    {
+        return _isWindowInactive;
+    }
     bool MouseClickMiddle();
     bool MouseClickRight();
 
@@ -498,6 +504,8 @@ private:
     fheroes2::Key _currentKeyboardValue{ fheroes2::Key::NONE };
     std::vector<fheroes2::Key> _heldKeys;
     bool _isKeyPressRepeated{ false };
+
+    bool _isWindowInactive{ false };
     MouseButtonType _currentMouseButton{ MouseButtonType::MOUSE_BUTTON_UNKNOWN };
 
     fheroes2::Point _mousePressLeftPos;
