@@ -35,6 +35,7 @@
 
 #include "audio.h"
 #include "battle_animation.h"
+#include "dungeon_art.h"
 #include "dungeon_effects.h"
 #include "dungeon_enemies.h"
 #include "dungeon_ground.h"
@@ -423,7 +424,7 @@ namespace Dungeon
             };
 
             const auto getPart = [&images]( const int32_t frame ) {
-                const fheroes2::Sprite & sprite = Assets::getImage( images.icnId, static_cast<uint32_t>( frame ) );
+                const fheroes2::Sprite & sprite = getCreatureImage( images.icnId, static_cast<uint32_t>( frame ) );
                 Part part;
                 if ( sprite.empty() || sprite.singleLayer() ) {
                     return part;
@@ -484,7 +485,7 @@ namespace Dungeon
 
             // The body must not move when the creature starts and stops.
             Part standing = getPart( images.idle.front() );
-            const int32_t standingOffset = Assets::getImage( images.icnId, static_cast<uint32_t>( images.idle.front() ) ).x() - images.centerX;
+            const int32_t standingOffset = getCreatureImage( images.icnId, static_cast<uint32_t>( images.idle.front() ) ).x() - images.centerX;
             standing.offset = standingOffset;
             const int32_t shift = standingOffset - getBestOffset( standing, 0 );
 
@@ -501,7 +502,7 @@ namespace Dungeon
 
             std::vector<int32_t> spread;
             for ( const int32_t frame : images.move ) {
-                const fheroes2::Sprite & sprite = Assets::getImage( images.icnId, static_cast<uint32_t>( frame ) );
+                const fheroes2::Sprite & sprite = getCreatureImage( images.icnId, static_cast<uint32_t>( frame ) );
                 int32_t left = sprite.width();
                 int32_t right = 0;
                 for ( int32_t y = std::max( -14 - sprite.y(), 0 ); !sprite.singleLayer() && y < sprite.height(); ++y ) {
@@ -547,13 +548,20 @@ namespace Dungeon
             int32_t best = 0;
             int32_t bestTop = 0;
             for ( int32_t i = 0; i + 1 < std::min( contact, static_cast<int32_t>( frames.size() ) ); ++i ) {
-                const int32_t top = Assets::getImage( images.icnId, static_cast<uint32_t>( frames[static_cast<size_t>( i )] ) ).y();
+                const int32_t top = getCreatureImage( images.icnId, static_cast<uint32_t>( frames[static_cast<size_t>( i )] ) ).y();
                 if ( i == 0 || ( isCrouching ? top > bestTop : top <= bestTop ) ) {
                     best = i;
                     bestTop = top;
                 }
             }
             return best;
+        }
+
+        // Own pictures have own colors.
+        const std::array<Color, 256> & getSpriteColors( const fheroes2::Sprite & sprite )
+        {
+            const std::array<Color, 256> * colors = getArtColors( sprite );
+            return colors != nullptr ? *colors : getPalette().colors;
         }
 
         const CreatureImages & getCreatureImages( const int32_t monsterId )
@@ -572,7 +580,7 @@ namespace Dungeon
             images.icnId = data.icnId;
             images.isWide = data.isWide;
 
-            const int32_t count = static_cast<int32_t>( Assets::getImageCount( images.icnId ) );
+            const int32_t count = static_cast<int32_t>( getCreatureImageCount( images.icnId ) );
             const auto getFrames = [&reference, count]( const int state ) {
                 std::vector<int32_t> frames;
                 for ( const int frame : reference.getAnimationVector( state ) ) {
@@ -625,7 +633,7 @@ namespace Dungeon
                 images.shootingWindup[i] = findWindup( images, images.shooting[i], images.shootingContact[i], isCrouching );
             }
 
-            const fheroes2::Sprite & sprite = Assets::getImage( images.icnId, static_cast<uint32_t>( images.idle.front() ) );
+            const fheroes2::Sprite & sprite = getCreatureImage( images.icnId, static_cast<uint32_t>( images.idle.front() ) );
             if ( !sprite.empty() && !sprite.singleLayer() ) {
                 const fheroes2::Rect roi = fheroes2::GetActiveROI( sprite );
                 images.width = std::max( roi.width, 8 );
@@ -635,14 +643,14 @@ namespace Dungeon
 
             if ( !images.melee[1].empty() ) {
                 const int32_t frame = images.melee[1][static_cast<size_t>( std::min( images.meleeContact[1], static_cast<int32_t>( images.melee[1].size() ) ) - 1 )];
-                const fheroes2::Sprite & blow = Assets::getImage( images.icnId, static_cast<uint32_t>( frame ) );
+                const fheroes2::Sprite & blow = getCreatureImage( images.icnId, static_cast<uint32_t>( frame ) );
                 images.weaponReach = blow.x() + blow.width() - images.centerX;
             }
 
             for ( const size_t i : { 0U, 2U } ) {
                 if ( !images.melee[i].empty() ) {
                     const int32_t frame = images.melee[i][static_cast<size_t>( std::min( images.meleeContact[i], static_cast<int32_t>( images.melee[i].size() ) ) - 1 )];
-                    images.weaponSide[i] = findWeaponSide( Assets::getImage( images.icnId, static_cast<uint32_t>( frame ) ), i == 0 ) - images.centerX;
+                    images.weaponSide[i] = findWeaponSide( getCreatureImage( images.icnId, static_cast<uint32_t>( frame ) ), i == 0 ) - images.centerX;
                 }
             }
 
@@ -651,7 +659,7 @@ namespace Dungeon
             if ( images.isMoveInAir ) {
                 int32_t bottom = std::numeric_limits<int32_t>::min();
                 for ( const int32_t frame : images.move ) {
-                    const fheroes2::Sprite & moveSprite = Assets::getImage( images.icnId, static_cast<uint32_t>( frame ) );
+                    const fheroes2::Sprite & moveSprite = getCreatureImage( images.icnId, static_cast<uint32_t>( frame ) );
                     images.moveOffsets.push_back( moveSprite.x() - images.centerX );
                     bottom = std::max( bottom, moveSprite.y() + moveSprite.height() );
                 }
@@ -807,7 +815,7 @@ namespace Dungeon
             {
                 const auto addFrames = [this, &images]( const std::vector<int32_t> & frames, const bool isMoving ) {
                     for ( size_t i = 0; i < frames.size(); ++i ) {
-                        const fheroes2::Sprite & sprite = Assets::getImage( images.icnId, static_cast<uint32_t>( frames[i] ) );
+                        const fheroes2::Sprite & sprite = getCreatureImage( images.icnId, static_cast<uint32_t>( frames[i] ) );
                         if ( !sprite.empty() ) {
                             const int32_t left = isMoving ? images.moveOffsets[i] : sprite.x() - images.centerX;
                             _left = std::min( _left, left );
@@ -844,7 +852,7 @@ namespace Dungeon
                 _isSolid.assign( size, 0 );
                 _strength.assign( size, 0.0F );
 
-                const fheroes2::Sprite & sprite = Assets::getImage( images.icnId, static_cast<uint32_t>( images.idle.front() ) );
+                const fheroes2::Sprite & sprite = getCreatureImage( images.icnId, static_cast<uint32_t>( images.idle.front() ) );
                 const int32_t spriteLeft = sprite.x() - images.centerX;
                 for ( int32_t y = 0; y < sprite.height(); ++y ) {
                     for ( int32_t x = 0; x < sprite.width(); ++x ) {
@@ -4628,6 +4636,7 @@ namespace Dungeon
         }
 
         const fheroes2::Sprite & sprite = *pose.sprite;
+        const std::array<Color, 256> & colors = getSpriteColors( sprite );
         const float bodySize = std::sqrt( static_cast<float>( std::max( visual.body->getSolidCount(), 1 ) ) );
         const bool isDeath = visual.deathTime >= 0;
 
@@ -4664,7 +4673,7 @@ namespace Dungeon
                     if ( isFree[static_cast<size_t>( index )] == 0 || distance > size * ( isHead ? 1.0F : 0.75F + 0.4F * getNoise( column, row, 31 ) ) ) {
                         continue;
                     }
-                    Color color = palette.colors[sprite.image()[index]];
+                    Color color = colors[sprite.image()[index]];
                     if ( isFrozen ) {
                         color = blend( color, makeColor( 170, 228, 246 ), 160 );
                     }
@@ -4772,6 +4781,8 @@ namespace Dungeon
         const Matter matter = visual.body->getMatterKind();
         const bool isFrozen = visual.actor.has( Status::FROZEN ) || element == Element::ICE;
 
+        const std::array<Color, 256> & colors = getSpriteColors( sprite );
+
         // Whole pieces fly away after strong blows. They are cut out of the lost pixels, so nothing is shown twice.
         static std::vector<uint8_t> isFree;
         isFree.assign( static_cast<size_t>( sprite.width() ) * static_cast<size_t>( sprite.height() ), 0 );
@@ -4814,7 +4825,7 @@ namespace Dungeon
             grain.y = foot + effectRandom.get( -6.0F, 7.0F );
             grain.z = std::max( grain.y - pixelY, 0.0F );
             grain.size = static_cast<int8_t>( step );
-            grain.color = palette.colors[sprite.image()[index]];
+            grain.color = colors[sprite.image()[index]];
 
             if ( isDeath && visual.isBlasted ) {
                 const float dx = pixelX - visual.blastX;
@@ -7319,6 +7330,7 @@ namespace Dungeon
             column.light = { static_cast<uint32_t>( light.r * 256 ), static_cast<uint32_t>( light.g * 256 ), static_cast<uint32_t>( light.b * 256 ) };
         }
 
+        const std::array<Color, 256> & colors = getSpriteColors( sprite );
         const uint8_t * image = sprite.image();
         const uint8_t * transform = sprite.singleLayer() ? nullptr : sprite.transform();
 
@@ -7355,7 +7367,7 @@ namespace Dungeon
                 }
 
                 if ( isSolid( column.source, row ) ) {
-                    Color color = palette.colors[image[row * spriteWidth + column.source]];
+                    Color color = colors[image[row * spriteWidth + column.source]];
                     if ( body != nullptr && body->isInside( column.source + style.bodyX, row + style.bodyY ) ) {
                         color = getInsideColor( body->getMatterKind(), column.source + style.bodyX, row + style.bodyY );
                     }
@@ -7729,7 +7741,7 @@ namespace Dungeon
             frame = images.idle[static_cast<size_t>( visual.age / 140 ) % images.idle.size()];
         }
 
-        const fheroes2::Sprite & sprite = Assets::getImage( images.icnId, static_cast<uint32_t>( frame ) );
+        const fheroes2::Sprite & sprite = getCreatureImage( images.icnId, static_cast<uint32_t>( frame ) );
         if ( sprite.empty() ) {
             return false;
         }
@@ -8275,7 +8287,7 @@ namespace Dungeon
 
         const auto drawStanding = [this, &style, x, y]( const int32_t kind, const double lift ) {
             const CreatureImages & images = getCreatureImages( getEnemy( kind ).monsterId );
-            const fheroes2::Sprite & sprite = Assets::getImage( images.icnId, static_cast<uint32_t>( images.idle.front() ) );
+            const fheroes2::Sprite & sprite = getCreatureImage( images.icnId, static_cast<uint32_t>( images.idle.front() ) );
             style.isFlipped = false;
             drawSprite( sprite, x + sprite.x() - images.centerX, y + 15 - lift + sprite.y(), style );
         };

@@ -37,6 +37,7 @@
 #include "audio_manager.h"
 #include "battle_animation.h"
 #include "cursor.h"
+#include "dungeon_art.h"
 #include "dungeon_canvas.h"
 #include "dungeon_enemies.h"
 #include "dungeon_feats.h"
@@ -1465,7 +1466,7 @@ namespace
         if ( feat.hero ) {
             const int32_t monsterId = getHero( *feat.hero ).monsterIds.front();
             const std::vector<int> frames = AnimationReference( monsterId ).getAnimationVector( Monster_Info::STATIC );
-            drawFittedImage( canvas, Assets::getImage( fheroes2::getMonsterData( monsterId ).icnId, frames.empty() ? 0U : static_cast<uint32_t>( frames.front() ) ),
+            drawFittedImage( canvas, getCreatureMenuImage( fheroes2::getMonsterData( monsterId ).icnId, frames.empty() ? 0U : static_cast<uint32_t>( frames.front() ) ),
                              { x + 2, y + 2, 30, 30 } );
         }
         else {
@@ -2331,7 +2332,7 @@ namespace
     void drawCreature( Image & canvas, const int icnId, const int32_t frame, const Point & feet, const int32_t scale, const ColorTable * table = nullptr,
                        const bool isFlipped = false )
     {
-        const fheroes2::Sprite & sprite = Assets::getImage( icnId, static_cast<uint32_t>( std::max( frame, 0 ) ) );
+        const fheroes2::Sprite & sprite = getCreatureMenuImage( icnId, static_cast<uint32_t>( std::max( frame, 0 ) ) );
         if ( sprite.empty() ) {
             return;
         }
@@ -2353,7 +2354,7 @@ namespace
     // The horizontal distance from the feet of the creature to the middle of its body.
     int32_t getBodyCenter( const int icnId, const int32_t frame )
     {
-        const fheroes2::Sprite & sprite = Assets::getImage( icnId, static_cast<uint32_t>( std::max( frame, 0 ) ) );
+        const fheroes2::Sprite & sprite = getCreatureMenuImage( icnId, static_cast<uint32_t>( std::max( frame, 0 ) ) );
         const Rect body = fheroes2::GetActiveROI( sprite );
         return sprite.x() + body.x + body.width / 2;
     }
@@ -2414,7 +2415,7 @@ namespace
 
         const int icnId = getMonsterIcn( card.monsterId );
         const int32_t frame = getStandingFrame( card.monsterId );
-        const fheroes2::Sprite & sprite = Assets::getImage( icnId, static_cast<uint32_t>( frame ) );
+        const fheroes2::Sprite & sprite = getCreatureMenuImage( icnId, static_cast<uint32_t>( frame ) );
         const Rect place{ area.x + 5, area.y + 5, area.width - 10, area.height - 31 };
 
         const ColorTable * table = isSelected ? nullptr : &getDarkTable( 5 );
