@@ -1428,6 +1428,13 @@ namespace Dungeon
             }
         }
 
+        for ( size_t i = 0; i < items.size(); ++i ) {
+            const ItemInfo & item = getItem( items[i].itemId );
+            if ( item.onAttackReady != nullptr ) {
+                item.onAttackReady( *this, items[i], attack );
+            }
+        }
+
         return attack;
     }
 
@@ -1662,6 +1669,11 @@ namespace Dungeon
 
         Actor * ally = getActorAt( target );
         Cell & cell = floor.at( target );
+
+        if ( ally != nullptr && ( isHostile( *ally ) || !isPassable( target, hero ) ) ) {
+            // A ghost inside of a wall cannot be reached.
+            return false;
+        }
 
         if ( ally != nullptr ) {
             // Friends give way.
