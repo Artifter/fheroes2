@@ -77,6 +77,37 @@ namespace
         return actor.id != heroId && actor.isAlive() && !actor.isAlly && !actor.has( Status::CHARM );
     }
 
+    // More friends would make the turns long and the corridors blocked.
+    constexpr int32_t maxAllies{ 5 };
+
+    int32_t countAllies( const World & world )
+    {
+        return static_cast<int32_t>( std::count_if( world.enemies.begin(), world.enemies.end(), []( const Actor & actor ) { return actor.isAlly && actor.isAlive(); } ) );
+    }
+
+    // Makes new friends strong enough to survive. Elite creatures have already been trained.
+    void trainAllies( World & world, OwnedItem & /* unused */ )
+    {
+        for ( Actor & actor : world.enemies ) {
+            if ( actor.isAlly && actor.isAlive() && !actor.isElite && actor.kind >= 0 ) {
+                actor.isElite = true;
+                actor.damage += 2;
+                actor.maxHp += 6;
+                actor.hp = actor.maxHp;
+            }
+        }
+    }
+
+    // Protects from burning only, not from the breath of a dragon: otherwise the last floors would be too easy.
+    void stopBurning( World & world, OwnedItem & /* unused */, Damage & damage )
+    {
+        // Explosions of the hero's own bombs do not have a source as well, but their depth is smaller.
+        if ( damage.element == Element::FIRE && damage.sourceId == 0 && damage.depth >= 2 ) {
+            damage.amount = 0;
+            world.hero[Status::BURNING] = 0;
+        }
+    }
+
     // Everything that happens to one enemy can kill or move others, so they are remembered by their IDs.
     std::vector<int32_t> getIds( const std::vector<Actor *> & actors )
     {
@@ -214,12 +245,6 @@ namespace
         // ------------------------------------------------ Common items
 
         {
-            ItemInfo & info = add( Artifact::EVERHOT_LAVA_ROCK, Rarity::COMMON, gettext_noop( "Everhot Lava Rock" ),
-                                   gettext_noop( "You leave a trail of fire behind you, and fire cannot hurt you." ) );
-            info.updateStats = []( HeroStats & stats, const World & /* unused */ ) { stats.isFireproof = true; };
-            info.onStep = []( World & world, OwnedItem & /* unused */, const Pos & from ) { world.addFire( from, 4 ); };
-        }
-        {
             ItemInfo & info = add( Artifact::SNAKE_RING, Rarity::COMMON, gettext_noop( "Snake-Ring" ), gettext_noop( "Everything you hurt is poisoned for 4 turns." ) );
             info.onHit = []( World & world, OwnedItem & /* unused */, Actor & target, const Damage & damage ) {
                 if ( damage.element != Element::POISON && !isChainTooLong( damage ) && isEnemy( target ) ) {
@@ -229,37 +254,51 @@ namespace
         }
         {
             ItemInfo & info = add( Artifact::GIANT_FLAIL, Rarity::COMMON, gettext_noop( "Giant Flail" ),
-                                   gettext_noop( "Your attacks throw enemies 3 tiles away. Walls and other enemies break their bones." ) );
+                                   gettext_noop( "Your attacks throw enemies 3 tiles away. Hitting a wall hurts and stuns them." ) );
             info.onAttack = []( World & /* unused */, OwnedItem & /* unused */, Attack & attack ) { attack.push += 3; };
         }
         {
             ItemInfo & info = add( Artifact::ENDLESS_POUCH_GEMS, Rarity::COMMON, gettext_noop( "Endless Pouch of Gems" ),
-                                   gettext_noop( "You also attack backwards and to both sides." ) );
-            info.onAttack = []( World & /* unused */, OwnedItem & /* unused */, Attack & attack ) {
-                const Pos side{ attack.direction.y, attack.direction.x };
-                attack.extraDirections.push_back( side );
-                attack.extraDirections.push_back( side * -1 );
-                attack.extraDirections.push_back( attack.direction * -1 );
+                                   gettext_noop( "Every attack also throws gems in all other directions, 2 damage each." ) );
+            info.onAttack = []( World & world, OwnedItem & item, Attack & attack ) {
+                bool isAnyoneHit = false;
+                for ( const Pos & direction : directions8 ) {
+                    if ( direction != attack.direction ) {
+                        isAnyoneHit = shoot( world, world.hero.pos, direction, 5, Projectile::ICE, makeDamage( 2, Element::PHYSICAL, attack.depth ) ) || isAnyoneHit;
+                    }
+                }
+
+                if ( isAnyoneHit ) {
+                    reportPower( world, item, world.hero.pos );
+                }
             };
         }
         {
             ItemInfo & info = add( Artifact::TELESCOPE, Rarity::COMMON, gettext_noop( "Telescope" ),
-                                   gettext_noop( "Your blows reach 1 tile farther, your shots fly 3 tiles farther." ) );
+                                   gettext_noop( "You attack 1 tile farther, and enemies that are not next to you take 2 more damage." ) );
             info.updateStats = []( HeroStats & stats, const World & /* unused */ ) {
                 ++stats.reach;
                 if ( stats.shootingRange > 0 ) {
-                    stats.shootingRange += 3;
+                    ++stats.shootingRange;
+                }
+            };
+            info.onAttack = []( World & world, OwnedItem & item, Attack & attack ) {
+                const Actor * target = world.findTarget( world.hero.pos, attack.direction, std::max( attack.reach, attack.shootingRange ), true );
+                if ( target != nullptr && getRange( world.hero.pos, target->pos ) > 1 ) {
+                    attack.damage += 2;
+                    reportPower( world, item, target->pos );
                 }
             };
         }
         {
             ItemInfo & info = add( Artifact::STEALTH_SHIELD, Rarity::COMMON, gettext_noop( "Stealth Shield" ),
-                                   gettext_noop( "You deal triple damage to enemies that sleep, flee or cannot move." ) );
+                                   gettext_noop( "+2 damage to enemies that are not hurt yet, sleep or cannot move." ) );
+
             info.onAttack = []( World & world, OwnedItem & item, Attack & attack ) {
                 const Actor * target = world.findTarget( world.hero.pos, attack.direction, std::max( attack.reach, attack.shootingRange ), true );
                 if ( target != nullptr && isEnemy( *target )
-                     && ( !target->isAwake || target->has( Status::STUN ) || target->has( Status::FROZEN ) || target->has( Status::FEAR ) ) ) {
-                    attack.damage *= 3;
+                     && ( target->hp >= target->maxHp || !target->isAwake || target->has( Status::STUN ) || target->has( Status::FROZEN ) ) ) {
+                    attack.damage += 2;
                     reportPower( world, item, target->pos );
                 }
             };
@@ -287,13 +326,8 @@ namespace
             };
         }
         {
-            ItemInfo & info = add( Artifact::TRAVELER_BOOTS_MOBILITY, Rarity::COMMON, gettext_noop( "Traveler's Boots" ),
-                                   gettext_noop( "Every 3rd step is so quick that enemies do not move." ) );
-            info.updateStats = []( HeroStats & stats, const World & /* unused */ ) { stats.freeStepPeriod = 3; };
-        }
-        {
             ItemInfo & info = add( Artifact::GOLDEN_HORSESHOE, Rarity::COMMON, gettext_noop( "Golden Horseshoe" ),
-                                   gettext_noop( "20% more critical hits, and each of them knocks out 3 gold." ) );
+                                   gettext_noop( "+20% chance to deal double damage, and every such hit drops 3 gold." ) );
             info.updateStats = []( HeroStats & stats, const World & /* unused */ ) { stats.criticalChance += 20; };
             info.onHit = []( World & world, OwnedItem & item, Actor & target, const Damage & damage ) {
                 if ( damage.isCritical ) {
@@ -374,11 +408,20 @@ namespace
             };
         }
         {
-            ItemInfo & info
-                = add( Artifact::MAGE_RING, Rarity::COMMON, gettext_noop( "Mage's Ring" ), gettext_noop( "Every kill makes your ability ready 4 turns earlier." ) );
+            ItemInfo & info = add( Artifact::MAGE_RING, Rarity::COMMON, gettext_noop( "Mage's Ring" ),
+                                   gettext_noop( "Kills make your ability ready at once, and it gives your next attack +3 damage." ) );
+
             info.onKill = []( World & world, OwnedItem & item, const Actor & /* unused */, const Damage & /* unused */ ) {
                 if ( world.abilityCooldown > 0 ) {
-                    world.abilityCooldown = std::max( 0, world.abilityCooldown - 4 );
+                    world.abilityCooldown = 0;
+                    reportPower( world, item, world.hero.pos );
+                }
+            };
+            info.onAbility = []( World & /* unused */, OwnedItem & item ) { item.counter = 1; };
+            info.onAttack = []( World & world, OwnedItem & item, Attack & attack ) {
+                if ( item.counter != 0 ) {
+                    item.counter = 0;
+                    attack.damage += 3;
                     reportPower( world, item, world.hero.pos );
                 }
             };
@@ -395,32 +438,34 @@ namespace
         }
         {
             ItemInfo & info = add( Artifact::WITCHES_BROACH, Rarity::COMMON, gettext_noop( "Witch's Broach" ),
-                                   gettext_noop( "Killed enemies poison everyone within 2 tiles for 6 turns." ) );
+                                   gettext_noop( "Killed enemies poison everyone within 3 tiles for 8 turns." ) );
             info.onKill = []( World & world, OwnedItem & item, const Actor & target, const Damage & damage ) {
                 if ( isChainTooLong( damage ) ) {
                     return;
                 }
 
-                const std::vector<Actor *> enemies = world.getEnemiesAround( target.pos, 2 );
+                const std::vector<Actor *> enemies = world.getEnemiesAround( target.pos, 3 );
                 if ( !getIds( enemies ).empty() ) {
                     reportPower( world, item, target.pos );
-                    addStatusToAll( world, enemies, Status::POISON, 6 );
+                    addStatusToAll( world, enemies, Status::POISON, 8 );
                 }
             };
         }
         {
             ItemInfo & info = add( Artifact::HIDEOUS_MASK, Rarity::COMMON, gettext_noop( "Hideous Mask" ),
-                                   gettext_noop( "When you are hurt, everyone within 3 tiles runs away for 3 turns." ) );
+                                   gettext_noop( "When you are hurt, everyone near runs away and takes 1 more damage for 4 turns." ) );
             info.onHurt = []( World & world, OwnedItem & item, Damage & damage ) {
                 if ( damage.amount > 0 ) {
                     reportPower( world, item, world.hero.pos );
-                    addStatusToAll( world, world.getEnemiesAround( world.hero.pos, 3 ), Status::FEAR, 3 );
+                    const std::vector<Actor *> enemies = world.getEnemiesAround( world.hero.pos, 3 );
+                    addStatusToAll( world, enemies, Status::FEAR, 4 );
+                    addStatusToAll( world, enemies, Status::MARK, 4 );
                 }
             };
         }
         {
             ItemInfo & info = add( Artifact::ENDLESS_CORD_WOOD, Rarity::COMMON, gettext_noop( "Endless Cord of Wood" ),
-                                   gettext_noop( "Your torch burns twice as long, and every 3rd hit sets the enemy on fire." ) );
+                                   gettext_noop( "Your torch burns twice as long, and every 3rd hit burns the enemy for 4 turns." ) );
             info.updateStats = []( HeroStats & stats, const World & /* unused */ ) { stats.torchTurns *= 2; };
             info.onHit = []( World & world, OwnedItem & item, Actor & target, const Damage & damage ) {
                 if ( damage.element != Element::FIRE && !isChainTooLong( damage ) && isEnemy( target ) && countUp( item, 3 ) ) {
@@ -431,10 +476,10 @@ namespace
         }
         {
             ItemInfo & info = add( Artifact::FOUR_LEAF_CLOVER, Rarity::COMMON, gettext_noop( "Four-Leaf Clover" ),
-                                   gettext_noop( "Killed enemies drop a heart in 1 of 10 cases, and you find better artifacts." ) );
+                                   gettext_noop( "1 of 6 killed enemies drops a heart, and you find better artifacts." ) );
             info.updateStats = []( HeroStats & stats, const World & /* unused */ ) { stats.luck += 30; };
             info.onKill = []( World & world, OwnedItem & item, const Actor & target, const Damage & /* unused */ ) {
-                if ( world.chance( 10 ) ) {
+                if ( world.chance( 17 ) ) {
                     addPickup( world, PickupType::HEART, target.pos, 2 );
                     reportPower( world, item, target.pos );
                 }
@@ -462,12 +507,43 @@ namespace
                 }
             };
         }
+        {
+            ItemInfo & info = add( Artifact::POWER_RING, Rarity::COMMON, gettext_noop( "Power Ring" ), gettext_noop( "+1 damage." ) );
+            info.updateStats = []( HeroStats & stats, const World & /* unused */ ) { ++stats.damage; };
+        }
+        {
+            ItemInfo & info = add( Artifact::ENDLESS_POUCH_CRYSTAL, Rarity::COMMON, gettext_noop( "Endless Pouch of Crystal" ),
+                                   gettext_noop( "Killed enemies freeze everyone within 3 tiles for 3 turns." ) );
+            info.onKill = []( World & world, OwnedItem & item, const Actor & target, const Damage & damage ) {
+                if ( isChainTooLong( damage ) ) {
+                    return;
+                }
+
+                const std::vector<Actor *> enemies = world.getEnemiesAround( target.pos, 3 );
+                if ( !getIds( enemies ).empty() ) {
+                    reportPower( world, item, target.pos );
+                    addStatusToAll( world, enemies, Status::FROZEN, 3 );
+                }
+            };
+        }
 
         // ------------------------------------------------ Rare items
 
         {
+            ItemInfo & info = add( Artifact::EVERHOT_LAVA_ROCK, Rarity::RARE, gettext_noop( "Everhot Lava Rock" ),
+                                   gettext_noop( "You leave a trail of fire behind you, and you cannot burn." ) );
+            info.onHurt = stopBurning;
+            info.onTurn = []( World & world, OwnedItem & /* unused */ ) { world.hero[Status::BURNING] = 0; };
+            info.onStep = []( World & world, OwnedItem & /* unused */, const Pos & from ) { world.addFire( from, 2 ); };
+        }
+        {
+            ItemInfo & info = add( Artifact::TRAVELER_BOOTS_MOBILITY, Rarity::RARE, gettext_noop( "Traveler's Boots" ),
+                                   gettext_noop( "You run twice as fast: enemies do not move after every 2nd step." ) );
+            info.updateStats = []( HeroStats & stats, const World & /* unused */ ) { stats.freeStepPeriod = 2; };
+        }
+        {
             ItemInfo & info = add( Artifact::THUNDER_MACE, Rarity::RARE, gettext_noop( "Thunder Mace" ),
-                                   gettext_noop( "Every 3rd hit is struck by lightning: 2 more damage, also to 2 enemies nearby." ) );
+                                   gettext_noop( "Every 3rd hit is struck by lightning: 3 more damage, also to 2 enemies nearby." ) );
             info.onHit = []( World & world, OwnedItem & item, Actor & target, const Damage & damage ) {
                 if ( damage.element == Element::LIGHTNING || isChainTooLong( damage ) || !countUp( item, 3 ) ) {
                     return;
@@ -475,23 +551,27 @@ namespace
 
                 reportPower( world, item, target.pos );
                 const Pos center = target.pos;
-                world.hurt( target, makeDamage( 2, Element::LIGHTNING, damage.depth ) );
-                world.chainLightning( center, 2, makeDamage( 2, Element::LIGHTNING, damage.depth ) );
+                world.hurt( target, makeDamage( 3, Element::LIGHTNING, damage.depth ) );
+                world.chainLightning( center, 2, makeDamage( 3, Element::LIGHTNING, damage.depth ) );
             };
         }
         {
             ItemInfo & info = add( Artifact::GOLDEN_BOW, Rarity::RARE, gettext_noop( "Golden Bow" ),
-                                   gettext_noop( "You shoot arrows up to 4 tiles far, and they fly through 1 enemy." ) );
-            info.updateStats = []( HeroStats & stats, const World & /* unused */ ) { stats.shootingRange = stats.shootingRange > 0 ? stats.shootingRange + 2 : 4; };
-            info.onAttack = []( World & /* unused */, OwnedItem & /* unused */, Attack & attack ) { ++attack.pierce; };
-        }
-        {
-            ItemInfo & info = add( Artifact::POWER_AXE, Rarity::RARE, gettext_noop( "Power Axe" ), gettext_noop( "You hit everyone around you with every attack." ) );
-            info.onAttack = []( World & /* unused */, OwnedItem & /* unused */, Attack & attack ) { attack.isWhirlwind = true; };
+                                   gettext_noop( "You shoot arrows 5 tiles far, and they fly through 2 enemies." ) );
+            info.updateStats = []( HeroStats & stats, const World & /* unused */ ) { stats.shootingRange = stats.shootingRange > 0 ? stats.shootingRange + 2 : 5; };
+            info.onAttack = []( World & /* unused */, OwnedItem & /* unused */, Attack & attack ) { attack.pierce += 2; };
         }
         {
             ItemInfo & info
-                = add( Artifact::DRAGON_SWORD, Rarity::RARE, gettext_noop( "Dragon Sword" ), gettext_noop( "Every 3rd attack breathes fire 5 tiles far for 3 damage." ) );
+                = add( Artifact::POWER_AXE, Rarity::RARE, gettext_noop( "Power Axe" ), gettext_noop( "+1 damage, and every attack hits everyone around you." ) );
+            info.onAttack = []( World & /* unused */, OwnedItem & /* unused */, Attack & attack ) {
+                ++attack.damage;
+                attack.isWhirlwind = true;
+            };
+        }
+        {
+            ItemInfo & info
+                = add( Artifact::DRAGON_SWORD, Rarity::RARE, gettext_noop( "Dragon Sword" ), gettext_noop( "Every 3rd attack breathes fire 5 tiles far for 4 damage." ) );
             info.onAttack = []( World & /* unused */, OwnedItem & item, Attack & /* unused */ ) { ++item.counter; };
             info.onTurn = []( World & world, OwnedItem & item ) {
                 if ( item.counter < 3 ) {
@@ -516,7 +596,7 @@ namespace
 
                 for ( Pos pos = start + direction; true; pos = pos + direction ) {
                     if ( Actor * target = getEnemyAt( world, pos ); target != nullptr ) {
-                        world.hurt( *target, makeDamage( 3, Element::FIRE, 0, direction ) );
+                        world.hurt( *target, makeDamage( 4, Element::FIRE, 0, direction ) );
                     }
                     // The hero should not stand in his own fire.
                     if ( pos != start + direction ) {
@@ -535,11 +615,11 @@ namespace
         }
         {
             ItemInfo & info = add( Artifact::LIGHTNING_ROD, Rarity::RARE, gettext_noop( "Lightning Rod" ),
-                                   gettext_noop( "Every kill sends lightning into 2 other enemies, 2 damage each." ) );
+                                   gettext_noop( "Every kill sends lightning into 3 other enemies, 3 damage each." ) );
             info.onKill = []( World & world, OwnedItem & item, const Actor & target, const Damage & damage ) {
                 if ( !isChainTooLong( damage ) && world.getNearestEnemy( target.pos, 5, target.id ) != nullptr ) {
                     reportPower( world, item, target.pos );
-                    world.chainLightning( target.pos, 2, makeDamage( 2, Element::LIGHTNING, damage.depth ) );
+                    world.chainLightning( target.pos, 3, makeDamage( 3, Element::LIGHTNING, damage.depth ) );
                 }
             };
         }
@@ -555,7 +635,7 @@ namespace
         }
         {
             ItemInfo & info = add( Artifact::SEEING_EYE_PENDANT, Rarity::RARE, gettext_noop( "Seeing-eye Pendant" ),
-                                   gettext_noop( "A magic eye flies with you and shoots the nearest enemy every 2nd turn." ) );
+                                   gettext_noop( "A magic eye shoots the nearest enemy every 2nd turn for 1 damage." ) );
             info.onTurn = []( World & world, OwnedItem & item ) {
                 item.counter = std::min( item.counter + 1, 2 );
                 if ( item.counter < 2 ) {
@@ -603,14 +683,14 @@ namespace
         }
         {
             ItemInfo & info = add( Artifact::PENDANT_DEATH, Rarity::RARE, gettext_noop( "Pendant of Death" ),
-                                   gettext_noop( "Every 4th killed enemy rises again and fights for you." ) );
+                                   gettext_noop( "Every 2nd killed enemy rises again, stronger, and fights for you." ) );
+            info.onTurn = trainAllies;
             info.onKill = []( World & world, OwnedItem & item, const Actor & target, const Damage & /* unused */ ) {
-                if ( target.isBoss || target.isAlly || target.kind < 0 || !countUp( item, 4 ) ) {
+                if ( target.isBoss || target.isAlly || target.kind < 0 || !countUp( item, 2 ) ) {
                     return;
                 }
 
-                const auto allies = std::count_if( world.enemies.begin(), world.enemies.end(), []( const Actor & actor ) { return actor.isAlly && actor.isAlive(); } );
-                if ( allies < 5 ) {
+                if ( countAllies( world ) < maxAllies ) {
                     reportPower( world, item, target.pos );
                     world.spawnEnemy( target.kind, target.pos, true );
                 }
@@ -637,41 +717,47 @@ namespace
         }
         {
             ItemInfo & info = add( Artifact::FIZBIN_MISFORTUNE, Rarity::RARE, gettext_noop( "Fizbin of Misfortune" ),
-                                   gettext_noop( "Cursed: you deal triple damage, but every hit hurts you 1 more." ) );
+                                   gettext_noop( "Cursed: you deal triple damage, but every 2nd hit hurts you 1 more." ) );
+
             info.onAttack = []( World & /* unused */, OwnedItem & /* unused */, Attack & attack ) { attack.damage *= 3; };
             info.onHurt = []( World & world, OwnedItem & item, Damage & damage ) {
-                if ( damage.amount > 0 ) {
+                if ( damage.amount > 0 && countUp( item, 2 ) ) {
                     ++damage.amount;
                     reportPower( world, item, world.hero.pos );
                 }
             };
         }
         {
-            ItemInfo & info = add( Artifact::BLACK_PEARL, Rarity::RARE, gettext_noop( "Black Pearl" ), gettext_noop( "Cursed: +3 damage, but 3 less maximum health." ) );
+            ItemInfo & info = add( Artifact::BLACK_PEARL, Rarity::RARE, gettext_noop( "Black Pearl" ), gettext_noop( "Cursed: +3 damage, but 2 less maximum health." ) );
             info.updateStats = []( HeroStats & stats, const World & /* unused */ ) {
                 stats.damage += 3;
-                stats.maxHp = std::max( 1, stats.maxHp - 3 );
+                stats.maxHp = std::max( 1, stats.maxHp - 2 );
             };
         }
         {
             ItemInfo & info = add( Artifact::WHITE_PEARL, Rarity::RARE, gettext_noop( "White Pearl" ),
-                                   gettext_noop( "At full health you deal 1 more damage and hit 3 more tiles behind the enemy." ) );
+                                   gettext_noop( "Every cleared room heals 1 health, and at full health you deal 2 more damage." ) );
+
             info.onAttack = []( World & world, OwnedItem & item, Attack & attack ) {
                 if ( world.hero.hp >= world.hero.maxHp ) {
-                    ++attack.damage;
-                    attack.reach += 3;
-                    attack.pierce += 3;
+                    attack.damage += 2;
                     reportPower( world, item, world.hero.pos );
+                }
+            };
+            info.onRoomCleared = []( World & world, OwnedItem & item ) {
+                if ( world.hero.hp < world.hero.maxHp ) {
+                    reportPower( world, item, world.hero.pos );
+                    world.heal( world.hero, 1 );
                 }
             };
         }
         {
             ItemInfo & info = add( Artifact::ENDLESS_SACK_GOLD, Rarity::RARE, gettext_noop( "Endless Sack of Gold" ),
-                                   gettext_noop( "Money is power: +1 damage for every 40 gold you carry." ) );
+                                   gettext_noop( "Money is power: +1 damage for every 50 gold you carry, up to 4." ) );
             info.onPickup = []( World & world, OwnedItem & /* unused */ ) { world.addGold( 20, world.hero.pos ); };
             info.onAttack = []( World & world, OwnedItem & item, Attack & attack ) {
-                if ( world.gold >= 40 ) {
-                    attack.damage += world.gold / 40;
+                if ( world.gold >= 50 ) {
+                    attack.damage += std::min( world.gold / 50, 4 );
                     reportPower( world, item, world.hero.pos );
                 }
             };
@@ -690,78 +776,66 @@ namespace
         }
         {
             ItemInfo & info = add( Artifact::ENDLESS_POUCH_SULFUR, Rarity::RARE, gettext_noop( "Endless Pouch of Sulfur" ),
-                                   gettext_noop( "Killed enemies explode: 2 damage to everyone next to them, except you." ) );
+                                   gettext_noop( "Killed enemies explode: 3 damage to everyone within 2 tiles, except you." ) );
             info.onKill = []( World & world, OwnedItem & item, const Actor & target, const Damage & damage ) {
                 if ( !isChainTooLong( damage ) ) {
                     reportPower( world, item, target.pos );
-                    world.explode( target.pos, 1, makeDamage( 2, Element::FIRE, damage.depth ), false );
+                    world.explode( target.pos, 2, makeDamage( 3, Element::FIRE, damage.depth ), false );
                 }
             };
         }
         {
-            ItemInfo & info = add( Artifact::POWER_RING, Rarity::RARE, gettext_noop( "Power Ring" ), gettext_noop( "+1 damage." ) );
-            info.updateStats = []( HeroStats & stats, const World & /* unused */ ) { ++stats.damage; };
-        }
-        {
-            ItemInfo & info
-                = add( Artifact::GOLD_WATCH, Rarity::RARE, gettext_noop( "Gold Watch" ), gettext_noop( "After every kill all enemies you see lose 1 turn." ) );
-            info.onKill = []( World & world, OwnedItem & item, const Actor & /* unused */, const Damage & /* unused */ ) {
-                // Once per turn is enough. The item is ready again when the counter is 0.
-                if ( item.counter == 0 ) {
-                    item.counter = 1;
+            ItemInfo & info = add( Artifact::GOLD_WATCH, Rarity::RARE, gettext_noop( "Gold Watch" ),
+                                   gettext_noop( "Every 3rd attack stops time: all enemies you see lose 1 turn." ) );
+
+            // The time stops after the attack, otherwise it would be wasted on those who die.
+            info.onAttack = []( World & /* unused */, OwnedItem & item, Attack & /* unused */ ) { ++item.counter; };
+            info.onTurn = []( World & world, OwnedItem & item ) {
+                if ( item.counter >= 3 ) {
+                    item.counter = 0;
                     reportPower( world, item, world.hero.pos );
                     addStatusToAll( world, world.getVisibleEnemies(), Status::STUN, 1 );
-                }
-            };
-            info.onTurn = []( World & /* unused */, OwnedItem & item ) { item.counter = 0; };
-        }
-        {
-            ItemInfo & info
-                = add( Artifact::FIRE_CLOAK, Rarity::RARE, gettext_noop( "Fire Cloak" ), gettext_noop( "Everyone next to you catches fire. Fire cannot hurt you." ) );
-            info.updateStats = []( HeroStats & stats, const World & /* unused */ ) { stats.isFireproof = true; };
-            info.onTurn = []( World & world, OwnedItem & item ) {
-                for ( const int32_t id : getIds( world.getEnemiesAround( world.hero.pos, 1 ) ) ) {
-                    Actor * enemy = getEnemyById( world, id );
-                    if ( enemy != nullptr && !enemy->has( Status::BURNING ) ) {
-                        reportPower( world, item, enemy->pos );
-                        world.addStatus( *enemy, Status::BURNING, 3 );
-                    }
                 }
             };
         }
         {
             ItemInfo & info = add( Artifact::HOLY_PENDANT, Rarity::RARE, gettext_noop( "Holy Pendant" ),
-                                   gettext_noop( "Every 6th hit calls holy light: 2 damage to all enemies you see." ) );
+                                   gettext_noop( "Every 4th hit calls holy light: 3 damage to all enemies you see." ) );
             info.onHit = []( World & world, OwnedItem & item, Actor & /* unused */, const Damage & damage ) {
-                if ( damage.element == Element::HOLY || isChainTooLong( damage ) || !countUp( item, 6 ) ) {
+                if ( damage.element == Element::HOLY || isChainTooLong( damage ) || !countUp( item, 4 ) ) {
                     return;
                 }
 
                 reportPower( world, item, world.hero.pos );
-                hurtAll( world, world.getVisibleEnemies(), makeDamage( 2, Element::HOLY, damage.depth ) );
-            };
-        }
-        {
-            ItemInfo & info = add( Artifact::ENDLESS_POUCH_CRYSTAL, Rarity::RARE, gettext_noop( "Endless Pouch of Crystal" ),
-                                   gettext_noop( "Killed enemies freeze everyone next to them for 2 turns." ) );
-            info.onKill = []( World & world, OwnedItem & item, const Actor & target, const Damage & damage ) {
-                if ( isChainTooLong( damage ) ) {
-                    return;
-                }
-
-                const std::vector<Actor *> enemies = world.getEnemiesAround( target.pos, 1 );
-                if ( !getIds( enemies ).empty() ) {
-                    reportPower( world, item, target.pos );
-                    addStatusToAll( world, enemies, Status::FROZEN, 2 );
-                }
+                hurtAll( world, world.getVisibleEnemies(), makeDamage( 3, Element::HOLY, damage.depth ) );
             };
         }
 
         // ------------------------------------------------ Legendary items
 
         {
+            ItemInfo & info = add( Artifact::FIRE_CLOAK, Rarity::LEGENDARY, gettext_noop( "Fire Cloak" ),
+                                   gettext_noop( "Every 3rd turn everyone next to you burns for 2 turns. You cannot burn." ) );
+            info.onHurt = stopBurning;
+            info.onTurn = []( World & world, OwnedItem & item ) {
+                world.hero[Status::BURNING] = 0;
+
+                // The fire waits for somebody to burn.
+                item.counter = std::min( item.counter + 1, 3 );
+
+                const std::vector<Actor *> enemies = world.getEnemiesAround( world.hero.pos, 1 );
+                if ( item.counter < 3 || getIds( enemies ).empty() ) {
+                    return;
+                }
+
+                item.counter = 0;
+                reportPower( world, item, world.hero.pos );
+                addStatusToAll( world, enemies, Status::BURNING, 2 );
+            };
+        }
+        {
             ItemInfo & info = add( Artifact::ULTIMATE_SWORD, Rarity::LEGENDARY, gettext_noop( "Ultimate Sword" ),
-                                   gettext_noop( "+2 damage, and your attacks go through 2 more tiles." ) );
+                                   gettext_noop( "+2 damage, and your attacks also hit 2 tiles behind the enemy." ) );
             info.updateStats = []( HeroStats & stats, const World & /* unused */ ) { stats.damage += 2; };
             info.onAttack = []( World & /* unused */, OwnedItem & /* unused */, Attack & attack ) {
                 attack.reach += 2;
@@ -770,19 +844,26 @@ namespace
         }
         {
             ItemInfo & info = add( Artifact::ULTIMATE_CLOAK, Rarity::LEGENDARY, gettext_noop( "Ultimate Cloak" ),
-                                   gettext_noop( "It stops a hit completely and is ready again after 10 turns." ) );
+                                   gettext_noop( "It stops a hit completely and is ready again after 12 turns." ) );
             info.onTurn = []( World & /* unused */, OwnedItem & item ) { item.counter = std::max( 0, item.counter - 1 ); };
             info.onHurt = []( World & world, OwnedItem & item, Damage & damage ) {
                 if ( damage.amount > 0 && item.counter == 0 ) {
                     damage.amount = 0;
-                    item.counter = 10;
+                    item.counter = 12;
                     reportPower( world, item, world.hero.pos );
                 }
             };
         }
         {
-            ItemInfo & info = add( Artifact::ULTIMATE_WAND, Rarity::LEGENDARY, gettext_noop( "Ultimate Wand" ), gettext_noop( "Your ability is ready 3 times faster." ) );
+            ItemInfo & info = add( Artifact::ULTIMATE_WAND, Rarity::LEGENDARY, gettext_noop( "Ultimate Wand" ),
+                                   gettext_noop( "Your ability is ready 3 times faster, and using it protects you from 1 damage." ) );
             info.updateStats = []( HeroStats & stats, const World & /* unused */ ) { stats.abilityCooldown = std::max( 2, ( stats.abilityCooldown + 2 ) / 3 ); };
+            info.onAbility = []( World & world, OwnedItem & item ) {
+                if ( world.shield == 0 ) {
+                    ++world.shield;
+                    reportPower( world, item, world.hero.pos );
+                }
+            };
             info.onPickup = []( World & world, OwnedItem & /* unused */ ) { world.abilityCooldown = 0; };
         }
         {
@@ -797,21 +878,52 @@ namespace
         }
         {
             ItemInfo & info = add( Artifact::ULTIMATE_STAFF, Rarity::LEGENDARY, gettext_noop( "Ultimate Staff" ),
-                                   gettext_noop( "You attack in 3 directions at once: forward and both diagonals." ) );
-            info.updateStats = []( HeroStats & stats, const World & /* unused */ ) { ++stats.damage; };
-            info.onAttack = []( World & /* unused */, OwnedItem & /* unused */, Attack & attack ) {
-                const Pos side{ attack.direction.y, attack.direction.x };
-                attack.extraDirections.push_back( attack.direction + side );
-                attack.extraDirections.push_back( attack.direction - side );
+                                   gettext_noop( "Every attack also shoots 2 bolts that find the nearest enemies, 2 damage each." ) );
+
+            // The bolts fly after the attack, otherwise they would hit those who are going to die anyway.
+            info.onAttack = []( World & /* unused */, OwnedItem & item, Attack & /* unused */ ) { ++item.counter; };
+            info.onTurn = []( World & world, OwnedItem & item ) {
+                if ( item.counter == 0 ) {
+                    return;
+                }
+
+                item.counter = 0;
+
+                std::vector<Actor *> targets = world.getEnemiesAround( world.hero.pos, 6 );
+                std::stable_sort( targets.begin(), targets.end(), [&world]( const Actor * left, const Actor * right ) {
+                    return getDistance( world.hero.pos, left->pos ) < getDistance( world.hero.pos, right->pos );
+                } );
+                if ( targets.empty() ) {
+                    return;
+                }
+
+                reportPower( world, item, world.hero.pos );
+
+                // Both bolts hit the only enemy.
+                for ( const Actor * target : { targets.front(), targets.size() > 1 ? targets[1] : targets.front() } ) {
+                    if ( Actor * enemy = getEnemyById( world, target->id ); enemy != nullptr ) {
+                        reportProjectile( world, world.hero.pos, enemy->pos, Projectile::MAGIC );
+                        world.hurt( *enemy, makeDamage( 2, Element::HOLY, 0, getDirection( world.hero.pos, enemy->pos ) ) );
+                    }
+                }
             };
         }
         {
             ItemInfo & info = add( Artifact::ULTIMATE_CROWN, Rarity::LEGENDARY, gettext_noop( "Ultimate Crown" ),
-                                   gettext_noop( "Every 4th hit makes the enemy fight for you for 10 turns." ) );
+                                   gettext_noop( "Every 3rd hit makes the enemy join you for good and become stronger." ) );
+
+            info.onTurn = trainAllies;
             info.onHit = []( World & world, OwnedItem & item, Actor & target, const Damage & damage ) {
-                if ( !isChainTooLong( damage ) && isEnemy( target ) && !target.isBoss && countUp( item, 4 ) ) {
-                    reportPower( world, item, target.pos );
-                    world.addStatus( target, Status::CHARM, 10 );
+                if ( isChainTooLong( damage ) || !isEnemy( target ) || target.isBoss || !countUp( item, 3 ) ) {
+                    return;
+                }
+
+                reportPower( world, item, target.pos );
+                world.addStatus( target, Status::CHARM, 10 );
+
+                if ( countAllies( world ) < maxAllies ) {
+                    target.isAlly = true;
+                    world.heal( target, target.maxHp );
                 }
             };
         }
@@ -849,7 +961,6 @@ namespace
                     break;
                 }
 
-                ++attack.damage;
                 reportPower( world, item, world.hero.pos );
             };
         }
@@ -870,11 +981,11 @@ namespace
         }
         {
             ItemInfo & info = add( Artifact::ENCHANTED_HOURGLASS, Rarity::LEGENDARY, gettext_noop( "Enchanted Hourglass" ),
-                                   gettext_noop( "Every 4th turn time stops for all enemies you see." ) );
+                                   gettext_noop( "Every 3rd turn time stops for all enemies you see." ) );
             info.onTurn = []( World & world, OwnedItem & item ) {
                 const std::vector<Actor *> enemies = world.getVisibleEnemies();
-                item.counter = std::min( item.counter + 1, 4 );
-                if ( item.counter < 4 || getIds( enemies ).empty() ) {
+                item.counter = std::min( item.counter + 1, 3 );
+                if ( item.counter < 3 || getIds( enemies ).empty() ) {
                     return;
                 }
 
