@@ -891,6 +891,136 @@ namespace Dungeon
             return images;
         }
 
+        // What creatures are made of. It decides how they are destroyed and what stays on the floor.
+        enum class Matter : uint8_t
+        {
+            FLESH,
+            // Walking corpses.
+            ROT,
+            BONE,
+            // Bandages and dust.
+            CLOTH,
+            STONE,
+            FIRE,
+            // Air and ghosts.
+            MIST,
+            // Genies and sprites.
+            MAGIC
+        };
+
+        Matter getMatter( const int32_t monsterId )
+        {
+            switch ( monsterId ) {
+            case Monster::ZOMBIE:
+            case Monster::MUTANT_ZOMBIE:
+                return Matter::ROT;
+            case Monster::SKELETON:
+            case Monster::LICH:
+            case Monster::POWER_LICH:
+            case Monster::BONE_DRAGON:
+                return Matter::BONE;
+            case Monster::MUMMY:
+            case Monster::ROYAL_MUMMY:
+                return Matter::CLOTH;
+            case Monster::GARGOYLE:
+            case Monster::EARTH_ELEMENT:
+            case Monster::IRON_GOLEM:
+            case Monster::STEEL_GOLEM:
+                return Matter::STONE;
+            case Monster::FIRE_ELEMENT:
+            case Monster::PHOENIX:
+                return Matter::FIRE;
+            case Monster::GHOST:
+            case Monster::AIR_ELEMENT:
+            case Monster::WATER_ELEMENT:
+                return Matter::MIST;
+            case Monster::GENIE:
+            case Monster::SPRITE:
+                return Matter::MAGIC;
+            default:
+                return Matter::FLESH;
+            }
+        }
+
+        // What flies out of a wound and stays on the floor.
+        Color getBloodColor( const Matter matter )
+        {
+            switch ( matter ) {
+            case Matter::ROT:
+                return makeColor( 84, 104, 26 );
+            case Matter::BONE:
+                return makeColor( 206, 196, 170 );
+            case Matter::CLOTH:
+                return makeColor( 176, 146, 92 );
+            case Matter::STONE:
+                return makeColor( 116, 104, 96 );
+            case Matter::FIRE:
+                return makeColor( 255, 160, 40 );
+            case Matter::MIST:
+                return makeColor( 190, 226, 255 );
+            case Matter::MAGIC:
+                return makeColor( 160, 190, 255 );
+            default:
+                return makeColor( 176, 10, 14 );
+            }
+        }
+
+        bool isLiquid( const Matter matter )
+        {
+            return matter == Matter::FLESH || matter == Matter::ROT;
+        }
+
+        // The color of the border of a wound.
+        Color getWoundColor( const Matter matter )
+        {
+            switch ( matter ) {
+            case Matter::ROT:
+                return makeColor( 44, 58, 14 );
+            case Matter::BONE:
+                return makeColor( 58, 40, 40 );
+            case Matter::CLOTH:
+                return makeColor( 60, 42, 26 );
+            case Matter::STONE:
+                return makeColor( 30, 22, 22 );
+            case Matter::FIRE:
+                return makeColor( 255, 236, 160 );
+            case Matter::MIST:
+                return makeColor( 230, 246, 255 );
+            case Matter::MAGIC:
+                return makeColor( 236, 226, 255 );
+            default:
+                return makeColor( 110, 8, 12 );
+            }
+        }
+
+        // The inner part of the body is visible through deep wounds. Everything else is just empty, for example skeletons.
+        bool hasInside( const Matter matter )
+        {
+            return matter != Matter::BONE && matter != Matter::MIST;
+        }
+
+        Color getInsideColor( const Matter matter, const int32_t x, const int32_t y )
+        {
+            const float noise = 0.75F * getSmoothNoise( static_cast<float>( x ) / 3, static_cast<float>( y ) / 3, 1024, 21 ) + 0.25F * getNoise( x, y, 22 );
+            // Ribs.
+            const bool isBone = std::abs( x ) < 9 && ( y * 2 + std::abs( x ) + 400 ) % 9 < 2 && noise > 0.35F;
+            switch ( matter ) {
+            case Matter::ROT:
+                return isBone ? makeColor( 170, 164, 116 ) : ( noise > 0.5F ? makeColor( 58, 66, 20 ) : makeColor( 34, 38, 14 ) );
+            case Matter::CLOTH:
+                return isBone ? makeColor( 150, 130, 96 ) : ( noise > 0.6F ? makeColor( 74, 54, 34 ) : makeColor( 34, 24, 18 ) );
+            case Matter::STONE:
+                return noise > 0.76F ? makeColor( 206, 84, 24 ) : ( noise > 0.5F ? makeColor( 50, 40, 38 ) : makeColor( 26, 20, 22 ) );
+            case Matter::FIRE:
+                return noise > 0.5F ? makeColor( 255, 236, 150 ) : makeColor( 255, 190, 70 );
+            case Matter::MAGIC:
+                return noise > 0.5F ? makeColor( 236, 240, 255 ) : makeColor( 150, 170, 255 );
+            default:
+                return isBone ? makeColor( 196, 168, 138 )
+                              : ( noise > 0.6F ? makeColor( 112, 14, 16 ) : ( noise > 0.4F ? makeColor( 72, 6, 12 ) : makeColor( 44, 4, 10 ) ) );
+            }
+        }
+
         // The body of a creature which loses pixels when it is hurt. Coordinates are relative to the point where the creature stands (y is negative above the floor)
         // and they are always the same for a certain part of the body, no matter where the creature looks and which frame of the animation is shown.
         class Body
@@ -898,6 +1028,7 @@ namespace Dungeon
         public:
             Body( const CreatureImages & images, const int32_t monsterId, const int32_t seed )
                 : _monsterId( monsterId )
+                , _matter( getMatter( monsterId ) )
             {
                 const auto addFrames = [this, &images]( const std::vector<int32_t> & frames, const bool isMoving ) {
                     for ( size_t i = 0; i < frames.size(); ++i ) {
@@ -949,7 +1080,21 @@ namespace Dungeon
                     }
                 }
 
+                _isDeep.assign( size, 0 );
+                for ( int32_t y = _top + 2; hasInside( _matter ) && y < _bottom - 2; ++y ) {
+                    for ( int32_t x = _left + 2; x < _right - 2; ++x ) {
+                        const int32_t depth = getNoise( x / 2, y / 2, seed + 5 ) < 0.5F ? 3 : 4;
+                        bool isDeep = _isSolidAt( x, y ) && _isSolidAt( x, y - 3 ) && _isSolidAt( x, y + 3 );
+                        for ( int32_t i = 1; i <= depth && isDeep; ++i ) {
+                            isDeep = _isSolidAt( x - i, y ) && _isSolidAt( x + i, y );
+                        }
+                        _isDeep[_getIndex( x, y )] = isDeep ? 1 : 0;
+                    }
+                }
+
                 const float bodyHeight = static_cast<float>( images.height );
+                // Giants have bigger wounds.
+                const float grain = std::clamp( bodyHeight / 60.0F, 0.9F, 2.0F );
                 // Heads of big animals are in front of them.
                 const float headX = images.isWide ? static_cast<float>( images.width ) * 0.30F : 0.0F;
                 const float headY = -0.80F * bodyHeight;
@@ -960,8 +1105,8 @@ namespace Dungeon
                         const float fx = static_cast<float>( x );
                         const float fy = static_cast<float>( y );
                         // Clumps of pixels: holes and bites instead of a uniform noise.
-                        float strength = 0.62F * getSmoothNoise( fx / 6.5F, fy / 5.5F, 1024, seed ) + 0.28F * getSmoothNoise( fx / 2.7F, fy / 2.7F, 1024, seed + 1 )
-                                         + 0.10F * getNoise( x, y, seed + 2 );
+                        float strength = 0.62F * getSmoothNoise( fx / ( 7.0F * grain ), fy / ( 6.0F * grain ), 1024, seed )
+                                         + 0.28F * getSmoothNoise( fx / 2.7F, fy / 2.7F, 1024, seed + 1 ) + 0.10F * getNoise( x, y, seed + 2 );
 
                         // The face is the most important part, and the creature must stand on something.
                         const float distance = std::hypot( fx - headX, fy - headY ) / headRadius;
@@ -1007,6 +1152,23 @@ namespace Dungeon
             int32_t getLostCount() const
             {
                 return _lostCount;
+            }
+
+            Matter getMatterKind() const
+            {
+                return _matter;
+            }
+
+            // There is nothing to draw in this place.
+            bool isEmpty( const int32_t x, const int32_t y ) const
+            {
+                return isLost( x, y ) && !isInside( x, y );
+            }
+
+            // The inner part of the body is visible here.
+            bool isInside( const int32_t x, const int32_t y ) const
+            {
+                return _crumbling.empty() && isLost( x, y ) && _isDeep[_getIndex( x, y )] != 0;
             }
 
             bool isLost( const int32_t x, const int32_t y ) const
@@ -1055,6 +1217,24 @@ namespace Dungeon
 
                 // Other frames have pixels in places which are empty in the main one, they get the same holes.
                 return _lose( [&getValue, limit]( const int32_t x, const int32_t y ) { return getValue( x, y ) <= limit; } );
+            }
+
+            void remove( const std::vector<fheroes2::Point> & points )
+            {
+                for ( const fheroes2::Point & point : points ) {
+                    if ( !_isInside( point.x, point.y ) ) {
+                        continue;
+                    }
+                    const size_t index = _getIndex( point.x, point.y );
+                    if ( _isBorder( index ) || _states[index] == State::LOST ) {
+                        continue;
+                    }
+                    _states[index] = State::LOST;
+                    _order.push_back( index );
+                    if ( _isSolid[index] != 0 ) {
+                        ++_lostCount;
+                    }
+                }
             }
 
             // The last lost pixels return first.
@@ -1201,6 +1381,7 @@ namespace Dungeon
             }
 
             int32_t _monsterId{ 0 };
+            Matter _matter{ Matter::FLESH };
             int32_t _left{ 0 };
             int32_t _top{ 0 };
             int32_t _right{ 0 };
@@ -1211,6 +1392,8 @@ namespace Dungeon
             std::vector<uint8_t> _heat;
             // Pixels of the standing creature.
             std::vector<uint8_t> _isSolid;
+            // Pixels which are far from the silhouette.
+            std::vector<uint8_t> _isDeep;
             // Weak pixels disappear first.
             std::vector<float> _strength;
             std::vector<float> _crumbling;
@@ -1319,6 +1502,10 @@ namespace Dungeon
             float blowX{ 0 };
             float blowY{ 0 };
             Element blowElement{ Element::PHYSICAL };
+            // The usual one is 1.
+            float blowPower{ 1 };
+            // The last blow was much stronger than it was necessary: the body bursts into pieces.
+            bool isShattered{ false };
             // The place of the explosion which killed the creature.
             bool isBlasted{ false };
             float blastX{ 0 };
@@ -1337,7 +1524,9 @@ namespace Dungeon
             // Flows down and leaves a green drop.
             DROP,
             // Shines and disappears.
-            LIGHT
+            LIGHT,
+            // A drop which leaves a stain.
+            BLOOD
         };
 
         // The time between the beginning of an attack and the blow. It must be short: the player has to feel that the creature obeys at once.
@@ -1378,6 +1567,61 @@ namespace Dungeon
             int16_t x{ 0 };
             int16_t y{ 0 };
             Color color{ 0 };
+            // It only changes the color of the floor.
+            bool isStain{ false };
+        };
+
+        // A piece of a creature: it flies, spins, jumps over the floor and stays there.
+        struct Chunk
+        {
+            static constexpr int32_t maxSize{ 15 };
+
+            // 0 is an empty pixel.
+            std::array<Color, static_cast<size_t>( maxSize ) * static_cast<size_t>( maxSize )> pixels{};
+            int32_t width{ 0 };
+            int32_t height{ 0 };
+
+            float x{ 0 };
+            float y{ 0 };
+            float z{ 0 };
+            float speedX{ 0 };
+            float speedY{ 0 };
+            float speedZ{ 0 };
+            float angle{ 0 };
+            float spin{ 0 };
+            int32_t bouncesLeft{ 2 };
+            GrainKind kind{ GrainKind::SOLID };
+            Matter matter{ Matter::FLESH };
+
+            // Coordinates are relative to the center.
+            Color getPixel( const int32_t dx, const int32_t dy, const float cosine, const float sine ) const
+            {
+                const float fx = static_cast<float>( dx );
+                const float fy = static_cast<float>( dy );
+                const int32_t column = static_cast<int32_t>( std::lround( fx * cosine + fy * sine + static_cast<float>( width - 1 ) / 2 ) );
+                const int32_t row = static_cast<int32_t>( std::lround( fy * cosine - fx * sine + static_cast<float>( height - 1 ) / 2 ) );
+                if ( column < 0 || row < 0 || column >= width || row >= height ) {
+                    return 0;
+                }
+                return pixels[static_cast<size_t>( row * maxSize + column )];
+            }
+
+            int32_t getRadius() const
+            {
+                return ( std::max( width, height ) * 3 + 3 ) / 4;
+            }
+        };
+
+        // A stain which grows under a body.
+        struct Pool
+        {
+            float x{ 0 };
+            float y{ 0 };
+            float radius{ 10 };
+            Color color{ 0 };
+            int32_t seed{ 0 };
+            double time{ 0 };
+            double duration{ 900 };
         };
 
         // ------------------------------------------------------------ Effects
@@ -2313,6 +2557,8 @@ namespace Dungeon
 
         std::vector<Visual> visuals;
         std::vector<Grain> grains;
+        std::vector<Chunk> chunks;
+        std::vector<Pool> pools;
         // For every tile.
         std::vector<std::vector<Debris>> debris;
         std::vector<Particle> particles;
@@ -2488,7 +2734,14 @@ namespace Dungeon
         void addExplosion( const float x, const float y, const float radius, const Element element );
         void releasePixels( const Visual & visual, const std::vector<fheroes2::Point> & points, const bool isDeath );
         void updateGrains( const double deltaTime );
+        void cutChunks( const Visual & visual, const Pose & pose, std::vector<uint8_t> & isFree, const std::vector<int32_t> & places, const float maxCount );
+        void breakIntoChunks( const Visual & visual );
         void settleGrain( const Grain & grain );
+        void bleed( const Visual & visual, const float directionX, const float directionY, const int32_t count, const float power );
+        void addStain( const int32_t x, const int32_t y, const Color color );
+        void updateChunks( const double deltaTime );
+        void settleChunk( const Chunk & chunk );
+        void updatePools( const double deltaTime );
         void paintDebris( const Debris & piece );
         void prepareTile( const Pos & pos );
         void updateEffects( const double deltaTime );
@@ -2544,6 +2797,7 @@ namespace Dungeon
         void drawBall( const double x, const double y, const int32_t radius, const Color outside, const Color inside );
         bool getPose( const Visual & visual, Pose & pose ) const;
         void drawGrains();
+        void drawChunks();
         void drawCreature( const Visual & visual );
         void drawPickup( const Pickup & pickup );
         void drawObjects();
@@ -2588,6 +2842,8 @@ namespace Dungeon
 
         visuals.clear();
         grains.clear();
+        chunks.clear();
+        pools.clear();
         debris.clear();
         debris.resize( cells.size() );
         blastTime = -10000;
@@ -3292,6 +3548,7 @@ namespace Dungeon
             }
 
             const bool isHero = event.actorId == heroId;
+            visual->isShattered = event.value >= visual->hp + 2 || ( event.flag && event.value >= visual->hp );
             visual->hp = std::max( visual->hp - event.value, 0 );
 
             if ( !isSeen && !isHero ) {
@@ -3323,6 +3580,7 @@ namespace Dungeon
             visual->blowX = isBlow ? dx / length : 0.0F;
             visual->blowY = isBlow ? dy / length : 0.0F;
             visual->blowElement = event.element;
+            visual->blowPower = power;
             if ( visual->hp > 0 ) {
                 breakBody( *visual );
             }
@@ -3338,9 +3596,7 @@ namespace Dungeon
 
             const int32_t count = event.flag ? 12 : 6;
             if ( event.element == Element::PHYSICAL ) {
-                const bool isDead = theme == Theme::CRYPT && !isHero;
-                addParticles( x, y - 6, 18, count, event.flag ? 170.0F : 120.0F, isDead ? makeColor( 226, 216, 190 ) : makeColor( 220, 30, 26 ),
-                              isDead ? makeColor( 110, 100, 84 ) : makeColor( 96, 0, 4 ), 0.45F, ParticleKind::DUST, 420, 2 );
+                bleed( *visual, visual->blowX, visual->blowY, 5 + 3 * std::min( event.value, 7 ) + ( event.flag ? 8 : 0 ), power );
                 addParticles( x, y - 6, 20, 5, 150, makeColor( 255, 250, 220 ), makeColor( 255, 170, 60 ), 0.16F, ParticleKind::SPARK, 0, 2 );
             }
             else {
@@ -4387,6 +4643,12 @@ namespace Dungeon
                     addParticles( visual.x + effectRandom.get( -12, 12 ), visual.y + 6, effectRandom.get( 4, creatureHeight * 0.8F ), 1, 14, makeColor( 160, 230, 90 ),
                                   makeColor( 40, 110, 30 ), 0.7F, ParticleKind::SPARK, -46, 2 );
                 }
+                // Those who are badly wounded leave a trail.
+                const float wounds = 1 - static_cast<float>( visual.hp ) / static_cast<float>( std::max( visual.maxHp, 1 ) );
+                if ( wounds > 0.45F && isLiquid( getMatter( visual.actor.monsterId ) ) && !visual.actor.has( Status::FROZEN )
+                     && effectRandom.get( 0, 1 ) < seconds * ( visual.path.empty() ? 1.6F : 9.0F ) * wounds ) {
+                    bleed( visual, 0, 0, 1, 0.12F );
+                }
                 if ( visual.actor.isElite && effectRandom.get( 0, 1 ) < seconds * 10 ) {
                     addParticles( visual.x + effectRandom.get( -14, 14 ), visual.y + 8, 2, 1, 14, makeColor( 255, 214, 110 ), makeColor( 170, 60, 20 ), 0.7F,
                                   ParticleKind::SPARK, -90, 2 );
@@ -4407,7 +4669,7 @@ namespace Dungeon
             return 0;
         }
         // The hero is always on the screen so he looks better than others.
-        const float limit = visual.actor.id == heroId ? 0.20F : 0.40F;
+        const float limit = visual.actor.id == heroId ? 0.32F : ( hasInside( visual.body->getMatterKind() ) ? 0.56F : 0.42F );
         const float lost = 1.0F - static_cast<float>( std::clamp( visual.hp, 0, visual.maxHp ) ) / static_cast<float>( visual.maxHp );
         return static_cast<int32_t>( static_cast<float>( visual.body->getSolidCount() ) * limit * std::pow( lost, 0.85F ) );
     }
@@ -4424,7 +4686,7 @@ namespace Dungeon
 
         // Even a small wound of a big creature has to be visible, but the body must not disappear before the end.
         const int32_t minimum = visual.actor.id == heroId ? 9 : 14;
-        const int32_t limit = body.getSolidCount() * ( visual.actor.id == heroId ? 23 : 46 ) / 100;
+        const int32_t limit = body.getSolidCount() * ( visual.actor.id == heroId ? 36 : ( hasInside( body.getMatterKind() ) ? 62 : 48 ) ) / 100;
         const int32_t target = std::min( std::max( getLostTarget( visual ), body.getLostCount() + minimum ), limit );
 
         const float bodyWidth = static_cast<float>( std::min( images.width, 120 ) );
@@ -4504,10 +4766,33 @@ namespace Dungeon
             visual.body->startCrumbling( 0, 0.8F );
         }
 
+        const Matter matter = visual.body->getMatterKind();
+        // Hard things fall apart at once.
+        visual.isShattered = visual.isShattered || matter == Matter::BONE || matter == Matter::STONE;
+
         visual.deathTime = 0;
-        visual.deathDuration = visual.isBlasted ? 90 : ( visual.actor.isBoss || visual.actor.id == heroId ? 800 : 400 );
+        visual.deathDuration = visual.isBlasted || visual.isShattered ? 90 : 360;
+        if ( visual.actor.isBoss || visual.actor.id == heroId ) {
+            visual.deathDuration = 800;
+        }
+
+        const Pos deathPos{ static_cast<int32_t>( visual.x ) / tileSize, static_cast<int32_t>( visual.y ) / tileSize };
+        if ( isVisible( deathPos ) ) {
+            const int32_t size = visual.body->getSolidCount();
+            bleed( visual, visual.blowX, visual.blowY, std::min( 14 + size / 60, 50 ), visual.isShattered ? 1.6F : 1.0F );
+            if ( isLiquid( matter ) && visual.blowElement != Element::FIRE ) {
+                pools.push_back( { visual.x + visual.blowX * 5, visual.y + 11, std::min( 6.0F + std::sqrt( static_cast<float>( size ) ) * 0.30F, 21.0F ),
+                                   darken( getBloodColor( matter ), 140 ), visual.actor.id, -120, 900 } );
+            }
+            if ( matter == Matter::STONE || matter == Matter::CLOTH || matter == Matter::BONE ) {
+                addParticles( visual.x, visual.y + 4, 20, 14, 70, getBloodColor( matter ), darken( getBloodColor( matter ), 110 ), 0.7F, ParticleKind::DUST, 20, 3 );
+            }
+        }
         visual.flashTime = flashDuration;
         visual.flashColor = makeColor( 255, 255, 255 );
+        if ( isVisible( deathPos ) ) {
+            breakIntoChunks( visual );
+        }
 
         // A light shadow makes the future heap visible.
         const Pos pos{ static_cast<int32_t>( visual.x ) / tileSize, static_cast<int32_t>( visual.y ) / tileSize };
@@ -4527,6 +4812,135 @@ namespace Dungeon
                 }
             }
         }
+    }
+
+    // Whole pieces fly away. Their pixels are removed from the given image.
+    void View::Data::cutChunks( const Visual & visual, const Pose & pose, std::vector<uint8_t> & isFree, const std::vector<int32_t> & places, const float maxCount )
+    {
+        constexpr size_t maxChunks{ 80 };
+        const Matter matter = visual.body->getMatterKind();
+        const bool isFrozen = visual.actor.has( Status::FROZEN ) || visual.blowElement == Element::ICE;
+        if ( places.empty() || ( !isFrozen && ( matter == Matter::MIST || matter == Matter::MAGIC || matter == Matter::FIRE ) ) ) {
+            return;
+        }
+
+        const fheroes2::Sprite & sprite = *pose.sprite;
+        const float bodySize = std::sqrt( static_cast<float>( std::max( visual.body->getSolidCount(), 1 ) ) );
+        const bool isDeath = visual.deathTime >= 0;
+
+        for ( float rest = maxCount; rest > 0 && chunks.size() < maxChunks; rest -= 1 ) {
+            if ( rest < 1 && effectRandom.get( 0, 1 ) > rest ) {
+                break;
+            }
+
+            int32_t center = places[static_cast<size_t>( effectRandom.getInt( 0, static_cast<int32_t>( places.size() ) - 1 ) )];
+            float size = effectRandom.get( 2.6F, std::clamp( bodySize * 0.13F, 4.2F, 7.0F ) );
+            // The first piece is the head, places are sorted from top to bottom.
+            const bool isHead = isDeath && rest >= maxCount && !getCreatureImages( visual.actor.monsterId ).isWide;
+            if ( isHead ) {
+                size = std::clamp( bodySize * 0.17F, 5.0F, 7.4F );
+                center = places[std::min( places.size() / 90, places.size() - 1 )] + static_cast<int32_t>( size * 0.7F ) * sprite.width();
+            }
+            const int32_t centerColumn = center % sprite.width();
+            const int32_t centerRow = center / sprite.width();
+            const int32_t reach = std::min( static_cast<int32_t>( size ), Chunk::maxSize / 2 );
+
+            Chunk chunk;
+            chunk.width = reach * 2 + 1;
+            chunk.height = reach * 2 + 1;
+            int32_t count = 0;
+            for ( int32_t dy = -reach; dy <= reach; ++dy ) {
+                for ( int32_t dx = -reach; dx <= reach; ++dx ) {
+                    const int32_t column = centerColumn + dx;
+                    const int32_t row = centerRow + dy;
+                    if ( column < 0 || row < 0 || column >= sprite.width() || row >= sprite.height() ) {
+                        continue;
+                    }
+                    const int32_t index = row * sprite.width() + column;
+                    const float distance = std::hypot( static_cast<float>( dx ), static_cast<float>( dy ) );
+                    if ( isFree[static_cast<size_t>( index )] == 0 || distance > size * ( isHead ? 1.0F : 0.75F + 0.4F * getNoise( column, row, 31 ) ) ) {
+                        continue;
+                    }
+                    Color color = palette.colors[sprite.image()[index]];
+                    if ( isFrozen ) {
+                        color = blend( color, makeColor( 170, 228, 246 ), 160 );
+                    }
+                    else if ( distance > size * ( isHead ? 0.95F : 0.72F ) ) {
+                        color = blend( color, getInsideColor( matter, column, row ), 140 );
+                    }
+                    const int32_t visibleX = pose.style.isFlipped ? -dx : dx;
+                    chunk.pixels[static_cast<size_t>( ( dy + reach ) * Chunk::maxSize + visibleX + reach )] = color;
+                    ++count;
+                }
+            }
+            if ( count < 7 ) {
+                continue;
+            }
+            for ( int32_t dy = -reach; dy <= reach; ++dy ) {
+                for ( int32_t dx = -reach; dx <= reach; ++dx ) {
+                    const int32_t visibleX = pose.style.isFlipped ? -dx : dx;
+                    if ( chunk.pixels[static_cast<size_t>( ( dy + reach ) * Chunk::maxSize + visibleX + reach )] != 0 ) {
+                        isFree[static_cast<size_t>( ( centerRow + dy ) * sprite.width() + centerColumn + dx )] = 0;
+                    }
+                }
+            }
+
+            const int32_t visibleColumn = pose.style.isFlipped ? sprite.width() - 1 - centerColumn : centerColumn;
+            const float pixelY = static_cast<float>( pose.y ) + static_cast<float>( centerRow ) * pose.style.scaleY;
+            chunk.x = static_cast<float>( pose.x ) + static_cast<float>( visibleColumn ) * pose.style.scaleX;
+            chunk.y = visual.y + 10 + effectRandom.get( -5.0F, 6.0F );
+            chunk.z = std::max( chunk.y - pixelY, 1.0F );
+            chunk.kind = isFrozen ? GrainKind::ICE : GrainKind::SOLID;
+            chunk.matter = matter;
+            // Big pieces are heavy.
+            const float power = effectRandom.get( 50.0F, 170.0F ) * std::min( visual.blowPower, 2.0F ) * ( 1.25F - size * 0.08F );
+            if ( isDeath && visual.isBlasted ) {
+                const float dx = chunk.x - visual.blastX;
+                const float dy = chunk.y - visual.blastY;
+                const float length = std::max( std::hypot( dx, dy ), 6.0F );
+                chunk.speedX = dx / length * power * 1.6F;
+                chunk.speedY = dy / length * power * 1.1F;
+            }
+            else {
+                chunk.speedX = visual.blowX * power + effectRandom.get( -55.0F, 55.0F );
+                chunk.speedY = visual.blowY * power * 0.8F + effectRandom.get( -36.0F, 36.0F );
+            }
+            chunk.speedZ = effectRandom.get( 50.0F, 190.0F );
+            chunk.spin = effectRandom.get( -13.0F, 13.0F );
+            chunk.bouncesLeft = isHead ? 3 : 2;
+            chunks.push_back( chunk );
+        }
+    }
+
+    // The body breaks into pieces at the first moment of the death, the rest of it becomes dust.
+    void View::Data::breakIntoChunks( const Visual & visual )
+    {
+        Pose pose;
+        if ( !getPose( visual, pose ) ) {
+            return;
+        }
+
+        const fheroes2::Sprite & sprite = *pose.sprite;
+        const uint8_t * transform = sprite.singleLayer() ? nullptr : sprite.transform();
+        std::vector<uint8_t> isFree( static_cast<size_t>( sprite.width() ) * static_cast<size_t>( sprite.height() ), 0 );
+        std::vector<int32_t> places;
+        for ( int32_t i = 0; i < sprite.width() * sprite.height(); ++i ) {
+            if ( ( transform == nullptr || transform[i] == 0 ) && !visual.body->isLost( i % sprite.width() + pose.style.bodyX, i / sprite.width() + pose.style.bodyY ) ) {
+                isFree[static_cast<size_t>( i )] = 1;
+                places.push_back( i );
+            }
+        }
+
+        const float solidCount = static_cast<float>( visual.body->getSolidCount() );
+        cutChunks( visual, pose, isFree, places, std::clamp( solidCount / ( visual.isShattered || visual.isBlasted ? 110.0F : 330.0F ), 3.0F, 20.0F ) );
+
+        std::vector<fheroes2::Point> lost;
+        for ( const int32_t place : places ) {
+            if ( isFree[static_cast<size_t>( place )] == 0 ) {
+                lost.emplace_back( place % sprite.width() + pose.style.bodyX, place / sprite.width() + pose.style.bodyY );
+            }
+        }
+        visual.body->remove( lost );
     }
 
     void View::Data::releasePixels( const Visual & visual, const std::vector<fheroes2::Point> & points, const bool isDeath )
@@ -4551,6 +4965,28 @@ namespace Dungeon
 
         const Element element = visual.blowElement;
         const float foot = visual.y + 10;
+        const Matter matter = visual.body->getMatterKind();
+        const bool isFrozen = visual.actor.has( Status::FROZEN ) || element == Element::ICE;
+
+        // Whole pieces fly away after strong blows. They are cut out of the lost pixels, so nothing is shown twice.
+        static std::vector<uint8_t> isFree;
+        isFree.assign( static_cast<size_t>( sprite.width() ) * static_cast<size_t>( sprite.height() ), 0 );
+        std::vector<int32_t> places;
+        for ( const fheroes2::Point & point : points ) {
+            const int32_t column = point.x - pose.style.bodyX;
+            const int32_t row = point.y - pose.style.bodyY;
+            if ( column >= 0 && row >= 0 && column < sprite.width() && row < sprite.height() ) {
+                const int32_t index = row * sprite.width() + column;
+                if ( transform == nullptr || transform[index] == 0 ) {
+                    isFree[static_cast<size_t>( index )] = 1;
+                    places.push_back( index );
+                }
+            }
+        }
+
+        if ( !isDeath && visual.blowPower > 1.15F ) {
+            cutChunks( visual, pose, isFree, places, std::min( static_cast<float>( places.size() ) / 34.0F, ( visual.blowPower - 0.75F ) * 3.0F ) );
+        }
 
         for ( const fheroes2::Point & point : points ) {
             const int32_t column = point.x - pose.style.bodyX;
@@ -4559,7 +4995,7 @@ namespace Dungeon
                 continue;
             }
             const int32_t index = row * sprite.width() + column;
-            if ( transform != nullptr && transform[index] != 0 ) {
+            if ( isFree[static_cast<size_t>( index )] == 0 ) {
                 continue;
             }
             if ( grains.size() >= maxGrains ) {
@@ -4585,7 +5021,7 @@ namespace Dungeon
                 grain.speedY = dy / length * power * 0.7F + effectRandom.get( -50.0F, 50.0F );
                 grain.speedZ = effectRandom.get( 60.0F, 270.0F );
             }
-            else if ( isDeath && effectRandom.get( 0, 1 ) > 0.16F ) {
+            else if ( isDeath && effectRandom.get( 0, 1 ) > ( visual.isShattered ? 0.45F : 0.16F ) ) {
                 // Exactly to the heap.
                 grain.speedZ = effectRandom.get( -20.0F, 34.0F );
                 const float part = effectRandom.get( -1.0F, 1.0F ) * effectRandom.get( 0.3F, 1.0F );
@@ -4604,11 +5040,14 @@ namespace Dungeon
             }
 
             const float chance = effectRandom.get( 0, 1 );
-            if ( visual.actor.isGhost ) {
+            if ( visual.actor.isGhost || matter == Matter::MIST || ( matter == Matter::MAGIC && chance < 0.7F ) ) {
                 grain.kind = GrainKind::LIGHT;
-                grain.color = blend( grain.color, makeColor( 170, 220, 255 ), 150 );
+                grain.color = blend( grain.color, getBloodColor( matter == Matter::MAGIC ? matter : Matter::MIST ), 150 );
             }
-            else if ( visual.actor.has( Status::FROZEN ) || element == Element::ICE ) {
+            else if ( matter == Matter::FIRE && !isFrozen && chance < 0.75F ) {
+                grain.kind = GrainKind::EMBER;
+            }
+            else if ( isFrozen ) {
                 grain.kind = GrainKind::ICE;
                 grain.color = blend( grain.color, makeColor( 170, 228, 246 ), 160 );
             }
@@ -4730,6 +5169,18 @@ namespace Dungeon
             return;
         }
 
+        if ( grain.kind == GrainKind::BLOOD ) {
+            const int32_t x = static_cast<int32_t>( grain.x );
+            const int32_t y = static_cast<int32_t>( grain.y );
+            const Color stain = darken( grain.color, 190 );
+            for ( int32_t dy = 0; dy < grain.size; ++dy ) {
+                for ( int32_t dx = 0; dx <= grain.size; ++dx ) {
+                    addStain( x + dx, y + dy, stain );
+                }
+            }
+            return;
+        }
+
         // Old pixels lose their colors a bit: they must not look like something important.
         Color color = darken( grain.color, 205 );
         if ( grain.kind == GrainKind::EMBER ) {
@@ -4770,7 +5221,227 @@ namespace Dungeon
         if ( piece.y % tileSize >= tileSize - wallLift && isWallType( getType( { pos.x, pos.y + 1 } ) ) ) {
             return;
         }
-        ground.at( piece.x, piece.y ) = piece.color;
+        Color & target = ground.at( piece.x, piece.y );
+        if ( piece.isStain ) {
+            // The floor is still visible under it.
+            target = ( target & 0xFF000000U ) | ( blend( target, piece.color, 118 ) & 0xFFFFFFU );
+            return;
+        }
+        target = piece.color;
+    }
+
+    void View::Data::addStain( const int32_t x, const int32_t y, const Color color )
+    {
+        const Pos pos{ x / tileSize, y / tileSize };
+        if ( x < 0 || y < 0 || !isInside( pos ) ) {
+            return;
+        }
+        const TileType type = getType( pos );
+        if ( isWallType( type ) || type == TileType::WATER || type == TileType::CHASM || type == TileType::STAIRS ) {
+            return;
+        }
+
+        constexpr size_t maxPieces{ 3000 };
+        std::vector<Debris> & pieces = debris[getIndex( pos )];
+        if ( pieces.size() >= maxPieces ) {
+            return;
+        }
+        Debris piece;
+        piece.x = static_cast<int16_t>( x );
+        piece.y = static_cast<int16_t>( y );
+        piece.color = color;
+        piece.isStain = true;
+        paintDebris( piece );
+        pieces.push_back( piece );
+    }
+
+    // Drops, splinters, embers or light, it depends on the creature.
+    void View::Data::bleed( const Visual & visual, const float directionX, const float directionY, const int32_t count, const float power )
+    {
+        const Pos place{ static_cast<int32_t>( visual.x ) / tileSize, static_cast<int32_t>( visual.y ) / tileSize };
+        constexpr size_t maxGrains{ 2600 };
+        if ( !isVisible( place ) || grains.size() + static_cast<size_t>( count ) > maxGrains ) {
+            return;
+        }
+
+        const CreatureImages & images = getCreatureImages( visual.actor.monsterId );
+        const Matter matter = getMatter( visual.actor.monsterId );
+        const bool isFrozen = visual.actor.has( Status::FROZEN );
+        const Color color = isFrozen ? makeColor( 190, 232, 248 ) : getBloodColor( matter );
+        const float bodyHeight = static_cast<float>( std::min( images.height, 110 ) );
+
+        for ( int32_t i = 0; i < count; ++i ) {
+            Grain grain;
+            grain.x = visual.x + effectRandom.get( -5.0F, 5.0F );
+            grain.y = visual.y + 10 + effectRandom.get( -4.0F, 5.0F );
+            grain.z = bodyHeight * effectRandom.get( 0.30F, 0.65F );
+            const float speed = effectRandom.get( 20.0F, 150.0F ) * power;
+            grain.speedX = directionX * speed + effectRandom.get( -46.0F, 46.0F ) * power;
+            grain.speedY = directionY * speed * 0.8F + effectRandom.get( -34.0F, 34.0F ) * power;
+            grain.speedZ = effectRandom.get( 0.0F, 130.0F ) * power;
+            grain.color = darken( color, static_cast<uint32_t>( effectRandom.getInt( 150, 256 ) ) );
+            grain.size = static_cast<int8_t>( effectRandom.get( 0, 1 ) < 0.35F ? 2 : 1 );
+
+            if ( isFrozen ) {
+                grain.kind = GrainKind::ICE;
+            }
+            else if ( isLiquid( matter ) ) {
+                grain.kind = GrainKind::BLOOD;
+                grain.bouncesLeft = 0;
+            }
+            else if ( matter == Matter::FIRE || matter == Matter::MIST || matter == Matter::MAGIC ) {
+                grain.kind = matter == Matter::FIRE ? GrainKind::EMBER : GrainKind::LIGHT;
+                grain.maxLife = effectRandom.get( 0.25F, 0.7F );
+                grain.life = grain.maxLife;
+            }
+            grains.push_back( grain );
+        }
+    }
+
+    void View::Data::updateChunks( const double deltaTime )
+    {
+        const float seconds = static_cast<float>( deltaTime / 1000 );
+        const auto isWallAt = [this]( const float x, const float y ) {
+            return x < 0 || y < 0 || isWallType( getType( { static_cast<int32_t>( x ) / tileSize, static_cast<int32_t>( y ) / tileSize } ) );
+        };
+
+        size_t count = 0;
+        for ( size_t i = 0; i < chunks.size(); ++i ) {
+            Chunk & chunk = chunks[i];
+            const float nextX = chunk.x + chunk.speedX * seconds;
+            if ( isWallAt( nextX, chunk.y ) ) {
+                chunk.speedX *= -0.4F;
+            }
+            else {
+                chunk.x = nextX;
+            }
+            const float nextY = chunk.y + chunk.speedY * seconds;
+            if ( isWallAt( chunk.x, nextY ) ) {
+                chunk.speedY *= -0.4F;
+            }
+            else {
+                chunk.y = nextY;
+            }
+            chunk.z += chunk.speedZ * seconds - grainGravity * seconds * seconds / 2;
+            chunk.speedZ -= grainGravity * seconds;
+            chunk.angle += chunk.spin * seconds;
+
+            if ( chunk.z <= 0 && chunk.speedZ < 0 ) {
+                chunk.z = 0;
+                if ( isLiquid( chunk.matter ) && chunk.kind != GrainKind::ICE ) {
+                    const Color blood = darken( getBloodColor( chunk.matter ), 180 );
+                    for ( int32_t j = 0; j < 7; ++j ) {
+                        addStain( static_cast<int32_t>( chunk.x + effectRandom.get( -4.0F, 4.0F ) ), static_cast<int32_t>( chunk.y + effectRandom.get( -2.0F, 3.0F ) ),
+                                  blood );
+                    }
+                }
+                if ( chunk.bouncesLeft <= 0 || chunk.speedZ > -45 ) {
+                    settleChunk( chunk );
+                    continue;
+                }
+                --chunk.bouncesLeft;
+                chunk.speedZ *= -0.38F;
+                chunk.speedX *= 0.55F;
+                chunk.speedY *= 0.55F;
+                chunk.spin *= 0.6F;
+            }
+
+            if ( count != i ) {
+                chunks[count] = chunk;
+            }
+            ++count;
+        }
+        chunks.resize( count );
+    }
+
+    void View::Data::settleChunk( const Chunk & chunk )
+    {
+        const Pos pos{ static_cast<int32_t>( chunk.x ) / tileSize, static_cast<int32_t>( chunk.y ) / tileSize };
+        if ( !isInside( pos ) ) {
+            return;
+        }
+        const TileType type = getType( pos );
+        if ( type == TileType::WATER ) {
+            addParticles( chunk.x, chunk.y, 0, 6, 46, makeColor( 150, 210, 220 ), makeColor( 40, 90, 110 ), 0.4F, ParticleKind::DUST, 200, 2 );
+            return;
+        }
+        if ( isWallType( type ) || type == TileType::CHASM || type == TileType::STAIRS ) {
+            return;
+        }
+
+        const float cosine = std::cos( chunk.angle );
+        const float sine = std::sin( chunk.angle );
+        const int32_t radius = chunk.getRadius();
+        const int32_t centerX = static_cast<int32_t>( chunk.x );
+        const int32_t centerY = static_cast<int32_t>( chunk.y );
+        constexpr size_t maxPieces{ 3000 };
+
+        for ( int32_t dy = -radius; dy <= radius; ++dy ) {
+            for ( int32_t dx = -radius; dx <= radius; ++dx ) {
+                Color color = chunk.getPixel( dx, dy, cosine, sine );
+                if ( color == 0 ) {
+                    if ( chunk.getPixel( dx, dy - 1, cosine, sine ) != 0 ) {
+                        // The shadow makes the piece different from a picture on the floor.
+                        addStain( centerX + dx, centerY + dy, makeColor( 8, 5, 6 ) );
+                        addStain( centerX + dx, centerY + dy, makeColor( 8, 5, 6 ) );
+                    }
+                    continue;
+                }
+
+                Debris piece;
+                piece.x = static_cast<int16_t>( centerX + dx );
+                piece.y = static_cast<int16_t>( centerY + dy );
+                const Pos piecePos{ piece.x / tileSize, piece.y / tileSize };
+                if ( piece.x < 0 || piece.y < 0 || !isInside( piecePos ) || isWallType( getType( piecePos ) ) || getType( piecePos ) == TileType::STAIRS
+                     || getType( piecePos ) == TileType::CHASM || getType( piecePos ) == TileType::WATER ) {
+                    continue;
+                }
+                color = blend( darken( color, 215 ), makeColor( 60, 54, 50 ), 40 );
+                const uint32_t slope = getHash( piece.x, piece.y, 12 );
+                piece.color = ( color & 0xFFFFFFU ) | ( ( 6U + ( slope & 3U ) ) << 28U ) | ( ( 6U + ( ( slope >> 2U ) & 3U ) ) << 24U );
+                paintDebris( piece );
+                std::vector<Debris> & pieces = debris[getIndex( piecePos )];
+                if ( pieces.size() < maxPieces ) {
+                    pieces.push_back( piece );
+                }
+            }
+        }
+    }
+
+    void View::Data::updatePools( const double deltaTime )
+    {
+        for ( Pool & pool : pools ) {
+            const auto getRadius = [&pool]() {
+                const float rest = 1 - static_cast<float>( std::clamp( pool.time / pool.duration, 0.0, 1.0 ) );
+                return pool.radius * ( 1 - rest * rest );
+            };
+            const float before = pool.time <= 0 ? -1.0F : getRadius();
+            pool.time += deltaTime;
+            if ( pool.time <= 0 ) {
+                continue;
+            }
+            const float after = getRadius();
+
+            const int32_t reach = static_cast<int32_t>( pool.radius * 1.4F ) + 1;
+            for ( int32_t dy = -reach; dy <= reach; ++dy ) {
+                for ( int32_t dx = -reach; dx <= reach; ++dx ) {
+                    const float fx = static_cast<float>( dx );
+                    const float fy = static_cast<float>( dy ) * 1.7F;
+                    // The border is uneven.
+                    const float noise = getSmoothNoise( fx / 5.0F, fy / 5.0F, 1024, pool.seed );
+                    const float distance = std::hypot( fx, fy ) / ( 0.62F + 0.76F * noise );
+                    if ( distance > before && distance <= after ) {
+                        const int32_t x = static_cast<int32_t>( pool.x ) + dx;
+                        const int32_t y = static_cast<int32_t>( pool.y ) + dy;
+                        addStain( x, y, pool.color );
+                        if ( distance < pool.radius * 0.72F ) {
+                            addStain( x, y, darken( pool.color, 170 ) );
+                        }
+                    }
+                }
+            }
+        }
+        pools.erase( std::remove_if( pools.begin(), pools.end(), []( const Pool & pool ) { return pool.time >= pool.duration; } ), pools.end() );
     }
 
     void View::Data::prepareTile( const Pos & pos )
@@ -4852,6 +5523,8 @@ namespace Dungeon
         particles.erase( std::remove_if( particles.begin(), particles.end(), []( const Particle & particle ) { return particle.life <= 0; } ), particles.end() );
 
         updateGrains( deltaTime );
+        updateChunks( deltaTime );
+        updatePools( deltaTime );
 
         for ( Flight & flight : flights ) {
             const bool isWaiting = flight.time < 0;
@@ -6393,7 +7066,7 @@ namespace Dungeon
         const Body * body = style.body;
         const auto isSolid = [transform, spriteWidth, spriteHeight, body, &style]( const int32_t column, const int32_t row ) {
             return column >= 0 && row >= 0 && row < spriteHeight && ( transform == nullptr || transform[row * spriteWidth + column] == 0 )
-                   && ( body == nullptr || !body->isLost( column + style.bodyX, row + style.bodyY ) );
+                   && ( body == nullptr || !body->isEmpty( column + style.bodyX, row + style.bodyY ) );
         };
 
         const uint8_t outlineId = getColorId( style.outline, 1, 0 );
@@ -6419,6 +7092,9 @@ namespace Dungeon
 
                 if ( isSolid( column.source, row ) ) {
                     Color color = palette.colors[image[row * spriteWidth + column.source]];
+                    if ( body != nullptr && body->isInside( column.source + style.bodyX, row + style.bodyY ) ) {
+                        color = getInsideColor( body->getMatterKind(), column.source + style.bodyX, row + style.bodyY );
+                    }
                     if ( style.tintPower > 0 ) {
                         color = blend( color, style.tint, style.tintPower );
                     }
@@ -6432,7 +7108,7 @@ namespace Dungeon
                         const int32_t bodyX = column.source + style.bodyX;
                         const int32_t bodyY = row + style.bodyY;
                         if ( body->isEdge( bodyX, bodyY ) ) {
-                            color = blend( color, makeColor( 46, 6, 8 ), 120 );
+                            color = blend( color, getWoundColor( body->getMatterKind() ), 130 );
                         }
                         const uint32_t heat = body->getHeat( bodyX, bodyY );
                         if ( heat > 0 ) {
@@ -6960,6 +7636,36 @@ namespace Dungeon
                                    static_cast<float>( getBlue( color ) ) * std::max( light.b, minimum ) } );
             }
             drawBlock( static_cast<double>( grain.x ), static_cast<double>( grain.y - grain.z ), grain.size, grain.size, color );
+        }
+    }
+
+    void View::Data::drawChunks()
+    {
+        for ( const Chunk & chunk : chunks ) {
+            if ( !isVisible( { static_cast<int32_t>( chunk.x ) / tileSize, static_cast<int32_t>( chunk.y ) / tileSize } ) ) {
+                continue;
+            }
+
+            const int32_t radius = chunk.getRadius();
+            const double x = static_cast<double>( chunk.x );
+            const double y = static_cast<double>( chunk.y );
+            const int32_t half = chunk.width / 3 + 1;
+            drawBlock( x - half, y, half * 2, 2, makeColor( 8, 5, 6 ), 90 );
+
+            Rgb light = getLight( chunk.x, chunk.y );
+            light = { std::max( light.r, 0.42F ), std::max( light.g, 0.42F ), std::max( light.b, 0.42F ) };
+            const float cosine = std::cos( chunk.angle );
+            const float sine = std::sin( chunk.angle );
+            for ( int32_t dy = -radius; dy <= radius; ++dy ) {
+                for ( int32_t dx = -radius; dx <= radius; ++dx ) {
+                    const Color color = chunk.getPixel( dx, dy, cosine, sine );
+                    if ( color != 0 ) {
+                        drawBlock( x + dx, y - static_cast<double>( chunk.z ) + dy, 1, 1,
+                                   toColor( { static_cast<float>( getRed( color ) ) * light.r, static_cast<float>( getGreen( color ) ) * light.g,
+                                              static_cast<float>( getBlue( color ) ) * light.b } ) );
+                    }
+                }
+            }
         }
     }
 
@@ -7557,6 +8263,7 @@ namespace Dungeon
         // Everything that moves.
         data.drawObjects();
         data.drawGrains();
+        data.drawChunks();
         data.drawEffects();
         data.drawSigns();
         data.drawPrices();
