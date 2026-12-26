@@ -40,6 +40,7 @@ namespace
     // Every enemy has one simple pattern which can be learned. The common rules are:
     // - an enemy does what it has announced, then it announces the next action. So there is always one turn to step away;
     // - an enemy which has missed loses its balance and needs more time to recover: dodging is rewarded;
+    // - below the crypt nobody rests after coming close, and most of the enemies of the last floors do not rest after a step at all;
     // - attacks hit everyone on the tiles, other enemies included;
     // - the hero always has a place to go. If there is none then only one weak enemy dares to attack and only every second turn.
     enum EnemyKind : int32_t
@@ -440,15 +441,19 @@ namespace
             }
         }
 
-        bool isAllowed = !isBossAttacking && world.run.turns % 2 == 0;
+        // The weakest one can still strike, but not very hard.
+        const int32_t maxDamage = world.depth > 3 ? 3 : 2;
+        const auto weakest = std::min_element( attackers.begin(), attackers.end(),
+                                               []( const Actor * left, const Actor * right ) { return left->intent.damage < right->intent.damage; } );
+        const Actor * chosen = ( isBossAttacking || world.run.turns % 2 != 0 || weakest == attackers.end() ) ? nullptr : *weakest;
 
         for ( Actor * attacker : attackers ) {
-            if ( isAllowed && attacker->intent.damage <= 2 ) {
-                isAllowed = false;
-                continue;
+            if ( attacker == chosen ) {
+                attacker->intent.damage = std::min( attacker->intent.damage, maxDamage );
             }
-
-            announceIdle( *attacker );
+            else {
+                announceIdle( *attacker );
+            }
         }
     }
 
@@ -1176,7 +1181,7 @@ namespace
             walk( world, self, intent );
         }
         else if ( intent.type == IntentType::ATTACK ) {
-            swing( world, self, intent, 1 );
+            swing( world, self, intent, 0 );
         }
     }
 
@@ -1188,7 +1193,7 @@ namespace
         }
         else if ( intent.type == IntentType::ATTACK ) {
             const bool isHeroTarget = contains( intent.tiles, world.hero.pos );
-            if ( swing( world, self, intent, 1 ) && isHeroTarget && self.isAlive() ) {
+            if ( swing( world, self, intent, 0 ) && isHeroTarget && self.isAlive() ) {
                 const int32_t stolen = std::min( world.gold, 5 + world.depth * 2 );
                 if ( stolen > 0 ) {
                     world.gold -= stolen;
@@ -1867,7 +1872,7 @@ namespace
             self.timer = self.phase == 0 ? 1 : 0;
         }
         else if ( intent.type == IntentType::ATTACK ) {
-            swing( world, self, intent, 1 );
+            swing( world, self, intent, 0 );
         }
     }
 
@@ -2006,7 +2011,7 @@ namespace
             self.timer = self.phase == 0 ? 1 : 0;
         }
         else if ( intent.type == IntentType::ATTACK ) {
-            swing( world, self, intent, 1, { Element::FIRE, 0, Status::BURNING, 1 } );
+            swing( world, self, intent, 0, { Element::FIRE, 0, Status::BURNING, 1 } );
         }
     }
 
@@ -2477,7 +2482,7 @@ namespace
             self.timer = self.phase == 0 ? 1 : 0;
         }
         else if ( intent.type == IntentType::ATTACK ) {
-            swing( world, self, intent, 1 );
+            swing( world, self, intent, 0 );
         }
     }
 
@@ -3165,6 +3170,11 @@ namespace
 
             if ( move == Move::EXHAUST ) {
                 finish();
+                if ( previous.type != IntentType::ATTACK ) {
+                    // The big attack was not possible, so there is no reason to be tired.
+                    continue;
+                }
+
                 exhaust( world, self, 3, _( "Exhausted!" ) );
                 return;
             }
@@ -3194,7 +3204,7 @@ namespace
                 }
 
                 Rand::ShuffleWithGen( places, world.generator() );
-                places.resize( std::min<size_t>( places.size(), self.kind == LICH_LORD ? 4 : 2 ) );
+                places.resize( std::min<size_t>( places.size(), self.kind == LICH_LORD ? 3 : 2 ) );
                 announce( self, IntentType::SPECIAL, std::move( places ) );
                 return;
             }
@@ -3376,6 +3386,19 @@ namespace
             --self.timer;
         }
 
+        if ( intent.type == IntentType::MOVE && self.timer == 1 && world.depth > 2 && self.isAlive() ) {
+            // Below the crypt nobody takes a break in front of an enemy, and only the heaviest ones rest after a step on the last floors.
+            const Actor * foe = findFoe( world, self );
+            if ( ( world.depth > 4 && pattern.role != Role::TANK ) || ( foe != nullptr && getDistance( self.pos, foe->pos ) == 1 ) ) {
+                self.timer = 0;
+            }
+        }
+
+        if ( intent.type == IntentType::ATTACK && self.timer > 1 && world.depth > 4 && !self.isBoss && pattern.role != Role::TANK ) {
+            // The hero is much stronger there, so there is less time for a counterattack.
+            --self.timer;
+        }
+
         raiseShields( world, self );
 
         if ( !self.isAlive() || world.state != RunState::PLAYING ) {
@@ -3465,7 +3488,7 @@ namespace
                            { performMummy, planMummy, Role::TANK, 2 } };
 
         entries[LICH] = { makeInfo( Monster::LICH, gettext_noop( "Lich" ), gettext_noop( "Throws clouds of death from afar and then rests for two turns. Get close." ),
-                                    Theme::CRYPT, 4, 3, 2, 5 ),
+                                    Theme::CRYPT, 4, 3, 1, 5 ),
                           { performLich, planLich, Role::SHOOTER, 1 } };
 
         entries[DWARF] = { makeInfo( Monster::DWARF, gettext_noop( "Dwarf" ), gettext_noop( "Its shield stops every blow from the front. It is open after a swing." ),
@@ -3606,7 +3629,7 @@ namespace
                                  { performBoss, planBoss, Role::BOSS, 2 } };
 
         entries[LICH_LORD] = { makeInfo( Monster::POWER_LICH, gettext_noop( "Lich Lord" ),
-                                         gettext_noop( "His servants protect him. Destroy them all and he is helpless for a while." ), Theme::CRYPT, 0, 24, 2, 40 ),
+                                         gettext_noop( "His servants protect him. Destroy them all and he is helpless for a while." ), Theme::CRYPT, 0, 24, 1, 40 ),
                                { performBoss, planBoss, Role::BOSS, 2 } };
 
         entries[CYCLOPS]
@@ -3692,18 +3715,13 @@ namespace Dungeon
         actor.isBoss = info.isBoss;
         actor.isFireproof = ( kind == FIRE_ELEMENTAL || kind == PHOENIX || kind == IRON_GOLEM || kind == BLACK_DRAGON );
 
-        // The second floor of every theme is a bit harder, because the hero gets stronger as well.
-        if ( !info.isBoss && depth % 2 == 0 ) {
-            actor.hp += info.hp / 3;
-        }
+        // The hero gets a lot of artifacts, so everybody has to survive long enough to show what it can do.
+        // The second floor is still a place to learn.
+        const int32_t percent = info.isBoss ? ( depth - 2 ) * 110 : ( depth - 1 ) * ( depth > 2 ? 85 : 35 );
+        actor.hp += ( info.hp * std::max( 0, percent ) + 50 ) / 100;
 
-        // By this time the hero has a lot of artifacts.
-        if ( depth > 2 ) {
-            actor.hp += ( actor.hp * ( depth - 2 ) * ( info.isBoss ? 15 : 20 ) + 50 ) / 100;
-        }
-        if ( depth > 4 && !info.isBoss ) {
-            ++actor.damage;
-        }
+        // Every theme hits harder than the previous one.
+        actor.damage += depth > 2 ? depth / 2 : 0;
 
         actor.maxHp = actor.hp;
 
@@ -3830,10 +3848,11 @@ namespace Dungeon
     {
         // Every group has a main idea: one slow and strong enemy, one shooter, one trickster... and weak ones to fill the room. All of them together ask the player
         // for a decision, but two of the same kind of trouble are not fun.
-        constexpr size_t maxSize{ 7 };
+        constexpr size_t maxSize{ 8 };
 
         std::vector<int32_t> result;
-        int32_t left = std::max( 1, budget );
+        // Deeper floors are more crowded.
+        int32_t left = std::max( 1, budget + budget * ( world.depth - 1 ) * 18 / 100 );
 
         const auto add = [&world, &result, &left]( const Role role ) {
             if ( result.size() >= maxSize ) {
