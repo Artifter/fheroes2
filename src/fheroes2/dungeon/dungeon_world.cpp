@@ -466,6 +466,13 @@ namespace Dungeon
 
     Actor * World::findTarget( const Pos & from, const Pos & direction, const int32_t range, const bool isHeroShooting )
     {
+        if ( isHeroShooting && _struckId != 0 && from == hero.pos && direction == hero.facing ) {
+            Actor * actor = getActorById( _struckId );
+            if ( actor != nullptr && actor->isAlive() ) {
+                return actor;
+            }
+        }
+
         Pos pos = from;
 
         for ( int32_t i = 0; i < range; ++i ) {
@@ -1561,8 +1568,42 @@ namespace Dungeon
         };
 
         const Pos start = hero.pos;
+        const bool isAimed = _struckId != 0 && direction == attack.direction;
+        const size_t piercedTargets = static_cast<size_t>( std::max( attack.pierce, 0 ) );
 
-        if ( attack.shootingRange > 0 ) {
+        if ( isAimed ) {
+            addTarget( getActorById( _struckId ) );
+        }
+
+        if ( isAimed && attack.shootingRange > 0 ) {
+            // The shot has already been there. It can fly further.
+            if ( !targets.empty() && attack.pierce > 0 ) {
+                const Pos first = targets.front()->pos;
+                Pos pos = first;
+                Pos last = first;
+                for ( int32_t i = 0; i < attack.shootingRange && targets.size() <= piercedTargets; ++i ) {
+                    pos = pos + direction;
+                    if ( isOpaque( pos ) ) {
+                        break;
+                    }
+
+                    last = pos;
+                    addTarget( getActorAt( pos ) );
+                }
+
+                if ( targets.size() > 1 ) {
+                    Event event;
+                    event.type = EventType::PROJECTILE;
+                    event.actorId = heroId;
+                    event.from = first;
+                    event.to = last;
+                    event.element = attack.element;
+                    event.value = static_cast<int32_t>( getProjectile( attack.element, heroType ) );
+                    addEvent( std::move( event ) );
+                }
+            }
+        }
+        else if ( attack.shootingRange > 0 ) {
             Pos pos = start;
             Pos last = start;
             for ( int32_t i = 0; i < attack.shootingRange; ++i ) {
@@ -1692,6 +1733,8 @@ namespace Dungeon
             return;
         }
 
+        attackElement = attack.element;
+
         const int32_t repeats = std::clamp( attack.repeats, 0, 8 );
 
         for ( int32_t i = 0; i <= repeats && state == RunState::PLAYING; ++i ) {
@@ -1699,14 +1742,17 @@ namespace Dungeon
                 nextStep();
             }
 
-            Event event;
-            event.type = EventType::ATTACK;
-            event.actorId = heroId;
-            event.from = hero.pos;
-            event.to = hero.pos + attack.direction;
-            event.element = attack.element;
-            event.flag = attack.shootingRange > 0;
-            addEvent( std::move( event ) );
+            // The player has already seen the swing of the chosen blow.
+            if ( _struckId == 0 ) {
+                Event event;
+                event.type = EventType::ATTACK;
+                event.actorId = heroId;
+                event.from = hero.pos;
+                event.to = hero.pos + attack.direction;
+                event.element = attack.element;
+                event.flag = attack.shootingRange > 0;
+                addEvent( std::move( event ) );
+            }
 
             _strike( attack, attack.direction );
 
@@ -1716,6 +1762,21 @@ namespace Dungeon
                 }
             }
         }
+    }
+
+    bool World::_strikeAt( const Pos & direction, const Pos & target )
+    {
+        const Actor * enemy = getActorAt( target );
+        if ( enemy == nullptr || enemy->id == heroId || !isHostile( *enemy ) || getDistance( {}, direction ) != 1 ) {
+            return false;
+        }
+
+        hero.facing = direction;
+
+        _struckId = enemy->id;
+        attack( makeAttack( direction ) );
+        _struckId = 0;
+        return true;
     }
 
     // ------------------------------------------------------------------------------------------------------------------------------ Turn
@@ -1914,6 +1975,11 @@ namespace Dungeon
 
     bool World::_performHeroAction( const Action & action )
     {
+        if ( action.type == ActionType::STRIKE ) {
+            // The shot flies on even if the hero was stunned after it.
+            return _strikeAt( action.direction, hero.pos + action.offset );
+        }
+
         if ( hero.has( Status::STUN ) || hero.has( Status::FROZEN ) ) {
             // The turn is lost.
             return true;

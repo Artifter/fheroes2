@@ -675,6 +675,9 @@ namespace Dungeon
         // The clock of the world, the hero does nothing. Enemies act in groups at different moments, 'value' is the number of the group. The turn ends together with
         // the last one.
         CLOCK,
+        // A blow or a shot that has reached the enemy at 'offset' from the hero. The hero and enemies are not always in the middle of their tiles, so the player hits
+        // the one who is visible there.
+        STRIKE,
 
         COUNT
     };
@@ -691,6 +694,8 @@ namespace Dungeon
         int32_t value{ 0 };
         // The action is not a turn: enemies do not answer to it because they have their own clock, see ActionType::CLOCK.
         bool isFree{ false };
+        // Only for ActionType::STRIKE.
+        Pos offset{};
     };
 
     enum class RunState : uint8_t
@@ -749,6 +754,8 @@ namespace Dungeon
 
         // Kills in a row and the number of turns until this row ends. Combos give more gold, and from 5 kills more damage as well.
         int32_t combo{ 0 };
+        // What the last attack was made of, only for pictures.
+        Element attackElement{ Element::PHYSICAL };
         int32_t comboTurns{ 0 };
 
         std::vector<Actor> enemies;
@@ -873,6 +880,7 @@ namespace Dungeon
         // Only enemies from the given group act if it is not negative.
         void _moveEnemies( const int32_t group = -1 );
         bool _runClock( const int32_t group );
+        bool _strikeAt( const Pos & direction, const Pos & target );
         void _finishFreeAction( const bool isStep );
         void _applyItemsOnTurn();
         void _applyStatuses( Actor & actor );
@@ -894,6 +902,8 @@ namespace Dungeon
         int32_t _heroSteps{ 0 };
         // Steps that were not turns. The torch burns because of them as well.
         int32_t _freeSteps{ 0 };
+        // The enemy that was chosen by the player, see ActionType::STRIKE. It is 0 most of the time.
+        int32_t _struckId{ 0 };
         bool _isStairsReached{ false };
         // The hero needs to press the key twice to jump into a chasm.
         Pos _jumpWarning{ -1, -1 };

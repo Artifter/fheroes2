@@ -48,6 +48,7 @@
     <ClCompile Include="src\fheroes2\dungeon\dungeon_motion.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_records.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_save.cpp" />
+    <ClCompile Include="src\fheroes2\dungeon\dungeon_shots.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_view.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_world.cpp" />
     <ClCompile Include="src\fheroes2\game\fheroes2.cpp" />
@@ -119,6 +120,7 @@
     <ClInclude Include="src\fheroes2\dungeon\dungeon_motion.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_records.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_save.h" />
+    <ClInclude Include="src\fheroes2\dungeon\dungeon_shots.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_view.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_world.h" />
     <ClInclude Include="src\fheroes2\game\game_assets.h" />

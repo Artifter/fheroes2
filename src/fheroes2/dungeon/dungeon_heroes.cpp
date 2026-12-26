@@ -310,11 +310,11 @@ namespace
             info.type = HeroType::ELF;
             info.monsterIds = { Monster::ELF, Monster::GRAND_ELF, Monster::GREATER_DRUID };
             info.name = gettext_noop( "Elf" );
-            info.attackDescription = gettext_noop( "Shoots up to 4 tiles away, but has little health." );
+            info.attackDescription = gettext_noop( "Shoots arrows 6 tiles far, but has little health." );
             info.abilityName = gettext_noop( "Volley" );
             info.abilityDescription = gettext_noop( "Jump 2 tiles back and shoot in all 8 directions at once." );
             info.stats = makeStats( 9, 1, 7 );
-            info.stats.shootingRange = 4;
+            info.stats.shootingRange = 6;
             info.useAbility = volley;
         }
         {
@@ -348,11 +348,11 @@ namespace
             info.type = HeroType::MAGE;
             info.monsterIds = { Monster::MAGE, Monster::ARCHMAGE, Monster::TITAN };
             info.name = gettext_noop( "Mage" );
-            info.attackDescription = gettext_noop( "Shoots 3 tiles away and the bolt jumps to 1 more enemy." );
+            info.attackDescription = gettext_noop( "Shoots 5 tiles far and the magic jumps to 1 more enemy." );
             info.abilityName = gettext_noop( "Fire Blink" );
             info.abilityDescription = gettext_noop( "Teleport 4 tiles forward and leave an explosion behind." );
             info.stats = makeStats( 8, 1, 7 );
-            info.stats.shootingRange = 3;
+            info.stats.shootingRange = 5;
             info.useAbility = blink;
             info.onAttack = []( World & /* world */, Attack & attack ) { ++attack.bounces; };
         }

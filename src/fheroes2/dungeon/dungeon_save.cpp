@@ -177,8 +177,15 @@ namespace
         assert( directionIndex != 0 || action.direction == Pos{} );
         assert( action.value >= 0 && action.value < 16 );
 
-        return { static_cast<uint8_t>( static_cast<size_t>( action.type ) | ( action.isFree ? 8U : 0U ) | ( static_cast<size_t>( action.value ) << 4 ) ),
-                 static_cast<uint8_t>( directionIndex ) };
+        std::vector<uint8_t> packed{ static_cast<uint8_t>( static_cast<size_t>( action.type ) | ( action.isFree ? 8U : 0U ) | ( static_cast<size_t>( action.value ) << 4 ) ),
+                                     static_cast<uint8_t>( directionIndex ) };
+        if ( action.type == ActionType::STRIKE ) {
+            // No floor is so big.
+            assert( std::abs( action.offset.x ) < 128 && std::abs( action.offset.y ) < 128 );
+            packed.push_back( static_cast<uint8_t>( action.offset.x + 128 ) );
+            packed.push_back( static_cast<uint8_t>( action.offset.y + 128 ) );
+        }
+        return packed;
     }
 
     std::optional<Action> unpackAction( Reader & reader )
@@ -192,7 +199,12 @@ namespace
             return {};
         }
 
-        return Action{ static_cast<ActionType>( type ), directionIndex == 0 ? Pos{} : directions8[directionIndex - 1], value, isFree };
+        Action action{ static_cast<ActionType>( type ), directionIndex == 0 ? Pos{} : directions8[directionIndex - 1], value, isFree, {} };
+        if ( action.type == ActionType::STRIKE ) {
+            action.offset.x = static_cast<int32_t>( reader.read8() ) - 128;
+            action.offset.y = static_cast<int32_t>( reader.read8() ) - 128;
+        }
+        return action;
     }
 
     void writeData( std::ofstream & file, const std::vector<uint8_t> & data )

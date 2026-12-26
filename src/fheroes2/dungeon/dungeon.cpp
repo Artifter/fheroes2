@@ -242,6 +242,7 @@ namespace
                 const double time = std::min( deltaTime, 100.0 );
 
                 _updateHero( time );
+                _updateStrikes();
                 if ( !le.isWindowInactive() ) {
                     _updateClock( time );
                 }
@@ -362,6 +363,16 @@ namespace
         {
             _clockTime = -900;
             _view.setTurnDuration( _isRealTime() ? _getTurnDuration() : 0.0 );
+        }
+
+        void _updateStrikes()
+        {
+            for ( const ShotHit & hit : _view.takeStrikes() ) {
+                const Actor * enemy = _world.getActorById( hit.actorId );
+                if ( enemy != nullptr && enemy->isAlive() && _world.state == RunState::PLAYING ) {
+                    _act( { ActionType::STRIKE, hit.direction, 0, true, enemy->pos - _world.hero.pos }, _world.hero.pos );
+                }
+            }
         }
 
         void _updateClock( const double time )
@@ -517,6 +528,12 @@ namespace
             _strikeTime = _isRealTime() ? realTimeStrikePeriod : strikePeriod;
             _facing = direction;
 
+            if ( _isRealTime() ) {
+                // The world learns about it when the weapon or the shot reaches somebody.
+                _view.strike( direction, false );
+                return;
+            }
+
             const int32_t reach = std::max( { 1, _world.stats.reach, _world.stats.shootingRange } );
             const Actor * enemy = _world.findTarget( _world.hero.pos, direction, reach, true );
             if ( enemy != nullptr && ( enemy->pos == _world.hero.pos + direction || _world.floor.at( enemy->pos ).isVisible ) ) {
@@ -524,7 +541,7 @@ namespace
             }
             else {
                 // It is not a turn, so nothing happens to the hero while he is waving his weapon.
-                _view.waveWeapon( direction );
+                _view.strike( direction, true );
             }
         }
 

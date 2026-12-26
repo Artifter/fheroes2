@@ -375,8 +375,37 @@ namespace Dungeon
             std::array<int32_t, 3> shootingWindup{ 0, 0, 0 };
             // How far the weapon is from the center of the body at the moment of the blow aside.
             int32_t weaponReach{ 30 };
+            // Where the weapon, the hand or the mouth is at the moment of the blow up and down: it is always aside of the body because everybody was drawn from the side.
+            std::array<int32_t, 3> weaponSide{ 0, 0, 0 };
             std::vector<int32_t> wince;
         };
+
+        // Returns the place of the highest part of the image for a blow up, and of the front part for a blow down.
+        int32_t findWeaponSide( const fheroes2::Sprite & sprite, const bool isUp )
+        {
+            if ( sprite.empty() || sprite.singleLayer() ) {
+                return sprite.x() + sprite.width() / 2;
+            }
+
+            const fheroes2::Rect roi = fheroes2::GetActiveROI( sprite );
+            if ( !isUp ) {
+                return sprite.x() + roi.x + roi.width - 5;
+            }
+
+            const uint8_t * transform = sprite.transform();
+            int32_t sum = 0;
+            int32_t count = 0;
+            for ( int32_t y = roi.y; y < std::min( roi.y + 7, sprite.height() ); ++y ) {
+                for ( int32_t x = roi.x; x < roi.x + roi.width; ++x ) {
+                    // The shadow and empty places are not parts of the body.
+                    if ( transform[y * sprite.width() + x] == 0 ) {
+                        sum += x;
+                        ++count;
+                    }
+                }
+            }
+            return sprite.x() + ( count > 0 ? sum / count : roi.x + roi.width / 2 );
+        }
 
         // Every frame of the original walking animation is shifted in its own way, because it was made for a battlefield. The body would jerk forward and back if these
         // shifts or sizes of images were used here. So the place of every frame is found by comparing the upper parts of the body: it moves evenly, only legs, hands
@@ -607,6 +636,13 @@ namespace Dungeon
                 const int32_t frame = images.melee[1][static_cast<size_t>( std::min( images.meleeContact[1], static_cast<int32_t>( images.melee[1].size() ) ) - 1 )];
                 const fheroes2::Sprite & blow = Assets::getImage( images.icnId, static_cast<uint32_t>( frame ) );
                 images.weaponReach = blow.x() + blow.width() - images.centerX;
+            }
+
+            for ( const size_t i : { 0U, 2U } ) {
+                if ( !images.melee[i].empty() ) {
+                    const int32_t frame = images.melee[i][static_cast<size_t>( std::min( images.meleeContact[i], static_cast<int32_t>( images.melee[i].size() ) ) - 1 )];
+                    images.weaponSide[i] = findWeaponSide( Assets::getImage( images.icnId, static_cast<uint32_t>( frame ) ), i == 0 ) - images.centerX;
+                }
             }
 
             images.isShapeshifter = monsterId == Monster::VAMPIRE || monsterId == Monster::VAMPIRE_LORD;
@@ -1198,6 +1234,8 @@ namespace Dungeon
             float strikeY{ 0 };
             // How far the body goes forward, in pixels. It is negative for shooters: the shot pushes them back.
             float strikePower{ 0 };
+            // How far the body goes aside, so the weapon hits the one who is above or below.
+            float strikeSide{ 0 };
             int32_t strikeContact{ 1 };
             // The weapon can be raised before the attack.
             int32_t strikeFirst{ 0 };
@@ -2033,6 +2071,11 @@ namespace Dungeon
         std::vector<std::vector<Debris>> debris;
         std::vector<Particle> particles;
         std::vector<Flight> flights;
+        HeroShots heroShots;
+        // The blow of a creature without a bow: the direction and the time until it reaches the target.
+        Pos blowDirection;
+        double blowDelay{ -1 };
+        std::vector<ShotHit> blowHits;
         std::vector<Bolt> bolts;
         std::vector<Puff> puffs;
         std::vector<Flash> flashes;
@@ -2353,6 +2396,8 @@ namespace Dungeon
         void drawSigns();
         void drawFireOnScreen( const double x, const double y, const float flameHeight, const int32_t seed );
         void startFlight( const Flight & flight );
+        std::vector<VisibleTarget> getVisibleTargets() const;
+        void updateHeroStrikes( const double deltaTime );
         void endFlight( const Flight & flight );
         void drawPuffs();
         void drawSlashes();
@@ -2397,6 +2442,9 @@ namespace Dungeon
         blastTime = -10000;
         particles.clear();
         flights.clear();
+        heroShots.clear();
+        blowDelay = -1;
+        blowHits.clear();
         bolts.clear();
         puffs.clear();
         flashes.clear();
@@ -3741,7 +3789,7 @@ namespace Dungeon
     {
         const auto [swing, press] = getSwing( visual );
         const float distance = swing * std::fabs( visual.strikePower );
-        visual.shiftX += visual.strikeX * distance;
+        visual.shiftX += visual.strikeX * distance + visual.strikeSide * std::max( swing, 0.0F );
         visual.shiftY += visual.strikeY * distance;
         visual.lean += visual.strikeX * swing * ( getCreatureImages( visual.actor.monsterId ).isWide ? 0.05F : 0.17F );
         visual.squash += press;
@@ -3823,6 +3871,14 @@ namespace Dungeon
         visual.strikeX = dx / length;
         visual.strikeY = dy / length;
         visual.strikePower = -7.0F;
+        visual.strikeSide = 0;
+        // The effect meets the weapon on its way to the middle of the target.
+        float weaponX = 0;
+        if ( !isShooting && direction != 1 ) {
+            const float side = static_cast<float>( visual.isLookingLeft ? -images.weaponSide[direction] : images.weaponSide[direction] );
+            visual.strikeSide = -std::clamp( side * 0.72F, -26.0F, 26.0F );
+            weaponX = std::clamp( side + visual.strikeSide, -13.0F, 13.0F );
+        }
         if ( !isShooting ) {
             // Those who have long arms and weapons do not have to jump.
             visual.strikePower = direction == 1 ? std::clamp( length * 0.96F - static_cast<float>( images.weaponReach ), 4.0F, 22.0F ) : 18.0F;
@@ -3837,11 +3893,11 @@ namespace Dungeon
 
         Slash slash;
         slash.kind = getSlashKind( visual.actor.monsterId );
-        slash.fromX = visual.toX;
+        slash.fromX = visual.toX + weaponX;
         slash.fromY = visual.toY + 15 - std::clamp( static_cast<float>( images.height ) * 0.55F, 22.0F, 60.0F );
         // The target is pushed back at the same moment.
         const float distance = static_cast<float>( tileSize ) + 9;
-        slash.toX = visual.toX + dx / length * distance;
+        slash.toX = visual.toX + dx / length * distance + weaponX;
         slash.toY = visual.toY + dy / length * distance - 16;
         slash.size = std::clamp( 13.0F + static_cast<float>( images.height ) * 0.17F, 18.0F, 34.0F );
         slash.color = event.element == Element::PHYSICAL ? makeColor( 214, 224, 240 ) : getElementColor( event.element );
@@ -4073,7 +4129,7 @@ namespace Dungeon
             // The blow is over, the rest of the movement belongs to springs.
             const CreatureImages & images = getCreatureImages( visual.actor.monsterId );
             const float distance = std::fabs( visual.strikePower );
-            visual.shiftX += visual.strikeX * distance;
+            visual.shiftX += visual.strikeX * distance + visual.strikeSide;
             visual.shiftY += visual.strikeY * distance;
             visual.shiftSpeedX += visual.strikeX * visual.strikePower * 13.0F;
             visual.shiftSpeedY += visual.strikeY * visual.strikePower * 13.0F;
@@ -5229,6 +5285,67 @@ namespace Dungeon
         }
     }
 
+    std::vector<VisibleTarget> View::Data::getVisibleTargets() const
+    {
+        std::vector<VisibleTarget> targets;
+        for ( const Visual & visual : visuals ) {
+            if ( visual.actor.id == heroId || visual.deathTime >= 0 || visual.hp <= 0 || !World::isHostile( visual.actor ) ) {
+                continue;
+            }
+            const Pos pos{ static_cast<int32_t>( visual.x ) / tileSize, static_cast<int32_t>( visual.y ) / tileSize };
+            if ( !isVisible( pos ) ) {
+                continue;
+            }
+            targets.push_back( { visual.actor.id, visual.x, visual.y, visual.actor.isBoss ? 30.0F : ( getCreatureImages( visual.actor.monsterId ).isWide ? 22.0F : 16.0F ) } );
+        }
+        return targets;
+    }
+
+    void View::Data::updateHeroStrikes( const double deltaTime )
+    {
+        const Visual * hero = getVisual( heroId );
+        if ( hero == nullptr ) {
+            return;
+        }
+
+        const std::vector<VisibleTarget> targets = getVisibleTargets();
+        heroShots.update( deltaTime, hero->x, hero->y, targets, [this]( const Pos & pos ) { return !isInside( pos ) || world.isOpaque( pos ); } );
+
+        if ( blowDelay < 0 ) {
+            return;
+        }
+        blowDelay -= deltaTime;
+        if ( blowDelay > 0 ) {
+            return;
+        }
+        blowDelay = -1;
+
+        // The nearest one in front of the hero.
+        const float reach = static_cast<float>( std::max( world.stats.reach, 1 ) * tileSize ) + 10;
+        const VisibleTarget * best = nullptr;
+        float bestDistance = 0;
+        for ( const VisibleTarget & target : targets ) {
+            const float dx = target.x - hero->x;
+            const float dy = target.y - hero->y;
+            const float ahead = blowDirection.x != 0 ? dx * static_cast<float>( blowDirection.x ) : dy * static_cast<float>( blowDirection.y );
+            const float aside = std::fabs( blowDirection.x != 0 ? dy : dx );
+            if ( ahead > -4 && ahead - target.radius <= reach && aside <= target.radius + 18 && ( best == nullptr || ahead < bestDistance ) ) {
+                best = &target;
+                bestDistance = ahead;
+            }
+        }
+        if ( best == nullptr ) {
+            return;
+        }
+
+        // Weapons do not work through walls.
+        const Pos from{ static_cast<int32_t>( hero->x ) / tileSize, static_cast<int32_t>( hero->y ) / tileSize };
+        const Pos to{ static_cast<int32_t>( best->x ) / tileSize, static_cast<int32_t>( best->y ) / tileSize };
+        if ( getRange( from, to ) <= 1 || world.hasLineOfSight( from, to ) ) {
+            blowHits.push_back( { best->actorId, blowDirection } );
+        }
+    }
+
     void View::Data::startFlight( const Flight & flight )
     {
         const Color color = getProjectileColor( flight.kind );
@@ -5306,6 +5423,8 @@ namespace Dungeon
         updateGrains( deltaTime );
         updateChunks( deltaTime );
         updatePools( deltaTime );
+
+        updateHeroStrikes( deltaTime );
 
         for ( Flight & flight : flights ) {
             const bool isWaiting = flight.time < 0;
@@ -5885,6 +6004,9 @@ namespace Dungeon
                 { flight.fromX + ( flight.toX - flight.fromX ) * progress, flight.fromY + ( flight.toY - flight.fromY ) * progress + 12, 130, color, nullptr } );
         }
 
+        for ( const EffectLight & light : heroShots.getLights() ) {
+            lights.push_back( { light.x, light.y, light.radius, { light.red, light.green, light.blue }, nullptr } );
+        }
         for ( const EffectLight & light : powerEffects.getLights() ) {
             const Pos pos{ static_cast<int32_t>( light.x ) / tileSize, static_cast<int32_t>( light.y ) / tileSize };
             if ( isInside( pos ) && !isWallType( getType( pos ) ) ) {
@@ -7714,7 +7836,7 @@ namespace Dungeon
         if ( !isDead ) {
             const auto [swing, press] = getSwing( visual );
             const float distance = swing * std::fabs( visual.strikePower );
-            x += visual.strikeX * distance + visual.shiftX;
+            x += visual.strikeX * distance + visual.strikeSide * std::max( swing, 0.0F ) + visual.shiftX;
             y += visual.strikeY * distance + visual.shiftY;
             // Animals rise before the blow, others lean back.
             if ( images.isWide ) {
@@ -8983,22 +9105,61 @@ namespace Dungeon
         return { hero->x, hero->y };
     }
 
-    void View::waveWeapon( const Pos & direction )
+    void View::strike( const Pos & direction, const bool isHarmless )
     {
-        Visual * hero = _data->getVisual( heroId );
+        Data & data = *_data;
+        Visual * hero = data.getVisual( heroId );
         if ( hero == nullptr || hero->deathTime >= 0 ) {
             return;
         }
 
+        const World & world = data.world;
+
+        Event swing;
+        swing.type = EventType::ATTACK;
+        swing.actorId = heroId;
+        swing.from = world.hero.pos;
+        swing.to = swing.from + direction;
+        swing.element = world.attackElement;
+        swing.flag = world.stats.shootingRange > 1;
+        data.timeScale = 1;
+        data.startStrike( *hero, swing );
+        playEventSound( swing, world );
+
+        if ( world.stats.shootingRange <= 0 ) {
+            data.blowDirection = direction;
+            data.blowDelay = isHarmless ? -1 : hero->strikeImpact;
+            return;
+        }
+
+        HeroShots::Shot shot;
+        shot.element = world.attackElement;
+        shot.isArrow = world.heroType != HeroType::MAGE;
+        shot.isHarmless = isHarmless;
+        shot.direction = direction;
+        // Only the movement aside changes the way of the shot.
+        constexpr float driftPart{ 0.22F };
+        shot.driftX = direction.x == 0 ? data.heroSpeedX * driftPart : 0.0F;
+        shot.driftY = direction.y == 0 ? data.heroSpeedY * driftPart : 0.0F;
+        shot.range = static_cast<float>( world.stats.shootingRange * tileSize );
+        shot.delay = hero->strikeImpact;
+        data.heroShots.add( shot );
+
         Event event;
-        event.type = EventType::ATTACK;
+        event.type = EventType::PROJECTILE;
         event.actorId = heroId;
-        event.from = _data->world.hero.pos;
-        event.to = event.from + direction;
-        event.flag = _data->world.stats.shootingRange > 1;
-        _data->timeScale = 1;
-        _data->startStrike( *hero, event );
-        playEventSound( event, _data->world );
+        event.from = world.hero.pos;
+        event.to = world.hero.pos + direction;
+        event.value = static_cast<int32_t>( shot.isArrow ? Projectile::ARROW : Projectile::MAGIC );
+        playEventSound( event, world );
+    }
+
+    std::vector<ShotHit> View::takeStrikes()
+    {
+        std::vector<ShotHit> hits = _data->heroShots.takeHits();
+        hits.insert( hits.end(), _data->blowHits.begin(), _data->blowHits.end() );
+        _data->blowHits.clear();
+        return hits;
     }
 
     class View::Data::ScreenPainter final : public EffectPainter
@@ -9099,6 +9260,7 @@ namespace Dungeon
         data.drawGrains();
         data.drawChunks();
         data.drawEffects();
+        data.heroShots.draw( painter );
         data.drawMotes();
         data.powerEffects.drawAir( painter );
         data.drawSigns();

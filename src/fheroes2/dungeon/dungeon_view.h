@@ -24,6 +24,7 @@
 #include <memory>
 #include <vector>
 
+#include "dungeon_shots.h"
 #include "dungeon_world.h"
 #include "math_base.h"
 
@@ -84,8 +85,11 @@ namespace Dungeon
         bool isHeroMoving() const;
         fheroes2::PointBase2D<float> getHeroPlace() const;
 
-        // The hero waves his weapon but there is nobody to hit.
-        void waveWeapon( const Pos & direction );
+        // The hero attacks whatever is visible in this direction. Creatures with bows and magic send a shot, others hit in front of them. It is only a picture if it is
+        // harmless.
+        void strike( const Pos & direction, const bool isHarmless );
+        // Enemies that were reached since the last call.
+        std::vector<ShotHit> takeStrikes();
 
         // Draws the whole screen in its real resolution. The time is in milliseconds since the last call.
         void draw( Frame & frame, const int32_t scale, const double deltaTime );
