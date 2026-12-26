@@ -2354,24 +2354,25 @@ namespace
         const fheroes2::Sprite & sprite = Assets::getImage( icnId, static_cast<uint32_t>( frame ) );
         const Rect place{ area.x + 5, area.y + 5, area.width - 10, area.height - 31 };
 
+        const ColorTable * table = isSelected ? nullptr : &getDarkTable( 5 );
+        if ( card.lock != nullptr ) {
+            table = &getSilhouetteTable();
+        }
+
         if ( sprite.width() <= place.width && sprite.height() <= place.height ) {
-            const ColorTable * table = isSelected ? nullptr : &getDarkTable( 5 );
-            if ( card.lock != nullptr ) {
-                table = &getSilhouetteTable();
-            }
             drawCreature( canvas, icnId, frame, { area.x + area.width / 2 - getBodyCenter( icnId, frame ), area.y + area.height - 26 }, 1, table );
-            if ( card.lock != nullptr ) {
-                drawPadlock( canvas, area.x + area.width / 2 - 6, area.y + area.height / 2 - 10 );
-            }
         }
         else {
-            // Grown up creatures are too big.
+            // It is too big for this card.
             Image image = sprite;
-            if ( !isSelected ) {
-                const ColorTable & table = getDarkTable( 5 );
-                fheroes2::ApplyPalette( image, std::vector<uint8_t>( table.begin(), table.end() ) );
+            if ( table != nullptr ) {
+                fheroes2::ApplyPalette( image, std::vector<uint8_t>( table->begin(), table->end() ) );
             }
             drawFittedImage( canvas, image, place );
+        }
+
+        if ( card.lock != nullptr ) {
+            drawPadlock( canvas, area.x + area.width / 2 - 6, area.y + area.height / 2 - 10 );
         }
 
         fheroes2::Text name( card.name, { isSmallFont ? FontSize::SMALL : FontSize::NORMAL, isSelected ? FontColor::YELLOW : FontColor::WHITE } );
@@ -2514,8 +2515,16 @@ namespace
         const World & world = run.getWorld();
         const std::string health = std::to_string( world.hero.hp ) + "/" + std::to_string( world.hero.maxHp );
         if ( image != nullptr ) {
-            drawSprite( makeTextImage( Monster( world.hero.monsterId ).GetName(), largeGold() ), *image, x - 2, y );
-            drawHeart( *image, x + width - getTextWidth( health, FontType::normalWhite() ) - 18, y + 8 );
+            const int32_t heartX = x + width - getTextWidth( health, FontType::normalWhite() ) - 18;
+            const Image title = makeTextImage( Monster( world.hero.monsterId ).GetName(), largeGold() );
+            if ( x + title.width() <= heartX ) {
+                drawSprite( title, *image, x - 2, y );
+            }
+            else {
+                // Long names need a smaller font.
+                drawText( *image, Monster( world.hero.monsterId ).GetName(), FontType::normalYellow(), x, y + 6 );
+            }
+            drawHeart( *image, heartX, y + 8 );
             drawText( *image, health, FontType::normalWhite(), x + width, y + 6, Align::RIGHT );
         }
         y += 36;
