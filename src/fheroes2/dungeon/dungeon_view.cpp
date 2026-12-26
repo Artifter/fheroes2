@@ -632,6 +632,9 @@ namespace Dungeon
             // The number of frames before the weapon reaches the target or before the shot. The last of them is the blow itself.
             std::array<int32_t, 3> meleeContact{ 1, 1, 1 };
             std::array<int32_t, 3> shootingContact{ 1, 1, 1 };
+            // The frame with a raised weapon. Enemies stand like this before the attack.
+            std::array<int32_t, 3> meleeWindup{ 0, 0, 0 };
+            std::array<int32_t, 3> shootingWindup{ 0, 0, 0 };
             // How far the weapon is from the center of the body at the moment of the blow aside.
             int32_t weaponReach{ 30 };
             std::vector<int32_t> wince;
@@ -770,6 +773,21 @@ namespace Dungeon
             }
         }
 
+        // The weapon is raised in the highest frame before the blow. Animals crouch instead.
+        int32_t findWindup( const CreatureImages & images, const std::vector<int32_t> & frames, const int32_t contact, const bool isCrouching )
+        {
+            int32_t best = 0;
+            int32_t bestTop = 0;
+            for ( int32_t i = 0; i + 1 < std::min( contact, static_cast<int32_t>( frames.size() ) ); ++i ) {
+                const int32_t top = Assets::getImage( images.icnId, static_cast<uint32_t>( frames[static_cast<size_t>( i )] ) ).y();
+                if ( i == 0 || ( isCrouching ? top > bestTop : top <= bestTop ) ) {
+                    best = i;
+                    bestTop = top;
+                }
+            }
+            return best;
+        }
+
         const CreatureImages & getCreatureImages( const int32_t monsterId )
         {
             static std::map<int32_t, CreatureImages> cache;
@@ -833,6 +851,10 @@ namespace Dungeon
             for ( size_t i = 0; i < 3; ++i ) {
                 images.meleeContact[i] = std::max( static_cast<int32_t>( getFrames( meleeStates[i] ).size() ), 1 );
                 images.shootingContact[i] = std::max( static_cast<int32_t>( getFrames( shootingStates[i] ).size() ), 1 );
+
+                const bool isCrouching = monsterId == Monster::WOLF || monsterId == Monster::BOAR;
+                images.meleeWindup[i] = findWindup( images, images.melee[i], images.meleeContact[i], isCrouching );
+                images.shootingWindup[i] = findWindup( images, images.shooting[i], images.shootingContact[i], isCrouching );
             }
 
             const fheroes2::Sprite & sprite = Assets::getImage( images.icnId, static_cast<uint32_t>( images.idle.front() ) );
@@ -1248,6 +1270,14 @@ namespace Dungeon
             // How far the body goes forward, in pixels. It is negative for shooters: the shot pushes them back.
             float strikePower{ 0 };
             int32_t strikeContact{ 1 };
+            // The weapon can be raised before the attack.
+            int32_t strikeFirst{ 0 };
+            float strikeSwing{ 0 };
+
+            // An enemy which is going to attack raises its weapon and waits: 0 is a usual pose, 1 is ready.
+            float windup{ 0 };
+            const std::vector<int32_t> * windupFrames{ nullptr };
+            int32_t windupFrame{ 0 };
 
             // The body is pushed out of its place and returns like on a spring. The speed is in pixels per second.
             float shiftX{ 0 };
@@ -2038,7 +2068,9 @@ namespace Dungeon
                 const int32_t rest = std::max( static_cast<int32_t>( count ) - contact, 1 );
                 if ( visual.strikeTime < visual.strikeImpact ) {
                     // The weapon is already there when the target feels it.
-                    index = static_cast<size_t>( std::min( static_cast<int32_t>( visual.strikeTime / ( visual.strikeImpact * 0.92 ) * contact ), contact - 1 ) );
+                    const int32_t first = std::min( visual.strikeFirst, contact - 1 );
+                    index = static_cast<size_t>(
+                        std::min( first + static_cast<int32_t>( visual.strikeTime / ( visual.strikeImpact * 0.92 ) * ( contact - first ) ), contact - 1 ) );
                 }
                 else if ( visual.strikeTime < visual.strikeImpact + contactDuration ) {
                     index = static_cast<size_t>( contact - 1 );
@@ -2055,15 +2087,18 @@ namespace Dungeon
         // The movement of the body before the blow: the shift along the direction of the attack (1 is the place of the blow), and how much the body is pressed down.
         std::pair<float, float> getSwing( const Visual & visual )
         {
-            if ( visual.strikeTime < 0 || visual.strikeTime >= visual.strikeImpact ) {
+            constexpr float swingShift{ -0.30F };
+            if ( visual.strikeTime < 0 ) {
+                return { swingShift * visual.windup, 0.06F * visual.windup };
+            }
+            if ( visual.strikeTime >= visual.strikeImpact ) {
                 return { 0.0F, 0.0F };
             }
 
             constexpr float swingPart{ 0.45F };
-            constexpr float swingShift{ -0.30F };
             const float progress = static_cast<float>( visual.strikeTime / visual.strikeImpact );
             if ( progress < swingPart ) {
-                const float part = 1 - ( 1 - progress / swingPart ) * ( 1 - progress / swingPart );
+                const float part = std::max( 1 - ( 1 - progress / swingPart ) * ( 1 - progress / swingPart ), visual.strikeSwing );
                 return { swingShift * part, 0.10F * part };
             }
             const float part = ( progress - swingPart ) / ( 1 - swingPart );
@@ -2433,6 +2468,8 @@ namespace Dungeon
         void moveVisual( Visual & visual, const double deltaTime );
         void swingVisual( Visual & visual, const double deltaTime, const float speedX, const float speedY );
         void updateStrike( Visual & visual, const double deltaTime );
+        void stopStrike( Visual & visual );
+        void updateWindup( Visual & visual, const double deltaTime );
         void startStrike( Visual & visual, const Event & event );
         void takeBlow( Visual & visual, const float directionX, const float directionY, const float power );
         void freeze( const double duration );
@@ -3120,6 +3157,7 @@ namespace Dungeon
         visual.path.push_back( point );
 
         if ( kind == 0 || kind == 1 ) {
+            stopStrike( visual );
             if ( targetX < visual.toX - 1 ) {
                 visual.isLookingLeft = true;
             }
@@ -3290,7 +3328,9 @@ namespace Dungeon
             }
 
             const CreatureImages & images = getCreatureImages( visual->actor.monsterId );
-            if ( !images.wince.empty() && visual->strikeTime < 0 && visual->hp > 0 ) {
+            // Nobody slides over the floor in this pose while he is walking.
+            const bool isWalking = !visual->path.empty() && visual->path.front().kind == 0;
+            if ( !images.wince.empty() && visual->strikeTime < 0 && visual->hp > 0 && !isWalking ) {
                 visual->frames = &images.wince;
                 visual->frameTime = 0;
                 visual->frameDuration = std::clamp( 200.0 / static_cast<double>( images.wince.size() ), 20.0, 70.0 );
@@ -3879,6 +3919,53 @@ namespace Dungeon
         visual.turn = direction > 0 ? std::min( visual.turn + turnStep, 1.0F ) : std::max( visual.turn - turnStep, -1.0F );
     }
 
+    // The rest of the movement belongs to springs, so nothing jumps.
+    void View::Data::stopStrike( Visual & visual )
+    {
+        const auto [swing, press] = getSwing( visual );
+        const float distance = swing * std::fabs( visual.strikePower );
+        visual.shiftX += visual.strikeX * distance;
+        visual.shiftY += visual.strikeY * distance;
+        visual.lean += visual.strikeX * swing * ( getCreatureImages( visual.actor.monsterId ).isWide ? 0.05F : 0.17F );
+        visual.squash += press;
+        visual.strikeTime = -1;
+        visual.windup = 0;
+    }
+
+    void View::Data::updateWindup( Visual & visual, const double deltaTime )
+    {
+        const Intent & intent = visual.actor.intent;
+        const bool isReady = isSynchronized && visual.actor.id != heroId && intent.type == IntentType::ATTACK && !intent.tiles.empty() && World::isHostile( visual.actor )
+                             && !visual.actor.has( Status::STUN ) && !visual.actor.has( Status::FROZEN ) && visual.path.empty() && visual.frames == nullptr
+                             && visual.strikeTime < 0;
+        if ( !isReady ) {
+            if ( isSynchronized || visual.strikeTime >= 0 ) {
+                visual.windup = std::max( visual.windup - static_cast<float>( deltaTime / 120 ), 0.0F );
+            }
+            return;
+        }
+
+        if ( visual.windup <= 0 ) {
+            // Several tiles can be in danger, the hero is the most important target.
+            const auto target = std::find( intent.tiles.begin(), intent.tiles.end(), world.hero.pos );
+            const Pos tile = target != intent.tiles.end() ? *target : intent.tiles.front();
+            const float dx = getCenterX( tile ) - visual.toX;
+            const float dy = getCenterY( tile ) - visual.toY;
+            const float length = std::max( std::hypot( dx, dy ), 1.0F );
+            const size_t direction = std::fabs( dy ) > std::fabs( dx ) * 1.2F ? ( dy < 0 ? 0 : 2 ) : 1;
+
+            const CreatureImages & images = getCreatureImages( visual.actor.monsterId );
+            const bool isShooting = !images.shooting[direction].empty() && getRange( intent.tiles.back(), visual.actor.pos ) > 1;
+            const std::vector<int32_t> & frames = isShooting ? images.shooting[direction] : images.melee[direction];
+            visual.windupFrames = frames.empty() ? nullptr : &frames;
+            visual.windupFrame = isShooting ? images.shootingWindup[direction] : images.meleeWindup[direction];
+            visual.strikeX = dx / length;
+            visual.strikeY = dy / length;
+            visual.strikePower = 16;
+        }
+        visual.windup = std::min( visual.windup + static_cast<float>( deltaTime / 230 ), 1.0F );
+    }
+
     void View::Data::startStrike( Visual & visual, const Event & event )
     {
         const float dx = getCenterX( event.to ) - visual.toX;
@@ -3905,6 +3992,15 @@ namespace Dungeon
             visual.strikeContact
                 = std::min( hasShootingFrames ? images.shootingContact[direction] : images.meleeContact[direction], static_cast<int32_t>( frames.size() ) );
         }
+
+        // The attack begins from the pose where the enemy has been waiting.
+        const float readiness = visual.strikeTime < 0 ? visual.windup : 0;
+        if ( readiness <= 0 ) {
+            stopStrike( visual );
+        }
+        visual.strikeSwing = readiness;
+        visual.strikeFirst = readiness > 0.5F && visual.windupFrames == &frames ? visual.windupFrame : 0;
+        visual.windup = 0;
 
         visual.strikeX = dx / length;
         visual.strikeY = dy / length;
@@ -4220,6 +4316,10 @@ namespace Dungeon
     void View::Data::updateVisuals( const double deltaTime )
     {
         const float seconds = static_cast<float>( deltaTime / 1000 );
+        // Nobody looks around in the middle of a fight.
+        const bool isDangerNear = std::any_of( visuals.begin(), visuals.end(), [this]( const Visual & visual ) {
+            return visual.actor.id != heroId && visual.actor.isAwake && visual.deathTime < 0 && World::isHostile( visual.actor ) && isVisible( visual.actor.pos );
+        } );
 
         for ( Visual & visual : visuals ) {
             const CreatureImages & images = getCreatureImages( visual.actor.monsterId );
@@ -4231,6 +4331,7 @@ namespace Dungeon
             moveVisual( visual, deltaTime );
 
             updateStrike( visual, deltaTime );
+            updateWindup( visual, deltaTime );
             if ( visual.spawnTime >= 0 ) {
                 visual.spawnTime += deltaTime;
                 if ( visual.spawnTime > 320 ) {
@@ -4256,7 +4357,8 @@ namespace Dungeon
                     visual.gestureDelay = static_cast<double>( effectRandom.get( 1500, 6000 ) );
                 }
             }
-            else if ( !images.gestures.empty() && !visual.actor.has( Status::FROZEN ) && visual.path.empty() ) {
+            else if ( !images.gestures.empty() && !visual.actor.has( Status::FROZEN ) && visual.path.empty() && visual.restTime > 1400 && visual.windup <= 0
+                      && ( visual.actor.id != heroId || !isDangerNear ) ) {
                 visual.gestureDelay -= deltaTime;
                 if ( visual.gestureDelay <= 0 && ( visual.actor.isAwake || visual.actor.id == heroId ) ) {
                     visual.frames = &images.gestures[static_cast<size_t>( effectRandom.getInt( 0, static_cast<int32_t>( images.gestures.size() ) - 1 ) )];
@@ -4386,6 +4488,8 @@ namespace Dungeon
         else if ( !images.wince.empty() ) {
             visual.deathFrame = images.wince[images.wince.size() / 2];
         }
+
+        stopStrike( visual );
 
         visual.isBlasted = time - blastTime < 260 && std::hypot( visual.x - blastX, visual.y - blastY ) < static_cast<float>( tileSize ) * 3.2F;
         visual.blastX = blastX;
@@ -6490,8 +6594,10 @@ namespace Dungeon
                 const int32_t rayLength = static_cast<int32_t>( radius * ( 1 - progress * progress ) );
                 for ( int32_t i = -rayLength; i <= rayLength; ++i ) {
                     const Color color = std::abs( i ) * 2 < rayLength ? core : slash.color;
-                    drawBlock( x + i, y, 1, 1, color, alpha );
-                    drawBlock( x, y + i, 1, 1, color, alpha );
+                    // Rays are thick in the middle.
+                    const int32_t half = std::abs( i ) * 3 < rayLength ? 1 : 0;
+                    drawBlock( x + i, y - half, 1, half * 2 + 1, color, alpha );
+                    drawBlock( x - half, y + i, half * 2 + 1, 1, color, alpha );
                     if ( std::abs( i ) * 5 < rayLength * 3 ) {
                         drawBlock( x + i, y + i, 1, 1, color, alpha * 3 / 4 );
                         drawBlock( x + i, y - i, 1, 1, color, alpha * 3 / 4 );
@@ -6650,6 +6756,10 @@ namespace Dungeon
         else if ( visual.frames != nullptr && !visual.frames->empty() ) {
             frame = ( *visual.frames )[getFrameIndex( visual )];
         }
+        else if ( visual.windup > 0 && visual.windupFrames != nullptr ) {
+            const size_t index = static_cast<size_t>( std::lround( visual.windup * static_cast<float>( visual.windupFrame ) ) );
+            frame = ( *visual.windupFrames )[std::min( index, visual.windupFrames->size() - 1 )];
+        }
         else if ( images.idle.size() > 1 ) {
             frame = images.idle[static_cast<size_t>( visual.age / 140 ) % images.idle.size()];
         }
@@ -6679,8 +6789,12 @@ namespace Dungeon
             const float speed = visual.actor.isAwake || visual.actor.id == heroId ? 0.0058F : 0.0024F;
             // It starts smoothly after every stop.
             const float power = static_cast<float>( std::min( visual.restTime / 500, 1.0 ) );
-            style.scaleY = 1.0F + power * 0.018F * std::sin( age * speed );
+            style.scaleY = 1.0F + power * 0.022F * std::sin( age * speed );
             style.scaleX = 1.0F - power * 0.010F * std::sin( age * speed );
+            // The weight goes from one leg to another.
+            if ( !images.isWide ) {
+                style.lean += power * 0.014F * std::sin( age * speed * 0.5F + 1.1F );
+            }
         }
 
         if ( !isDead ) {
@@ -6698,7 +6812,7 @@ namespace Dungeon
                 jump += ( 1 - wave ) * 1.2F * visual.motion;
             }
 
-            style.lean = visual.lean;
+            style.lean += visual.lean;
             if ( images.isWide ) {
                 // The front part of an animal goes up at first and lands at first.
                 const float swing = std::sin( tilePart * 2 * static_cast<float>( pi ) ) * 0.075F * visual.motion;
@@ -6744,8 +6858,8 @@ namespace Dungeon
         }
 
         // Trembling before an attack.
-        if ( !isDead && isSynchronized && visual.actor.intent.type == IntentType::ATTACK && World::isHostile( visual.actor ) && visual.actor.id != heroId ) {
-            x += std::sin( static_cast<float>( time ) * 0.045F ) * 0.8F;
+        if ( !isDead && visual.windup > 0 ) {
+            x += std::sin( static_cast<float>( time ) * 0.045F ) * 0.8F * visual.windup;
         }
 
         style.isFlipped = isDead || !visual.isTurnReady ? visual.isLookingLeft : visual.turn < 0;
