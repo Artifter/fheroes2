@@ -2784,6 +2784,10 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const SavedRun * savedRun, cons
     const int32_t goalsWidth = 18 + getTextWidth( goalsText, FontType::smallWhite() );
     const Rect goalsArea{ width - 10 - goalsWidth, 32, goalsWidth, 13 };
 
+    const char * realTimeText = _( "Real time: monsters never wait" );
+    const char * turnsText = _( "Turns: monsters move after you" );
+    const Rect clockArea{ 10, 32, 18 + std::max( getTextWidth( realTimeText, FontType::smallWhite() ), getTextWidth( turnsText, FontType::smallWhite() ) ), 13 };
+
     MenuLoop loop;
     while ( loop.next() ) {
         const size_t previous = selected;
@@ -2795,6 +2799,10 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const SavedRun * savedRun, cons
 
         if ( loop.isPressed( { Key::KEY_ESCAPE } ) ) {
             return {};
+        }
+        if ( loop.isPressed( { Key::KEY_T } ) || loop.isClicked( clockArea ) ) {
+            getRecords().isRealTime = !getRecords().isRealTime;
+            saveRecords();
         }
         if ( loop.isPressed( { Key::KEY_G, Key::KEY_TAB } ) || loop.isClicked( goalsArea ) ) {
             if ( !showGoals() ) {
@@ -2892,6 +2900,9 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const SavedRun * savedRun, cons
         }
 
         settings.draw( canvas, loop );
+        drawKeyName( canvas, "T", clockArea.x + 7, clockArea.y );
+        drawText( canvas, getRecords().isRealTime ? realTimeText : turnsText, loop.isHovered( clockArea ) ? FontType::smallYellow() : FontType::smallWhite(),
+                  clockArea.x + 18, clockArea.y + 2 );
         drawKeyName( canvas, "G", goalsArea.x + 7, goalsArea.y );
         drawText( canvas, goalsText, loop.isHovered( goalsArea ) ? FontType::smallYellow() : FontType::smallWhite(), goalsArea.x + 18, goalsArea.y + 2 );
 

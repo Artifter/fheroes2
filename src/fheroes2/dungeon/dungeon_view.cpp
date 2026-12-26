@@ -1175,6 +1175,8 @@ namespace Dungeon
             float walked{ 0 };
             // Legs are moving. It is only for the hero who moves freely, others have a path.
             bool isStriding{ false };
+            // How long the free hero has been almost standing.
+            double slowTime{ 0 };
             // How long the creature has been standing.
             double restTime{ 10000 };
             // How strong the movement is visible: 0 is standing, 1 is running.
@@ -3546,6 +3548,7 @@ namespace Dungeon
         // Speeds are smaller than this only for a moment before a stop.
         constexpr float walkingSpeed{ 0.11F };
         if ( speed > walkingSpeed ) {
+            visual.slowTime = 0;
             if ( !visual.isStriding ) {
                 visual.isStriding = true;
                 // Every walk begins with another leg.
@@ -3561,10 +3564,14 @@ namespace Dungeon
             // The hero stops with both legs on the floor, wherever it happens.
             const float target = std::round( visual.walked / length ) * length;
             const float step = 0.20F * passed;
+            visual.slowTime += deltaTime;
             if ( std::fabs( target - visual.walked ) <= step ) {
                 visual.walked = target;
-                visual.isStriding = false;
-                land( visual );
+                // The speed is zero for a moment when he turns back. It is not a stop.
+                if ( visual.slowTime > 70 ) {
+                    visual.isStriding = false;
+                    land( visual );
+                }
             }
             else {
                 visual.walked += target > visual.walked ? step : -step;
@@ -7575,9 +7582,11 @@ namespace Dungeon
         const bool isDead = visual.deathTime >= 0;
         const bool isFrozen = visual.actor.has( Status::FROZEN );
 
-        // Which part of the current tile is behind.
-        const float walkedTiles = visual.walked / static_cast<float>( tileSize );
-        const float tilePart = walkedTiles - std::floor( walkedTiles );
+        // One step is one tile while everybody runs. Those who have their own clock are much slower, so they make two steps. Otherwise they would slide.
+        const bool isSlow = turnDuration > 0 && visual.actor.id != heroId;
+        const float walkedSteps = visual.walked / static_cast<float>( tileSize ) * ( isSlow ? 2.0F : 1.0F );
+        // Which part of the current step is behind.
+        const float stepPart = walkedSteps - std::floor( walkedSteps );
 
         // The number of the frame in the walking animation.
         int32_t moveIndex = -1;
@@ -7594,15 +7603,15 @@ namespace Dungeon
                 }
             }
             else if ( isMoving ) {
-                // One step is one tile, so the full cycle takes two tiles. It would be too fast to see anything otherwise.
-                const size_t leg = static_cast<size_t>( std::floor( walkedTiles ) ) % 2;
+                // The full cycle takes two steps.
+                const size_t leg = static_cast<size_t>( std::floor( walkedSteps ) ) % 2;
                 const int32_t from = images.movePoses[leg];
                 const int32_t to = images.movePoses[1 - leg];
                 const int32_t stride = images.moveStrides[leg];
 
-                // Legs are together on the floor and wide apart in the air. The widest pose is the most expressive one, so it is visible longer.
-                const float side = tilePart * 2 - 1;
-                const float part = std::pow( std::fabs( side ), 1.5F );
+                // Legs are together on the floor and wide apart in the air. The widest pose is the most expressive one, so it is visible longer if everything is fast.
+                const float side = stepPart * 2 - 1;
+                const float part = std::pow( std::fabs( side ), isSlow ? 1.0F : 1.5F );
                 const int32_t edge = side < 0 ? from : to;
                 const int32_t length = side < 0 ? ( stride - edge + count ) % count : ( edge - stride + count ) % count;
                 const int32_t shift = static_cast<int32_t>( std::lround( part * static_cast<float>( length ) ) );
@@ -7667,14 +7676,16 @@ namespace Dungeon
 
         if ( !isDead ) {
             // Every step is a short leap. The body is pressed down when it lands and is stretched in the air. It fades out after a stop.
-            const float wave = std::cos( tilePart * 2 * static_cast<float>( pi ) );
+            const float wave = std::cos( stepPart * 2 * static_cast<float>( pi ) );
+            // Slow creatures walk and do not leap.
+            const float power = visual.motion * ( isSlow ? 0.55F : 1.0F );
             const bool isGliding = images.isShapeshifter || visual.actor.isGhost;
             const float weight = std::clamp( static_cast<float>( images.height ) / 60.0F, 0.6F, 2.0F );
 
             if ( !visual.actor.isFlying && !isGliding ) {
-                jump += 4 * tilePart * ( 1 - tilePart ) * ( images.isWide ? 6.0F : 5.5F / weight ) * visual.motion;
-                style.scaleY *= 1.0F - 0.055F * wave * visual.motion;
-                style.scaleX *= 1.0F + 0.035F * wave * visual.motion;
+                jump += 4 * stepPart * ( 1 - stepPart ) * ( images.isWide ? 6.0F : 5.5F / weight ) * power;
+                style.scaleY *= 1.0F - 0.055F * wave * power;
+                style.scaleX *= 1.0F + 0.035F * wave * power;
             }
             else if ( isGliding ) {
                 jump += ( 1 - wave ) * 1.2F * visual.motion;
@@ -7683,13 +7694,13 @@ namespace Dungeon
             style.lean += visual.lean;
             if ( images.isWide ) {
                 // The front part of an animal goes up at first and lands at first.
-                const float swing = std::sin( tilePart * 2 * static_cast<float>( pi ) ) * 0.075F * visual.motion;
+                const float swing = std::sin( stepPart * 2 * static_cast<float>( pi ) ) * 0.075F * power;
                 style.pitch = visual.actor.isFlying ? 0.0F : ( visual.isLookingLeft ? -swing : swing );
             }
             else if ( !visual.actor.isFlying && !isGliding ) {
                 // Moving up and down is not visible from the side, so the body rolls from one leg to another.
                 const float sideways = std::max( 1.0F - std::fabs( visual.lean ) * 16.0F, 0.0F );
-                style.lean += std::sin( walkedTiles * static_cast<float>( pi ) ) * 0.075F * sideways * visual.motion;
+                style.lean += std::sin( walkedSteps * static_cast<float>( pi ) ) * 0.075F * sideways * power;
             }
 
             // Turning around takes a moment.
@@ -8390,15 +8401,18 @@ namespace Dungeon
             return;
         }
 
-        static const std::array<const char *, 17> shape{ "GK....Kg", "GGK..Kgg", "KGGGgggK", ".KGVvgK.", ".KGVvgK.", "..KGgK..", "..KWwK..", "..KWwK..", "..KWwK..",
-                                                         "..KGgK..", "..KWwK..", "..KWwK..", "..KWwK..", "..KWwK..", "..KGgK..", "...Gg...", "...KK..." };
+        // A thick bundle of burning rags on a short stick. The head is much wider than the stick, and nothing shines like metal, otherwise it looks like a sword.
+        static const std::array<const char *, 17> shape{ "...KEKEKE....", "..KEOEOEOEK..", ".KOEOFOFOEOK.", ".KRROEOEORrK.", ".KRrRRrRRrrK.", ".KrRRrRRrRrK.", ".KRRrRRrRrrK.",
+                                                         "..KrRRrRRrK..", "...KVVVvvK...", "....KWWwK....", "....KWwwK....", "....KWWwK....", "....KWWwK....", "....KWwwK....",
+                                                         ".....KWwK....", ".....KWwK....", "......KK....." };
+        constexpr int32_t shapeWidth{ 13 };
         constexpr int32_t shapeHeight{ static_cast<int32_t>( shape.size() ) };
 
         const float now = static_cast<float>( std::fmod( time, 4096000.0 ) );
         const bool isBurning = world.torch > 0;
 
         // The top goes first and the bottom follows it. It also swings a bit on its own.
-        const float lean = std::clamp( flameSpeedX * 1.5F, -0.55F, 0.55F ) + 0.13F * std::sin( now * 0.0021F + 0.7F ) + 0.05F * std::sin( now * 0.0049F );
+        const float lean = 0.16F + std::clamp( flameSpeedX * 1.5F, -0.55F, 0.55F ) + 0.13F * std::sin( now * 0.0021F + 0.7F ) + 0.05F * std::sin( now * 0.0049F );
         const double topX = static_cast<double>( flameX + lean * shapeHeight * 0.5F );
         const double topY = static_cast<double>( flameY - flameZ ) - shapeHeight * 0.5 + 8;
 
@@ -8426,56 +8440,74 @@ namespace Dungeon
 
             // The flame stays behind when the torch flies and becomes longer when it falls.
             const float part = static_cast<float>( std::clamp( world.torch / static_cast<double>( maxTorch ), 0.0, 1.0 ) );
-            const float flameHeight = ( 14 + 15 * part ) * static_cast<float>( 0.4 + 0.6 * flicker ) * std::clamp( 1 + flameSpeedY * 0.8F, 0.8F, 1.25F );
+            const float flameHeight = ( 13 + 10 * part ) * static_cast<float>( 0.4 + 0.6 * flicker ) * std::clamp( 1 + flameSpeedY * 0.8F, 0.8F, 1.25F );
             const float bend = std::clamp( -flameSpeedX * 2.6F, -0.85F, 0.85F );
-            const int32_t half = static_cast<int32_t>( flameHeight * 0.6F );
+            const int32_t half = static_cast<int32_t>( flameHeight * 0.6F ) + 3;
+            // Tongues at both sides grow and fall in turn. One narrow flame would look like a blade.
+            const float leftHeight = flameHeight * ( 0.62F + 0.20F * std::sin( now * 0.0083F ) );
+            const float rightHeight = flameHeight * ( 0.56F + 0.20F * std::sin( now * 0.0071F + 2.4F ) );
             for ( int32_t j = 0; j < static_cast<int32_t>( flameHeight ); ++j ) {
                 const float way = static_cast<float>( j ) / flameHeight;
                 const double shiftX = static_cast<double>( bend * way * std::sqrt( way ) * flameHeight );
                 for ( int32_t i = -half; i <= half; ++i ) {
-                    const float heat = getTorchHeat( static_cast<float>( i ), static_cast<float>( j ) + 0.5F, flameHeight, now, 1.3F );
+                    const float x = static_cast<float>( i );
+                    const float y = static_cast<float>( j ) + 0.5F;
+                    const float heat = std::max( { getTorchHeat( x * 0.70F, y, flameHeight, now, 1.3F ), getTorchHeat( x + 4.5F, y, leftHeight, now, 3.1F ) * 0.84F,
+                                                   getTorchHeat( x - 4.5F, y, rightHeight, now, 5.2F ) * 0.84F } );
                     if ( heat > 0.12F ) {
-                        // The edge of the flame is violet.
-                        const Color color = heat > 0.40F ? getTorchColor( heat )
-                                                         : ( heat > 0.24F ? makeColor( 236, 92, 60 ) : ( way > 0.45F ? makeColor( 166, 66, 236 ) : makeColor( 190, 50, 120 ) ) );
-                        drawBlock( topX + shiftX + i, topY + 1 - j, 1, 1, color );
+                        // The edge of the flame is violet at the bottom only, because the magic comes from the torch.
+                        const Color color
+                            = heat > 0.24F ? getTorchColor( heat ) : ( way < 0.30F ? makeColor( 170, 60, 190 ) : makeColor( 200, 58, 20 ) );
+                        drawBlock( topX + shiftX + i, topY + 3 - j, 1, 1, color );
                     }
                 }
             }
         }
 
         const float pulse = 0.5F + 0.5F * std::sin( now * 0.0052F );
-        const uint32_t gemPower = isBurning ? static_cast<uint32_t>( 40 + 150 * pulse ) : 0U;
+        const uint32_t bandPower = isBurning ? static_cast<uint32_t>( 30 + 130 * pulse ) : 0U;
         for ( int32_t row = 0; row < shapeHeight; ++row ) {
             const double shiftX = static_cast<double>( -lean * static_cast<float>( row ) );
-            for ( int32_t column = 0; column < 8; ++column ) {
+            for ( int32_t column = 0; column < shapeWidth; ++column ) {
+                // Every spark in the rags lives its own life.
+                const float glow = isBurning ? 0.5F + 0.5F * std::sin( now * 0.0067F + static_cast<float>( row * 5 + column * 3 ) ) : 0.0F;
                 Color color = 0;
                 switch ( shape[static_cast<size_t>( row )][column] ) {
                 case 'K':
-                    color = makeColor( 22, 10, 14 );
+                    color = makeColor( 24, 12, 12 );
                     break;
-                case 'G':
-                    color = makeColor( 255, 216, 96 );
+                case 'E':
+                    // Burnt cloth.
+                    color = blend( makeColor( 58, 28, 22 ), makeColor( 236, 84, 20 ), static_cast<uint32_t>( glow * 200 ) );
                     break;
-                case 'g':
-                    color = makeColor( 176, 108, 28 );
+                case 'O':
+                    color = isBurning ? blend( makeColor( 240, 110, 24 ), makeColor( 255, 214, 96 ), static_cast<uint32_t>( glow * 256 ) ) : makeColor( 74, 40, 30 );
+                    break;
+                case 'F':
+                    color = isBurning ? makeColor( 255, 240, 170 ) : makeColor( 90, 52, 38 );
+                    break;
+                case 'R':
+                    color = makeColor( 196, 158, 104 );
+                    break;
+                case 'r':
+                    color = makeColor( 134, 94, 56 );
                     break;
                 case 'V':
-                    color = blend( makeColor( 190, 110, 255 ), makeColor( 255, 236, 255 ), gemPower );
+                    color = blend( makeColor( 150, 82, 210 ), makeColor( 236, 190, 255 ), bandPower );
                     break;
                 case 'v':
-                    color = blend( makeColor( 96, 36, 170 ), makeColor( 210, 130, 255 ), gemPower );
+                    color = blend( makeColor( 88, 38, 140 ), makeColor( 180, 110, 240 ), bandPower );
                     break;
                 case 'W':
-                    color = makeColor( 158, 98, 58 );
+                    color = makeColor( 150, 92, 50 );
                     break;
                 case 'w':
-                    color = makeColor( 92, 50, 34 );
+                    color = makeColor( 96, 54, 32 );
                     break;
                 default:
                     continue;
                 }
-                drawBlock( topX + shiftX + column - 4, topY + row, 1, 1, color );
+                drawBlock( topX + shiftX + column - shapeWidth / 2, topY + row, 1, 1, color );
             }
         }
         if ( isBurning ) {

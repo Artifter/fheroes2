@@ -1664,6 +1664,11 @@ void LocalEvent::onRenderDeviceResetEvent()
 
 void LocalEvent::onKeyboardEvent( const fheroes2::Key key, const int32_t keyModifier, const KeyboardEventState keyState )
 {
+    if ( keyState == KeyboardEventState::KEY_DOWN ) {
+        // Only an active window gets keys. Some systems do not always tell that it became active again.
+        _isWindowInactive = false;
+    }
+
     _isKeyPressRepeated = ( keyState == KeyboardEventState::KEY_REPEAT );
 
     if ( keyState == KeyboardEventState::KEY_DOWN || keyState == KeyboardEventState::KEY_REPEAT ) {

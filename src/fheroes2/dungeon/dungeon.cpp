@@ -449,10 +449,11 @@ namespace
         }
 
         // Places that hurt or cost something. The hero does not go there just because the player is still holding a key.
+        // Spikes and fire do not stop the hero: it is the player who must watch his step.
         bool _isDangerous( const Pos & tile ) const
         {
             const Cell & cell = _world.floor.at( tile );
-            if ( cell.type == TileType::CHASM || cell.type == TileType::SPIKES || cell.fire > 0 ) {
+            if ( cell.type == TileType::CHASM ) {
                 return true;
             }
 
