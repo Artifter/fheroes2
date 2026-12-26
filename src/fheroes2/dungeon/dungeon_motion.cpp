@@ -45,7 +45,7 @@ namespace
     // The hero in the middle of a tile reaches everybody around him at once.
     constexpr float creatureReserve{ 7 };
     // Pixels per millisecond.
-    constexpr float creaturePushSpeed{ 0.09F };
+    constexpr float softPushSpeed{ 0.09F };
     constexpr float bounceSpeed{ 0.13F };
     // It is faster than any walk. A wall can also appear next to the body, for example when bars close, so it must not be too fast.
     constexpr float wallPushSpeed{ 0.45F };
@@ -234,7 +234,7 @@ namespace Dungeon
                 }
 
                 // Those who are already there are pushed back slowly.
-                const float allowed = barrier == Barrier::CREATURE ? std::max( depthBefore - creaturePushSpeed * time, 0.0F ) : depthBefore;
+                const float allowed = std::max( depthBefore - softPushSpeed * time, 0.0F );
                 position = border + std::min( depth, allowed ) * sign;
                 if ( speed * sign > 0 ) {
                     speed = 0;
