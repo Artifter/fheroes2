@@ -35,7 +35,7 @@ namespace fheroes2
 namespace Dungeon
 {
     // Time of one step in milliseconds. While the player holds a key a new step starts exactly when the previous one ends, so the movement never stops.
-    inline constexpr double stepDuration{ 130 };
+    inline constexpr double stepDuration{ 150 };
 
     // Draws the floor, creatures, light and all effects. It never changes the world.
     //
@@ -63,6 +63,10 @@ namespace Dungeon
         // Starts all remaining events at once. It is called when the player is faster than the animation. Nothing jumps: creatures continue to move from the place
         // where they are visible now.
         void skip();
+
+        // The player holds a key, so the hero makes one more step after this time in milliseconds. His speed is chosen in such a way that he does not stop between
+        // steps. A negative value means that the hero stops after the current step.
+        void setNextStepTime( const double time );
 
         // Draws the whole screen in its real resolution. The output is a single layer image. The time is in milliseconds since the last call.
         void draw( fheroes2::Image & output, const int32_t scale, const double deltaTime );

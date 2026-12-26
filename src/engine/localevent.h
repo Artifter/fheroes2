@@ -31,6 +31,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "math_base.h"
 #include "timing.h"
@@ -317,6 +318,18 @@ public:
         return _actionStates & KEY_PRESSED;
     }
 
+    // Returns true if the key was not pressed again: the operating system repeats this event many times while the key is being held.
+    bool isKeyPressRepeated() const
+    {
+        return _isKeyPressRepeated;
+    }
+
+    // All keys that are being held at the moment, in the order in which they were pressed.
+    const std::vector<fheroes2::Key> & getHeldKeys() const
+    {
+        return _heldKeys;
+    }
+
     bool isKeyPressed( const fheroes2::Key key ) const
     {
         return key == _currentKeyboardValue && ( _actionStates & KEY_PRESSED );
@@ -387,6 +400,7 @@ private:
     {
         KEY_UNKNOWN,
         KEY_DOWN,
+        KEY_REPEAT,
         KEY_UP
     };
 
@@ -482,6 +496,8 @@ private:
 
     uint32_t _actionStates{ NO_EVENT };
     fheroes2::Key _currentKeyboardValue{ fheroes2::Key::NONE };
+    std::vector<fheroes2::Key> _heldKeys;
+    bool _isKeyPressRepeated{ false };
     MouseButtonType _currentMouseButton{ MouseButtonType::MOUSE_BUTTON_UNKNOWN };
 
     fheroes2::Point _mousePressLeftPos;

@@ -1445,6 +1445,9 @@ namespace Dungeon
         size_t queuePosition{ 0 };
         double stepTime{ 0 };
         double timeScale{ 1 };
+
+        // See View::setNextStepTime().
+        double nextStepTime{ -1 };
         // Events of the current step which happen after the weapon or the projectile reaches its target.
         std::vector<Event> delayedEvents;
         double delayedTime{ 0 };
@@ -2828,6 +2831,13 @@ namespace Dungeon
                 float target = usualSpeed * std::clamp( 1.0F + ( wayLeft - brakeDistance - static_cast<float>( tileSize ) ) / 70.0F, 0.97F, 3.5F );
                 if ( wayLeft < brakeDistance ) {
                     target = usualSpeed * std::max( wayLeft / brakeDistance, 0.16F );
+                }
+
+                if ( nextStepTime >= 0 && visual.actor.id == heroId && wayLeft < static_cast<float>( tileSize ) ) {
+                    // The next step is already known. The hero must still be on his way at that moment, otherwise he would stop on every tile.
+                    constexpr float reserve{ 25 };
+                    const double timeToStep = std::max( nextStepTime - ( deltaTime - timeLeft - 2.0 ), 0.0 );
+                    target = std::min( usualSpeed * 0.97F, std::max( wayLeft / ( static_cast<float>( timeToStep ) + reserve ), usualSpeed * 0.3F ) );
                 }
 
                 // The first moment of the step is a bit slower.
@@ -5254,6 +5264,11 @@ namespace Dungeon
     void View::skip()
     {
         _data->playEverything();
+    }
+
+    void View::setNextStepTime( const double time )
+    {
+        _data->nextStepTime = time;
     }
 
     void View::draw( fheroes2::Image & output, const int32_t scale, const double deltaTime )

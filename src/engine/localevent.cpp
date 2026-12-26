@@ -23,6 +23,7 @@
 
 #include "localevent.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdlib>
@@ -939,7 +940,7 @@ namespace EventProcessing
             LocalEvent::KeyboardEventState state = LocalEvent::KeyboardEventState::KEY_UNKNOWN;
             switch ( event.type ) {
             case SDL_KEYDOWN:
-                state = LocalEvent::KeyboardEventState::KEY_DOWN;
+                state = ( event.repeat != 0 ) ? LocalEvent::KeyboardEventState::KEY_REPEAT : LocalEvent::KeyboardEventState::KEY_DOWN;
                 break;
             case SDL_KEYUP:
                 state = LocalEvent::KeyboardEventState::KEY_UP;
@@ -1501,6 +1502,8 @@ void LocalEvent::onControllerAxisEvent( const ControllerAxisType axisType, const
 
 void LocalEvent::onControllerButtonEvent( const bool isPressed, const ControllerButtonType buttonType )
 {
+    _isKeyPressRepeated = false;
+
     if ( isPressed ) {
         setStates( KEY_PRESSED );
     }
@@ -1618,6 +1621,8 @@ void LocalEvent::ProcessControllerAxisMotion()
 
     // map scroll with right stick
     if ( _controllerRightXAxis != 0 || _controllerRightYAxis != 0 ) {
+        // This is done for every frame while the stick is being held.
+        _isKeyPressRepeated = _controllerScrollActive;
         _controllerScrollActive = true;
         setStates( KEY_PRESSED );
 
@@ -1657,9 +1662,15 @@ void LocalEvent::onRenderDeviceResetEvent()
 
 void LocalEvent::onKeyboardEvent( const fheroes2::Key key, const int32_t keyModifier, const KeyboardEventState keyState )
 {
-    if ( keyState == KeyboardEventState::KEY_DOWN ) {
+    _isKeyPressRepeated = ( keyState == KeyboardEventState::KEY_REPEAT );
+
+    if ( keyState == KeyboardEventState::KEY_DOWN || keyState == KeyboardEventState::KEY_REPEAT ) {
         setStates( KEY_PRESSED );
         setStates( KEY_HOLD );
+
+        if ( std::find( _heldKeys.begin(), _heldKeys.end(), key ) == _heldKeys.end() ) {
+            _heldKeys.push_back( key );
+        }
 
         if ( _globalKeyDownEventHook ) {
             _globalKeyDownEventHook( key, keyModifier );
@@ -1668,6 +1679,8 @@ void LocalEvent::onKeyboardEvent( const fheroes2::Key key, const int32_t keyModi
     else if ( keyState == KeyboardEventState::KEY_UP ) {
         resetStates( KEY_PRESSED );
         resetStates( KEY_HOLD );
+
+        _heldKeys.erase( std::remove( _heldKeys.begin(), _heldKeys.end(), key ), _heldKeys.end() );
     }
 
     _currentKeyboardValue = key;
