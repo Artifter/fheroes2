@@ -30,6 +30,7 @@
 #include "dungeon_heroes.h"
 #include "dungeon_items.h"
 #include "dungeon_map.h"
+#include "dungeon_map_rooms.h"
 #include "translations.h"
 
 namespace
@@ -170,6 +171,16 @@ namespace Dungeon
         addEvent( std::move( event ) );
     }
 
+    void World::addBanner( const std::string & title, const std::string & text, const bool isRed )
+    {
+        Event event;
+        event.type = EventType::BANNER;
+        event.to = hero.pos;
+        event.text = title + "\n" + text;
+        event.flag = isRed;
+        addEvent( std::move( event ) );
+    }
+
     // ------------------------------------------------------------------------------------------------------------------------------ Information
 
     int32_t World::getLightRadius() const
@@ -240,6 +251,7 @@ namespace Dungeon
         switch ( type ) {
         case TileType::NOTHING:
         case TileType::CLOSED_BARS:
+        case TileType::OBJECT:
             return false;
         case TileType::WALL:
         case TileType::CRACKED_WALL:
@@ -625,6 +637,12 @@ namespace Dungeon
             return damage.amount;
         }
 
+        damage.amount = absorbDamage( *this, target, damage );
+        if ( damage.amount <= 0 ) {
+            target.isAwake = true;
+            return 0;
+        }
+
         if ( target.has( Status::MARK ) ) {
             ++damage.amount;
         }
@@ -803,13 +821,25 @@ namespace Dungeon
                 addPickup( { PickupType::HEART, actor.pos, 5, 0, 0, 0, 0 } );
                 addPickup( { PickupType::OIL, actor.pos, 60, 0, 0, 0, 0 } );
             }
-            else if ( chance( actor.isElite ? 40 : 6 ) ) {
+            else if ( actor.isElite ) {
+                // There is always a reward.
+                if ( chance( 12 ) ) {
+                    addPickup( { PickupType::CHEST, actor.pos, 1, 0, 0, 0, 0 } );
+                }
+                else if ( chance( 50 ) ) {
+                    addPickup( { PickupType::HEART, actor.pos, 3, 0, 0, 0, 0 } );
+                }
+                else {
+                    addPickup( { PickupType::CONSUMABLE, actor.pos, random( 0, static_cast<int32_t>( Consumable::COUNT ) - 1 ), 0, 0, 0, 0 } );
+                }
+            }
+            else if ( chance( 6 ) ) {
                 addPickup( { PickupType::HEART, actor.pos, 2, 0, 0, 0, 0 } );
             }
             else if ( chance( 5 ) ) {
                 addPickup( { PickupType::OIL, actor.pos, 25, 0, 0, 0, 0 } );
             }
-            else if ( chance( actor.isElite ? 40 : 3 ) ) {
+            else if ( chance( 3 ) ) {
                 addPickup( { PickupType::CONSUMABLE, actor.pos, random( 0, static_cast<int32_t>( Consumable::COUNT ) - 1 ), 0, 0, 0, 0 } );
             }
 
@@ -877,6 +907,10 @@ namespace Dungeon
 
         for ( const Pos & pos : walls ) {
             _breakWall( pos );
+        }
+
+        for ( const Pos & pos : tiles ) {
+            igniteKeg( *this, pos, 2 );
         }
 
         // Killed enemies stay in the list until the end of the turn, so the pointers are always valid.
@@ -979,6 +1013,12 @@ namespace Dungeon
             if ( isSolid( type ) || ( type == TileType::STAIRS && !isHero ) ) {
                 isWallHit = true;
                 _breakWall( next );
+                break;
+            }
+
+            if ( type == TileType::OBJECT ) {
+                isWallHit = true;
+                igniteKeg( *this, next, 2 );
                 break;
             }
 
@@ -1092,7 +1132,7 @@ namespace Dungeon
         moveActor( actor, to, 3 );
     }
 
-    void World::spawnEnemy( const int32_t kind, const Pos & pos, const bool isAlly /* = false */ )
+    void World::spawnEnemy( const int32_t kind, const Pos & pos, const bool isAlly /* = false */, const int32_t health /* = 0 */ )
     {
         if ( enemies.size() + _newEnemies.size() > 80 ) {
             return;
@@ -1101,6 +1141,10 @@ namespace Dungeon
         Actor actor = makeEnemy( kind, depth );
         actor.isAlly = isAlly;
         actor.isAwake = true;
+        if ( health > 0 ) {
+            actor.hp = health;
+            actor.maxHp = health;
+        }
 
         // The closest free tile.
         for ( int32_t range = 0; range <= 3; ++range ) {
@@ -1131,6 +1175,21 @@ namespace Dungeon
                 return;
             }
         }
+    }
+
+    void World::addEnemy( Actor actor )
+    {
+        actor.id = ++_lastActorId;
+
+        Event event;
+        event.type = EventType::SPAWN;
+        event.actorId = actor.id;
+        event.monsterId = actor.monsterId;
+        event.to = actor.pos;
+        event.flag = actor.isAlly;
+        addEvent( std::move( event ) );
+
+        _newEnemies.emplace_back( std::move( actor ) );
     }
 
     // ------------------------------------------------------------------------------------------------------------------------------ Property
@@ -1247,7 +1306,7 @@ namespace Dungeon
         }
 
         stats.maxHp = std::max( 1, stats.maxHp - sacrificedHealth );
-        stats.damage = std::max( 1, stats.damage );
+        stats.damage = std::max( 1, stats.damage + bonusDamage );
         stats.reach = std::max( 1, stats.reach );
         stats.torchTurns = std::max( 1, stats.torchTurns );
         stats.abilityCooldown = std::max( 2, stats.abilityCooldown );
@@ -1269,9 +1328,15 @@ namespace Dungeon
         assert( it != floor.pickups.end() );
 
         const bool isGood = it->value == 1;
+        const bool isCursed = it->value == 2;
         floor.pickups.erase( it );
 
         addGold( random( 8, 14 ) + depth * 2, pos );
+
+        if ( isCursed ) {
+            wakeEverybody( *this, pos );
+            return;
+        }
 
         if ( isGood || chance( 10 + stats.luck ) ) {
             const int32_t itemId = getRandomItem( *this, isGood && chance( 25 + stats.luck ) ? Rarity::RARE : Rarity::COMMON );
@@ -1354,6 +1419,7 @@ namespace Dungeon
 
         if ( pickup.type == PickupType::ARTIFACT ) {
             addItem( pickup.itemId );
+            startDuel( *this );
             return;
         }
 
@@ -1405,6 +1471,13 @@ namespace Dungeon
             const ItemInfo & item = getItem( items[i].itemId );
             if ( item.onAttack != nullptr ) {
                 item.onAttack( *this, items[i], attack );
+            }
+        }
+
+        for ( size_t i = 0; i < items.size(); ++i ) {
+            const ItemInfo & item = getItem( items[i].itemId );
+            if ( item.onAttackReady != nullptr ) {
+                item.onAttackReady( *this, items[i], attack );
             }
         }
 
@@ -1643,6 +1716,16 @@ namespace Dungeon
         Actor * ally = getActorAt( target );
         Cell & cell = floor.at( target );
 
+        if ( ally != nullptr && ( isHostile( *ally ) || !isPassable( target, hero ) ) ) {
+            // A ghost inside of a wall cannot be reached.
+            return false;
+        }
+
+        const auto isInRoom = [this]( const RoomType type ) {
+            const int16_t roomId = floor.at( hero.pos ).room;
+            return roomId >= 0 && floor.rooms[static_cast<size_t>( roomId )].type == type;
+        };
+
         if ( ally != nullptr ) {
             // Friends give way.
             const Pos from = hero.pos;
@@ -1676,7 +1759,17 @@ namespace Dungeon
             addEvent( std::move( event ) );
             return true;
         }
+        else if ( cell.type == TileType::CRACKED_WALL && isInRoom( RoomType::SECRET ) ) {
+            // Shadow steps and jumps can bring the hero into a closed room, but he always gets out of it.
+            _breakWall( target );
+            return true;
+        }
         else if ( cell.type == TileType::LOCKED_DOOR ) {
+            if ( isInRoom( RoomType::VAULT ) ) {
+                // The bolt is on this side.
+                ++keys;
+            }
+
             if ( keys <= 0 ) {
                 addMessage( _( "You need a key." ) );
                 return false;
@@ -1695,6 +1788,9 @@ namespace Dungeon
         else if ( cell.type == TileType::CRACKED_WALL ) {
             addMessage( _( "This wall is cracked. A bomb could break it." ) );
             return false;
+        }
+        else if ( cell.type == TileType::OBJECT ) {
+            return useFixture( *this, target );
         }
         else if ( cell.type == TileType::CHASM && !hero.isFlying ) {
             const bool isBossAlive = std::any_of( enemies.begin(), enemies.end(), []( const Actor & actor ) { return actor.isBoss && actor.isAlive(); } );
@@ -1998,6 +2094,10 @@ namespace Dungeon
 
         const Cell & cell = floor.at( actor.pos );
 
+        if ( cell.type == TileType::CRUMBLING ) {
+            floor.at( actor.pos ).variant = 1;
+        }
+
         if ( areSpikesUp( actor.pos ) ) {
             Damage damage;
             damage.amount = depth <= 4 ? 1 : 2;
@@ -2023,6 +2123,8 @@ namespace Dungeon
                 }
             }
         }
+
+        updateHazards( *this );
     }
 
     void World::_updateBombs()
@@ -2064,7 +2166,7 @@ namespace Dungeon
 
             enemy.id = ++_lastActorId;
 
-            if ( !enemy.isBoss && !enemy.isAlly && depth > 1 && chance( 5 + depth ) ) {
+            if ( !enemy.isBoss && !enemy.isAlly && depth > 1 && chance( 6 + depth * 2 ) ) {
                 makeElite( enemy );
             }
 
@@ -2081,7 +2183,7 @@ namespace Dungeon
         }
     }
 
-    void World::_setDoors( const Room & room, const bool areClosed )
+    void World::setDoors( const Room & room, const bool areClosed )
     {
         Event event;
         event.type = EventType::DOORS;
@@ -2123,6 +2225,16 @@ namespace Dungeon
 
     void World::_updateRooms()
     {
+        for ( Room & room : floor.rooms ) {
+            const bool isLocked
+                = std::any_of( room.doors.begin(), room.doors.end(), [this]( const Pos & pos ) { return floor.at( pos ).type == TileType::CLOSED_BARS; } );
+            if ( isLocked && !room.isCleared && !room.contains( hero.pos ) ) {
+                // The hero has slipped out somehow. The way must not stay closed forever.
+                setDoors( room, false );
+                room.isEntered = false;
+            }
+        }
+
         const int16_t roomId = floor.at( hero.pos ).room;
         if ( roomId < 0 || roomId >= static_cast<int16_t>( floor.rooms.size() ) || floor.at( hero.pos ).type == TileType::DOORWAY ) {
             return;
@@ -2133,13 +2245,14 @@ namespace Dungeon
             return;
         }
 
-        const bool isLocking = room.type == RoomType::ARENA || room.type == RoomType::BOSS;
+        const bool isLocking = room.type == RoomType::ARENA || room.type == RoomType::BOSS || room.type == RoomType::DUEL;
 
         if ( !room.isEntered ) {
             room.isEntered = true;
+            announceRoom( *this, room );
 
             if ( isLocking && !room.isCleared ) {
-                _setDoors( room, true );
+                setDoors( room, true );
 
                 for ( Actor & enemy : enemies ) {
                     if ( room.contains( enemy.pos ) ) {
@@ -2184,7 +2297,7 @@ namespace Dungeon
         nextStep();
 
         if ( isLocking ) {
-            _setDoors( room, false );
+            setDoors( room, false );
         }
 
         const Pos center{ room.x + room.width / 2, room.y + room.height / 2 };

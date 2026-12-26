@@ -21,6 +21,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "dungeon_world.h"
@@ -64,12 +65,22 @@ namespace Dungeon
     // Creates an enemy which is ready to be placed. Deeper floors make enemies stronger.
     Actor makeEnemy( const int32_t kind, const int32_t depth );
 
-    // Turns a new enemy into a stronger one with an additional twist. It is never used for bosses.
+    // Called before an enemy is hurt. Returns the rest of the damage: some enemies can block it. 0 means that nothing happens.
+    int32_t absorbDamage( World & world, Actor & target, const Damage & damage );
+
+    // Turns a new enemy into a stronger one with one of the traits. It is never used for bosses.
     void makeElite( Actor & actor );
+    // Both texts are not translated yet and empty if there is no trait.
+    const char * getTraitName( const Trait trait );
+    const char * getTraitDescription( const Trait trait );
+    // The translated name together with the trait.
+    std::string getActorName( const Actor & actor );
 
     // Returns kinds of enemies with the total cost close to the budget.
     std::vector<int32_t> getRandomGroup( World & world, const int32_t budget );
 
     // Returns -1 if there is no boss on this floor.
     int32_t getBossKind( const int32_t depth );
+    // There are several possible bosses for every such floor.
+    int32_t getRandomBossKind( World & world );
 }

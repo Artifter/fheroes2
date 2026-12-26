@@ -100,7 +100,11 @@ namespace Dungeon
         // down every turn and are opposite to each other.
         SPIKES,
         // Puts out fire, conducts lightning.
-        WATER
+        WATER,
+        // Turns into a chasm when somebody leaves it. 'variant' is 1 if somebody stands on it.
+        CRUMBLING,
+        // Something stands on the floor and nobody can walk through it, see Fixture.
+        OBJECT
     };
 
     enum class WallTorch : uint8_t
@@ -147,7 +151,16 @@ namespace Dungeon
         ALTAR,
         SECRET,
         STAIRS,
-        BOSS
+        BOSS,
+
+        // Special rooms, see dungeon_map_rooms.h. Every one of them appears not more than once per run.
+        GAMBLING,
+        CURSE,
+        PRISON,
+        DUEL,
+        CRUMBLING,
+        LIBRARY,
+        FORGE
     };
 
     struct Room
@@ -191,7 +204,7 @@ namespace Dungeon
     {
         PickupType type{ PickupType::GOLD };
         Pos pos;
-        // Amount of gold, health, oil or the kind of a consumable. For chests 1 means that there is an artifact inside.
+        // Amount of gold, health, oil or the kind of a consumable. For chests 1 means that there is an artifact inside, 2 is the same but the chest is cursed.
         int32_t value{ 0 };
         // ID of an item, see dungeon_items.h.
         int32_t itemId{ 0 };
@@ -200,6 +213,41 @@ namespace Dungeon
         int32_t healthPrice{ 0 };
         // All other pickups with the same group disappear when one of them is taken. 0 means no group.
         int32_t group{ 0 };
+    };
+
+    enum class FixtureType : uint8_t
+    {
+        // Eats gold and sometimes gives something back. 'value' is the number of games.
+        IDOL,
+        // A prisoner is inside, 'value' is the kind of the creature. It needs a key and fights for the hero then.
+        CAGE,
+        // It is a champion which comes to life when somebody takes the artifact, 'value' is the kind of the creature.
+        STATUE,
+        // 'value' is Scroll. Only one of them can be read.
+        SCROLL,
+        // Turns two common artifacts into a rare one.
+        FORGE,
+        // Explodes soon after the hero walks into it or after an explosion near it.
+        POWDER_KEG
+    };
+
+    enum class Scroll : uint8_t
+    {
+        SIGHT,
+        SHIELD,
+        BLOOD,
+
+        COUNT
+    };
+
+    // The hero uses it by walking into it.
+    struct Fixture
+    {
+        FixtureType type{ FixtureType::POWDER_KEG };
+        Pos pos;
+        int32_t value{ 0 };
+        // The hero has to walk into some things twice.
+        bool isAsked{ false };
     };
 
     enum class Theme : uint8_t
@@ -217,6 +265,8 @@ namespace Dungeon
         std::vector<Cell> cells;
         std::vector<Room> rooms;
         std::vector<Pickup> pickups;
+        // They always stand on tiles of the type OBJECT.
+        std::vector<Fixture> fixtures;
         Pos start;
         Pos stairs;
 
@@ -272,6 +322,24 @@ namespace Dungeon
         int32_t damage{ 0 };
     };
 
+    // What makes an elite enemy special.
+    enum class Trait : uint8_t
+    {
+        NONE,
+        // Leaves a bomb when it dies.
+        EXPLOSIVE,
+        // Two smaller ones appear when it dies.
+        SPLITTING,
+        // Gives shields to its friends.
+        GUARDIAN,
+        // Leaves fire behind.
+        FIERY,
+        // Does not rest and makes two steps at once.
+        SWIFT,
+        // Teleports after every wound.
+        BLINKING
+    };
+
     struct Actor
     {
         // Unique for the whole run. The hero always has 'heroId'.
@@ -303,6 +371,12 @@ namespace Dungeon
         bool isFireproof{ false };
         // Fights for the hero permanently.
         bool isAlly{ false };
+
+        Trait trait{ Trait::NONE };
+        // The player has already seen the name of the trait.
+        bool isIntroduced{ false };
+        // The number of blows which will be stopped by a shield.
+        int32_t guard{ 0 };
 
         Intent intent;
 
@@ -461,6 +535,7 @@ namespace Dungeon
         int32_t turns{ 2 };
         int32_t radius{ 1 };
         int32_t damage{ 4 };
+        bool isKeg{ false };
     };
 
     struct RunStats
@@ -520,6 +595,8 @@ namespace Dungeon
         // The torch went out or was lit again (flag is true if it is burning).
         TORCH,
         BOSS_APPEARED,
+        // Something important: a big line and a small one, they are separated by a line break. It is red if 'flag' is true.
+        BANNER,
         SHAKE,
         NEW_FLOOR,
         HERO_DIED,
@@ -564,7 +641,9 @@ namespace Dungeon
         // The unique ability of the hero (Space).
         ABILITY,
         // Uses the consumable with the index 'value'.
-        USE
+        USE,
+
+        COUNT
     };
 
     struct Action
@@ -621,6 +700,10 @@ namespace Dungeon
         int32_t shield{ 0 };
         // Maximum health that was paid for power.
         int32_t sacrificedHealth{ 0 };
+        // Damage that does not come from artifacts.
+        int32_t bonusDamage{ 0 };
+        // Special rooms which were already in this run: one bit for every RoomType.
+        uint32_t usedRooms{ 0 };
 
         // Kills in a row and the number of turns until this row ends. Combos give more gold, and from 5 kills more damage as well.
         int32_t combo{ 0 };
@@ -691,8 +774,12 @@ namespace Dungeon
         void teleport( Actor & actor, const Pos & to );
 
         // Returns nullptr if there is no place around. IMPORTANT: this call can invalidate references to enemies, except for calls from Enemy::act: new enemies
-        // are added at the end of the turn.
-        void spawnEnemy( const int32_t kind, const Pos & pos, const bool isAlly = false );
+        // are added at the end of the turn. The usual health is used if 'health' is 0.
+        void spawnEnemy( const int32_t kind, const Pos & pos, const bool isAlly = false, const int32_t health = 0 );
+        // The same but for a prepared creature, which appears exactly at its position.
+        void addEnemy( Actor actor );
+        // Opens or closes all doors of the room with bars.
+        void setDoors( const Room & room, const bool areClosed );
         void addPickup( Pickup pickup );
         void addGold( const int32_t amount, const Pos & pos );
         void addItem( const int32_t itemId );
@@ -709,6 +796,7 @@ namespace Dungeon
         void addEvent( Event event );
         void addMessage( std::string text );
         void addFloatingText( const Pos & pos, std::string text );
+        void addBanner( const std::string & title, const std::string & text, const bool isRed );
         // Next events will happen after the current ones.
         void nextStep()
         {
@@ -733,7 +821,6 @@ namespace Dungeon
     private:
         void _enterFloor( const int32_t newDepth );
         void _registerEnemies( const bool isNewFloor );
-        void _setDoors( const Room & room, const bool areClosed );
         void _breakWall( const Pos & pos );
         bool _performHeroAction( const Action & action );
         bool _moveHero( const Pos & direction );

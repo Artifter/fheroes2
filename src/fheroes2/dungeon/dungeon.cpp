@@ -302,7 +302,7 @@ namespace
             const Pos target = _world.hero.pos + action->direction;
             const Cell & cell = _world.floor.at( target );
             if ( _world.isOpaque( target ) || cell.type == TileType::CHASM || cell.type == TileType::SPIKES || cell.type == TileType::CLOSED_BARS
-                 || cell.type == TileType::LOCKED_DOOR || cell.fire > 0 || _world.getActorAt( target ) != nullptr ) {
+                 || cell.type == TileType::LOCKED_DOOR || cell.type == TileType::OBJECT || cell.fire > 0 || _world.getActorAt( target ) != nullptr ) {
                 return false;
             }
 
@@ -321,7 +321,8 @@ namespace
             }
 
             return std::none_of( _world.floor.pickups.begin(), _world.floor.pickups.end(), [&target]( const Pickup & pickup ) {
-                return pickup.pos == target && ( pickup.goldPrice > 0 || pickup.healthPrice > 0 || pickup.group != 0 );
+                return pickup.pos == target
+                       && ( pickup.goldPrice > 0 || pickup.healthPrice > 0 || pickup.group != 0 || ( pickup.type == PickupType::CHEST && pickup.value == 2 ) );
             } );
         }
 

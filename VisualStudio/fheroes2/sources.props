@@ -36,11 +36,13 @@
     <ClCompile Include="src\fheroes2\audio\audio_manager.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_canvas.cpp" />
+    <ClCompile Include="src\fheroes2\dungeon\dungeon_effects.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_enemies.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_feats.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_heroes.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_items.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_map.cpp" />
+    <ClCompile Include="src\fheroes2\dungeon\dungeon_map_rooms.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_menu.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_records.cpp" />
     <ClCompile Include="src\fheroes2\dungeon\dungeon_save.cpp" />
@@ -103,11 +105,13 @@
     <ClInclude Include="src\fheroes2\audio\audio_manager.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_canvas.h" />
+    <ClInclude Include="src\fheroes2\dungeon\dungeon_effects.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_enemies.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_feats.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_heroes.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_items.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_map.h" />
+    <ClInclude Include="src\fheroes2\dungeon\dungeon_map_rooms.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_menu.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_records.h" />
     <ClInclude Include="src\fheroes2\dungeon\dungeon_save.h" />

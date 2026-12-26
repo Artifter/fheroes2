@@ -83,6 +83,8 @@ namespace
             add( actor.isAwake );
             add( actor.isElite );
             add( actor.isAlly );
+            add( actor.trait );
+            add( actor.guard );
             add( actor.timer );
             add( actor.phase );
             add( actor.memory );
@@ -182,12 +184,13 @@ namespace
     {
         const uint8_t packed = reader.read8();
         const size_t directionIndex = reader.read8();
+        const uint8_t type = packed & 15;
         const int32_t value = packed >> 4;
-        if ( directionIndex > directions8.size() || value >= static_cast<int32_t>( Consumable::COUNT ) ) {
+        if ( type >= static_cast<uint8_t>( ActionType::COUNT ) || directionIndex > directions8.size() || value >= static_cast<int32_t>( Consumable::COUNT ) ) {
             return {};
         }
 
-        return Action{ static_cast<ActionType>( packed & 15 ), directionIndex == 0 ? Pos{} : directions8[directionIndex - 1], value };
+        return Action{ static_cast<ActionType>( type ), directionIndex == 0 ? Pos{} : directions8[directionIndex - 1], value };
     }
 
     void writeData( std::ofstream & file, const std::vector<uint8_t> & data )
@@ -212,6 +215,7 @@ uint32_t Dungeon::getChecksum( World & world )
 
     checksum.add( world.depth );
     checksum.add( world.state );
+    checksum.add( world.usedRooms );
     checksum.add( world.hero );
 
     for ( const Actor & enemy : world.enemies ) {
@@ -227,7 +231,8 @@ uint32_t Dungeon::getChecksum( World & world )
         checksum.add( value );
     }
 
-    for ( const int32_t value : { world.gold, world.keys, world.torch, world.abilityCooldown, world.shield, world.sacrificedHealth, world.combo, world.comboTurns } ) {
+    for ( const int32_t value :
+          { world.gold, world.keys, world.torch, world.abilityCooldown, world.shield, world.sacrificedHealth, world.bonusDamage, world.combo, world.comboTurns } ) {
         checksum.add( value );
     }
 
@@ -238,6 +243,13 @@ uint32_t Dungeon::getChecksum( World & world )
     for ( const Bomb & bomb : world.bombs ) {
         checksum.add( bomb.pos );
         checksum.add( bomb.turns );
+    }
+
+    for ( const Fixture & fixture : world.floor.fixtures ) {
+        checksum.add( fixture.type );
+        checksum.add( fixture.pos );
+        checksum.add( fixture.value );
+        checksum.add( fixture.isAsked );
     }
 
     for ( const Pickup & pickup : world.floor.pickups ) {
