@@ -1307,6 +1307,7 @@ namespace
         }
 
         void _makeTiles( const Layout & layout );
+        void _pourWater();
         void _placeEnemies();
         void _placeGoods();
         void _fillSpecialRooms();
@@ -1325,6 +1326,16 @@ namespace
         _floor.width = mapWidth;
         _floor.height = mapHeight;
         _floor.theme = getTheme( _world.depth );
+        _floor.enemyTheme = _floor.theme;
+        if ( _world.depth == _world.eventDepth ) {
+            _floor.event = static_cast<FloorEvent>( _world.random( 1, static_cast<int32_t>( FloorEvent::COUNT ) - 1 ) );
+        }
+        if ( _floor.event == FloorEvent::FLOOD ) {
+            _floor.eventTurns = 15;
+        }
+        else if ( _floor.event == FloorEvent::GOLD_RUSH ) {
+            _floor.eventTurns = 160;
+        }
         _floor.cells.resize( static_cast<size_t>( mapWidth * mapHeight ) );
         _floor.stairs = { -1, -1 };
 
@@ -1463,7 +1474,44 @@ namespace
             }
         }
 
+        if ( _floor.event == FloorEvent::FLOOD ) {
+            _pourWater();
+        }
+
         _world.hero.pos = _floor.start;
+    }
+
+    void Filler::_pourWater()
+    {
+        // Some places are higher than others: they stay dry.
+        std::vector<Pos> hills;
+        for ( const Room & room : _floor.rooms ) {
+            for ( int32_t i = room.width * room.height / 25 + 1; i > 0; --i ) {
+                hills.push_back( { room.x + _world.random( 0, room.width - 1 ), room.y + _world.random( 0, room.height - 1 ) } );
+            }
+        }
+
+        for ( int32_t y = 0; y < _floor.height; ++y ) {
+            for ( int32_t x = 0; x < _floor.width; ++x ) {
+                const Pos pos{ x, y };
+                Cell & cell = _floor.at( pos );
+                if ( cell.type != TileType::FLOOR ) {
+                    continue;
+                }
+
+                if ( cell.room >= 0 ) {
+                    const RoomType type = _floor.rooms[static_cast<size_t>( cell.room )].type;
+                    if ( type != RoomType::NORMAL && type != RoomType::ARENA && type != RoomType::STAIRS && type != RoomType::BOSS ) {
+                        continue;
+                    }
+                }
+
+                if ( std::none_of( hills.begin(), hills.end(), [&pos]( const Pos & hill ) { return getDistance( hill, pos ) <= 1; } ) ) {
+                    cell.type = TileType::WATER;
+                    cell.fire = 0;
+                }
+            }
+        }
     }
 
     int32_t Filler::_getBudget( const Node & node )
@@ -1513,6 +1561,12 @@ namespace
             }
 
             const int32_t budget = _getBudget( node );
+
+            if ( _floor.event == FloorEvent::INVASION ) {
+                // Every second room belongs to strangers.
+                const Theme stranger = _floor.theme == Theme::WARRENS ? ( _world.chance( 50 ) ? Theme::CRYPT : Theme::FURNACE ) : Theme::WARRENS;
+                _floor.enemyTheme = _world.chance( 60 ) ? stranger : _floor.theme;
+            }
 
             // Choose the group which suits this room better than others.
             std::vector<int32_t> group = getRandomGroup( _world, budget );
@@ -1766,6 +1820,15 @@ namespace
         loot.emplace_back( PickupType::HEART, 3 );
         loot.emplace_back( PickupType::OIL, 40 );
 
+        if ( _floor.event == FloorEvent::DARKNESS || _floor.event == FloorEvent::INVASION ) {
+            loot.front().second = 1;
+        }
+        if ( _floor.event == FloorEvent::DARKNESS ) {
+            loot.emplace_back( PickupType::CHEST, 0 );
+            loot.emplace_back( PickupType::CHEST, 0 );
+            loot.emplace_back( PickupType::HEART, 3 );
+        }
+
         std::vector<std::pair<PickupType, int32_t>> small;
         small.emplace_back( PickupType::CONSUMABLE, getConsumable() );
         if ( depth > 1 || _world.chance( 50 ) ) {
@@ -1782,13 +1845,21 @@ namespace
         Rand::ShuffleWithGen( small, _world.generator() );
         loot.insert( loot.end(), small.begin(), small.end() );
 
+        const size_t meltingStart = loot.size();
+        if ( _floor.event == FloorEvent::GOLD_RUSH ) {
+            for ( int32_t i = 0; i < 26; ++i ) {
+                loot.emplace_back( PickupType::GOLD, _world.random( 4, 7 ) + depth );
+            }
+        }
+
         size_t next = 0;
-        for ( const auto & [type, value] : loot ) {
+        for ( size_t lootId = 0; lootId < loot.size(); ++lootId ) {
             for ( size_t i = 0; i < rooms.size(); ++i ) {
                 const Pos pos = takePlace( rooms[next] );
                 next = ( next + 1 ) % rooms.size();
                 if ( pos.x >= 0 ) {
-                    _addPickup( type, pos, value );
+                    _addPickup( loot[lootId].first, pos, loot[lootId].second );
+                    _floor.pickups.back().isMelting = lootId >= meltingStart;
                     break;
                 }
             }
@@ -1809,8 +1880,8 @@ namespace
                     const bool isPedestal
                         = std::any_of( _floor.pickups.begin(), _floor.pickups.end(), [&below]( const Pickup & pickup ) { return pickup.pos == below; } );
 
-                    if ( _floor.at( pos ).type == TileType::WALL && floorCell.type == TileType::FLOOR && floorCell.fire == 0 && !isPedestal
-                         && node.shape.isSafe[node.shape.getIndex( { x, y + 1 } )] ) {
+                    if ( _floor.at( pos ).type == TileType::WALL && ( floorCell.type == TileType::FLOOR || floorCell.type == TileType::WATER ) && floorCell.fire == 0
+                         && !isPedestal && node.shape.isSafe[node.shape.getIndex( { x, y + 1 } )] ) {
                         places.push_back( pos );
                     }
                 }
@@ -1839,7 +1910,7 @@ namespace
 
                 // Every floor is darker than the previous one. The fire of the first and the most important rooms always burns.
                 const bool isAlwaysBurning = node.type == RoomType::START || node.type == RoomType::ARENA || node.type == RoomType::BOSS;
-                const bool isBurntOut = !isAlwaysBurning && _world.chance( 15 + _world.depth * 9 );
+                const bool isBurntOut = !isAlwaysBurning && _world.chance( _floor.event == FloorEvent::DARKNESS ? 85 : 15 + _world.depth * 9 );
                 _floor.at( pos ).torch = isBurntOut ? WallTorch::BURNT_OUT : WallTorch::BURNING;
             }
         }

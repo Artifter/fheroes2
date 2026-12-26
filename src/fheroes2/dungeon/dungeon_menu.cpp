@@ -937,6 +937,23 @@ namespace
         return info;
     }
 
+    // Returns an empty string if the floor is ordinary.
+    std::string getFloorEventText( const World & world )
+    {
+        switch ( world.floor.event ) {
+        case FloorEvent::DARKNESS:
+            return _( "Darkness" );
+        case FloorEvent::FLOOD:
+            return replaceNumber( _( "Next wave: %{count}" ), "%{count}", world.floor.eventTurns );
+        case FloorEvent::INVASION:
+            return _( "Invasion" );
+        case FloorEvent::GOLD_RUSH:
+            return world.floor.eventTurns > 0 ? replaceNumber( _( "Gold melts in: %{count}" ), "%{count}", world.floor.eventTurns ) : std::string();
+        default:
+            return {};
+        }
+    }
+
     // Everything that is visible there.
     Info getTileInfo( const World & world, const Pos & pos )
     {
@@ -1623,6 +1640,12 @@ void Hud::draw( fheroes2::Image & canvas, const double deltaTime, const Pos & ti
 
     const std::string floorName = replaceNumber( _( "Floor %{floor}" ), "%{floor}", world.depth ) + ". " + getThemeName( world.floor.theme );
     drawOutlinedText( canvas, floorName, FontType::smallWhite(), width - margin - 2, mapArea.y + mapArea.height + 3, Align::RIGHT );
+
+    const std::string floorEvent = getFloorEventText( world );
+    if ( !floorEvent.empty() ) {
+        const bool isUrgent = world.floor.event == FloorEvent::FLOOD ? world.floor.eventTurns <= 2 : ( world.floor.eventTurns > 0 && world.floor.eventTurns <= 30 );
+        drawOutlinedText( canvas, floorEvent, isUrgent ? FontType::normalYellow() : FontType::normalWhite(), mapArea.x - 8, margin + 3, Align::RIGHT );
+    }
 
     // ---------------- Artifacts
     const int32_t itemsTop = mapArea.y + mapArea.height + 17;

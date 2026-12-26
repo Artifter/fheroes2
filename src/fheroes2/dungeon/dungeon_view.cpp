@@ -7993,6 +7993,9 @@ namespace Dungeon
 
         switch ( pickup.type ) {
         case PickupType::GOLD:
+            if ( pickup.isMelting && world.floor.eventTurns < 30 ) {
+                style.alpha = static_cast<uint32_t>( 170 + 80 * std::sin( static_cast<float>( time ) * 0.012F ) );
+            }
             drawCentered( Assets::getImage( ICN::OBJNRSRC, 13 ), 1.0F, 0 );
             break;
         case PickupType::HEART:
@@ -8113,15 +8116,17 @@ namespace Dungeon
             break;
         case FixtureType::CAGE: {
             const Color iron = makeColor( 120, 122, 134 );
+            // Big prisoners need bigger cages.
+            const int32_t cageHeight = std::clamp( getCreatureImages( getEnemy( fixture.value ).monsterId ).height, 58, 92 );
             drawPlate( 21, 13, 6, iron );
             style.minLight = 0.8F;
             drawStanding( fixture.value, 2 );
             for ( int32_t i = 0; i < 6; ++i ) {
                 const double barX = x - 21 + i * 8;
-                drawBlock( barX - 1, y - 52, 4, 66, makeColor( 8, 6, 10 ), 200 );
-                drawBlock( barX, y - 52, 2, 66, i % 2 == 0 ? iron : makeColor( 150, 152, 166 ) );
+                drawBlock( barX - 1, y - cageHeight + 6, 4, cageHeight + 8, makeColor( 8, 6, 10 ), 200 );
+                drawBlock( barX, y - cageHeight + 6, 2, cageHeight + 8, i % 2 == 0 ? iron : makeColor( 150, 152, 166 ) );
             }
-            drawPlate( 23, -58, 7, iron );
+            drawPlate( 23, -cageHeight, 7, iron );
             // The lock.
             drawBlock( x - 5, y - 14, 11, 10, makeColor( 40, 24, 4 ) );
             drawBlock( x - 4, y - 13, 9, 8, makeColor( 232, 180, 60 ) );
@@ -8131,7 +8136,11 @@ namespace Dungeon
         case FixtureType::STATUE:
             drawPlate( 20, 12, 10, makeColor( 96, 92, 98 ) );
             style.tint = makeColor( 128, 126, 132 );
-            style.tintPower = 215;
+            style.tintPower = 140;
+            // Cold stone, even in the warm light of the torch.
+            style.flash = makeColor( 150, 156, 172 );
+            style.flashPower = 55;
+            style.outline = makeColor( 170, 40, 40 );
             style.minLight = 0.75F;
             drawStanding( fixture.value, 6 );
             break;

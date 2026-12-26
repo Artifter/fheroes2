@@ -3842,8 +3842,8 @@ namespace Dungeon
 
             std::vector<int32_t> kinds;
             for ( const Entry & entry : getEntries() ) {
-                if ( entry.info.cost > 0 && entry.info.cost <= left && entry.info.theme == world.floor.theme && entry.pattern.role == role
-                     && entry.pattern.minDepth <= world.depth ) {
+                if ( entry.info.cost > 0 && entry.info.cost <= left && entry.info.theme == world.floor.enemyTheme && entry.pattern.role == role
+                     && entry.pattern.minDepth <= world.depth + ( world.floor.event == FloorEvent::INVASION ? 2 : 0 ) ) {
                     kinds.push_back( entry.info.kind );
                 }
             }
@@ -3882,7 +3882,7 @@ namespace Dungeon
 
         if ( result.empty() ) {
             // The budget is too small for everybody, but the room must not be empty.
-            result.push_back( world.floor.theme == Theme::CRYPT ? SKELETON : ( world.floor.theme == Theme::WARRENS ? GOBLIN : SPRITE ) );
+            result.push_back( world.floor.enemyTheme == Theme::CRYPT ? SKELETON : ( world.floor.enemyTheme == Theme::WARRENS ? GOBLIN : SPRITE ) );
         }
 
         return result;

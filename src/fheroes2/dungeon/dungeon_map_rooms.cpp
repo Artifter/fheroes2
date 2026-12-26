@@ -134,6 +134,73 @@ namespace
         world.bombs.push_back( bomb );
     }
 
+    constexpr int32_t wavePeriod{ 12 };
+
+    // Everybody who stands in water is carried away.
+    void makeWave( World & world )
+    {
+        const Pos direction = world.floor.waveDirection;
+
+        std::vector<Actor *> actors;
+        for ( Actor & enemy : world.enemies ) {
+            if ( enemy.isAlive() && enemy.isAwake ) {
+                actors.push_back( &enemy );
+            }
+        }
+        actors.push_back( &world.hero );
+
+        // The first ones make room for the others.
+        std::stable_sort( actors.begin(), actors.end(), [&direction]( const Actor * left, const Actor * right ) {
+            return left->pos.x * direction.x + left->pos.y * direction.y > right->pos.x * direction.x + right->pos.y * direction.y;
+        } );
+
+        addShake( world, world.hero.pos, 6 );
+
+        for ( Actor * actor : actors ) {
+            // It is possible to hold on to a wall.
+            if ( world.state == RunState::PLAYING && !actor->isFlying && world.floor.at( actor->pos ).type == TileType::WATER
+                 && world.isFree( actor->pos + direction, *actor ) ) {
+                world.push( *actor, direction, 2, 1 );
+            }
+        }
+    }
+
+    void updateFloorEvent( World & world )
+    {
+        Floor & floor = world.floor;
+        if ( floor.eventTurns <= 0 ) {
+            return;
+        }
+
+        --floor.eventTurns;
+
+        if ( floor.event == FloorEvent::GOLD_RUSH ) {
+            if ( floor.eventTurns == 30 ) {
+                world.addMessage( _( "Hurry up! The gold is melting." ) );
+            }
+            else if ( floor.eventTurns == 0 ) {
+                floor.pickups.erase( std::remove_if( floor.pickups.begin(), floor.pickups.end(), []( const Pickup & pickup ) { return pickup.isMelting; } ),
+                                     floor.pickups.end() );
+                world.addMessage( _( "The rest of the gold has turned into dust." ) );
+            }
+        }
+        else if ( floor.event == FloorEvent::FLOOD ) {
+            if ( floor.eventTurns == 2 ) {
+                floor.waveDirection = Rand::GetWithGen( directions4, world.generator() );
+                const char * text = floor.waveDirection.x > 0
+                                        ? _( "A wave from the left!" )
+                                        : ( floor.waveDirection.x < 0 ? _( "A wave from the right!" )
+                                                                      : ( floor.waveDirection.y > 0 ? _( "A wave from above!" ) : _( "A wave from below!" ) ) );
+                world.addMessage( text );
+                world.addFloatingText( world.hero.pos, text );
+            }
+            else if ( floor.eventTurns == 0 ) {
+                makeWave( world );
+                floor.eventTurns = wavePeriod;
+            }
+        }
+    }
+
     bool playWithIdol( World & world, Fixture & idol )
     {
         Pickup game;
@@ -430,6 +497,26 @@ namespace Dungeon
         }
     }
 
+    void announceFloorEvent( World & world )
+    {
+        switch ( world.floor.event ) {
+        case FloorEvent::DARKNESS:
+            world.addBanner( _( "Darkness" ), _( "Your torch is weak here, but the treasures are better." ), true );
+            break;
+        case FloorEvent::FLOOD:
+            world.addBanner( _( "Flood" ), _( "Waves carry away everybody who stands in water." ), true );
+            break;
+        case FloorEvent::INVASION:
+            world.addBanner( _( "Invasion" ), _( "Strangers have come from another part of the dungeon." ), true );
+            break;
+        case FloorEvent::GOLD_RUSH:
+            world.addBanner( _( "Gold rush" ), _( "Take as much as you can before the gold melts!" ), false );
+            break;
+        default:
+            break;
+        }
+    }
+
     void wakeEverybody( World & world, const Pos & chest )
     {
         world.addFloatingText( chest, _( "The curse!" ) );
@@ -547,5 +634,7 @@ namespace Dungeon
         for ( const Pos & pos : kegs ) {
             igniteKeg( world, pos, 2 );
         }
+
+        updateFloorEvent( world );
     }
 }
