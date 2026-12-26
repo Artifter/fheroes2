@@ -23,6 +23,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 #include "dungeon_world.h"
 
@@ -44,9 +46,25 @@ namespace Dungeon
         int32_t totalKills{ 0 };
     };
 
+    // The first try of the last daily run.
+    struct DailyRecord
+    {
+        // The same as RunSetup::date.
+        int32_t date{ 0 };
+        int32_t floor{ 0 };
+        int32_t kills{ 0 };
+        int32_t turns{ 0 };
+        bool isVictory{ false };
+        // It was not given up.
+        bool isFinished{ false };
+    };
+
     struct Records
     {
         std::array<HeroRecord, static_cast<size_t>( HeroType::COUNT )> heroes;
+        DailyRecord daily;
+        // Goals that were reached, see FeatInfo::id.
+        std::vector<std::string> feats;
 
         const HeroRecord & getHero( const HeroType type ) const
         {
@@ -64,6 +82,9 @@ namespace Dungeon
         bool isBestFloor{ false };
         bool isMostKills{ false };
         bool isFastestWin{ false };
+        // The date of the daily run or 0, and whether this was the first try.
+        int32_t date{ 0 };
+        bool isDailyResult{ false };
         // Records before this run.
         HeroRecord previous;
     };

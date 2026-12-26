@@ -36,6 +36,10 @@ namespace fheroes2
 
 namespace Dungeon
 {
+    struct FeatInfo;
+    struct RunSetup;
+    class SavedRun;
+
     // Everything that is drawn above the game: health, torch, gold, items, combo, minimap, log, big announcements, description of an item under the hero or under
     // the mouse cursor.
     class Hud
@@ -49,6 +53,8 @@ namespace Dungeon
 
         void onNewFloor();
         void addEvents( const std::vector<Event> & events );
+        // Shows for some time that a goal was reached.
+        void announce( const FeatInfo & feat );
 
         // 'tileUnderCursor' is the tile of the floor which the mouse points at.
         void draw( fheroes2::Image & canvas, const double deltaTime, const Pos & tileUnderCursor );
@@ -64,7 +70,8 @@ namespace Dungeon
     {
         QUIT,
         CONTINUE,
-        NEW_RUN
+        NEW_RUN,
+        DAILY_RUN
     };
 
     struct StartChoice
@@ -74,8 +81,8 @@ namespace Dungeon
         HeroType heroType{ HeroType::PIKEMAN };
     };
 
-    // 'savedWorld' is the run that can be continued or nullptr. The notice is shown under the title if it is not empty.
-    StartChoice showHeroSelection( const World * savedWorld, const std::string & notice );
+    // 'savedRun' is the run that can be continued or nullptr. The notice is shown under the title if it is not empty.
+    StartChoice showHeroSelection( const SavedRun * savedRun, const RunSetup & dailySetup, const std::string & notice );
 
     enum class PauseResult : uint8_t
     {
@@ -91,7 +98,7 @@ namespace Dungeon
 
     // Results of the run after a death or a victory. Returns true if the player wants to play again at once with the same creature.
     // Otherwise the hero selection is shown.
-    bool showResults( const World & world, const RunReport & report );
+    bool showResults( const World & world, const RunReport & report, const std::vector<const FeatInfo *> & reachedGoals );
 
     // ---------------------------------------------------------------- Sounds
 

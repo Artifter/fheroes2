@@ -24,8 +24,10 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "dungeon_feats.h"
 #include "dungeon_world.h"
 
 namespace Dungeon
@@ -35,7 +37,14 @@ namespace Dungeon
     {
         HeroType heroType{ HeroType::PIKEMAN };
         uint32_t seed{ 0 };
+        // Artifacts that the player had not unlocked when the run began.
+        std::vector<int32_t> lockedItems;
+        // The date of a daily run as a number, for example 20261231, or 0 for usual runs.
+        int32_t date{ 0 };
     };
+
+    // Everybody gets the same creature, the same dungeon and all artifacts on the same day.
+    RunSetup getDailySetup();
 
     // The same numbers mean that the state of the run is the same.
     uint32_t getChecksum( World & world );
@@ -75,11 +84,27 @@ namespace Dungeon
             return *_world;
         }
 
+        const World & getWorld() const
+        {
+            return *_world;
+        }
+
         // The same as World::act(). The file is deleted when the run ends.
         bool act( const Action & action );
 
         // Nobody is going to continue this run.
         void remove();
+
+        // Returns all events since the last call.
+        std::vector<Event> takeEvents()
+        {
+            return std::exchange( _events, {} );
+        }
+
+        const RunTracker & getTracker() const
+        {
+            return _tracker;
+        }
 
     private:
         SavedRun() = default;
@@ -88,6 +113,8 @@ namespace Dungeon
 
         RunSetup _setup;
         std::unique_ptr<World> _world;
+        RunTracker _tracker;
+        std::vector<Event> _events;
         std::ofstream _file;
     };
 }

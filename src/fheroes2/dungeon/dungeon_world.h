@@ -665,7 +665,9 @@ namespace Dungeon
         // The unique ability of the hero (Space).
         ABILITY,
         // Uses the consumable with the index 'value'.
-        USE
+        USE,
+
+        COUNT
     };
 
     struct Action
@@ -685,7 +687,8 @@ namespace Dungeon
     class World
     {
     public:
-        World( const HeroType heroType, const uint32_t seed );
+        // Locked artifacts never appear.
+        World( const HeroType heroType, const uint32_t seed, std::vector<int32_t> lockedItems = {} );
 
         World( const World & ) = delete;
         World & operator=( const World & ) = delete;
@@ -736,6 +739,9 @@ namespace Dungeon
         std::vector<Bomb> bombs;
 
         RunStats run;
+
+        // IDs of artifacts that the player has not unlocked yet.
+        const std::vector<int32_t> lockedItems;
 
         // ------------------------ Information
 

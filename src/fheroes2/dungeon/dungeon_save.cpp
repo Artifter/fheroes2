@@ -24,6 +24,7 @@
 #include <array>
 #include <cassert>
 #include <cstddef>
+#include <ctime>
 #include <iterator>
 #include <optional>
 
@@ -36,7 +37,7 @@ namespace
 
     constexpr std::array<uint8_t, 4> fileMark{ 'D', 'R', 'U', 'N' };
     // Must be changed together with the format of the file. Changes of the rules do not matter: they are found by checksums.
-    constexpr uint8_t formatVersion{ 1 };
+    constexpr uint8_t formatVersion{ 2 };
 
     // Nobody plays that long.
     constexpr size_t maxFileSize{ 16 * 1024 * 1024 };
@@ -82,6 +83,8 @@ namespace
             add( actor.isAwake );
             add( actor.isElite );
             add( actor.isAlly );
+            add( actor.trait );
+            add( actor.guard );
             add( actor.timer );
             add( actor.phase );
             add( actor.memory );
@@ -164,26 +167,30 @@ namespace
         return checksum.get();
     }
 
-    // An action takes one byte: 2 bits for the type, 3 bits for the direction and 3 bits for the value.
-    uint8_t packAction( const Action & action )
-    {
-        const auto direction = std::find( directions4.begin(), directions4.end(), action.direction );
-        const size_t directionIndex = direction != directions4.end() ? static_cast<size_t>( direction - directions4.begin() ) + 1 : 0;
-        assert( directionIndex != 0 || action.direction == Pos{} );
-        assert( action.value >= 0 && action.value < 8 );
+    constexpr size_t actionSize{ 2 };
 
-        return static_cast<uint8_t>( static_cast<size_t>( action.type ) | ( directionIndex << 2 ) | ( static_cast<size_t>( action.value ) << 5 ) );
+    // The first byte is the type and the value, the second one is the direction.
+    std::vector<uint8_t> packAction( const Action & action )
+    {
+        const auto direction = std::find( directions8.begin(), directions8.end(), action.direction );
+        const size_t directionIndex = direction != directions8.end() ? static_cast<size_t>( direction - directions8.begin() ) + 1 : 0;
+        assert( directionIndex != 0 || action.direction == Pos{} );
+        assert( action.value >= 0 && action.value < 16 );
+
+        return { static_cast<uint8_t>( static_cast<size_t>( action.type ) | ( static_cast<size_t>( action.value ) << 4 ) ), static_cast<uint8_t>( directionIndex ) };
     }
 
-    std::optional<Action> unpackAction( const uint8_t packed )
+    std::optional<Action> unpackAction( Reader & reader )
     {
-        const size_t directionIndex = ( packed >> 2 ) & 7;
-        const int32_t value = packed >> 5;
-        if ( directionIndex > directions4.size() || value >= static_cast<int32_t>( Consumable::COUNT ) ) {
+        const uint8_t packed = reader.read8();
+        const size_t directionIndex = reader.read8();
+        const uint8_t type = packed & 15;
+        const int32_t value = packed >> 4;
+        if ( type >= static_cast<uint8_t>( ActionType::COUNT ) || directionIndex > directions8.size() || value >= static_cast<int32_t>( Consumable::COUNT ) ) {
             return {};
         }
 
-        return Action{ static_cast<ActionType>( packed & 3 ), directionIndex == 0 ? Pos{} : directions4[directionIndex - 1], value };
+        return Action{ static_cast<ActionType>( type ), directionIndex == 0 ? Pos{} : directions8[directionIndex - 1], value };
     }
 
     void writeData( std::ofstream & file, const std::vector<uint8_t> & data )
@@ -208,6 +215,7 @@ uint32_t Dungeon::getChecksum( World & world )
 
     checksum.add( world.depth );
     checksum.add( world.state );
+    checksum.add( world.usedRooms );
     checksum.add( world.hero );
 
     for ( const Actor & enemy : world.enemies ) {
@@ -223,7 +231,8 @@ uint32_t Dungeon::getChecksum( World & world )
         checksum.add( value );
     }
 
-    for ( const int32_t value : { world.gold, world.keys, world.torch, world.abilityCooldown, world.shield, world.sacrificedHealth, world.combo, world.comboTurns } ) {
+    for ( const int32_t value :
+          { world.gold, world.keys, world.torch, world.abilityCooldown, world.shield, world.sacrificedHealth, world.bonusDamage, world.combo, world.comboTurns } ) {
         checksum.add( value );
     }
 
@@ -234,6 +243,13 @@ uint32_t Dungeon::getChecksum( World & world )
     for ( const Bomb & bomb : world.bombs ) {
         checksum.add( bomb.pos );
         checksum.add( bomb.turns );
+    }
+
+    for ( const Fixture & fixture : world.floor.fixtures ) {
+        checksum.add( fixture.type );
+        checksum.add( fixture.pos );
+        checksum.add( fixture.value );
+        checksum.add( fixture.isAsked );
     }
 
     for ( const Pickup & pickup : world.floor.pickups ) {
@@ -269,16 +285,37 @@ std::string Dungeon::getUserFilePath( const std::string & name )
     return System::concatPath( System::GetConfigDirectory( "fheroes2" ), name );
 }
 
+Dungeon::RunSetup Dungeon::getDailySetup()
+{
+    const tm today = System::GetTM( std::time( nullptr ) );
+
+    RunSetup setup;
+    setup.date = ( today.tm_year + 1900 ) * 10000 + ( today.tm_mon + 1 ) * 100 + today.tm_mday;
+
+    Rand::PCG32 generator( static_cast<uint64_t>( setup.date ) );
+    setup.heroType = static_cast<HeroType>( generator() % static_cast<uint32_t>( HeroType::COUNT ) );
+    setup.seed = generator();
+
+    return setup;
+}
+
 Dungeon::SavedRun::SavedRun( const RunSetup & setup )
     : _setup( setup )
-    , _world( std::make_unique<World>( setup.heroType, setup.seed ) )
+    , _world( std::make_unique<World>( setup.heroType, setup.seed, setup.lockedItems ) )
 {
     std::vector<uint8_t> data( fileMark.begin(), fileMark.end() );
     data.push_back( formatVersion );
     data.push_back( static_cast<uint8_t>( setup.heroType ) );
     write32( data, setup.seed );
+    write32( data, static_cast<uint32_t>( setup.date ) );
+    write32( data, static_cast<uint32_t>( setup.lockedItems.size() ) );
+    for ( const int32_t itemId : setup.lockedItems ) {
+        write32( data, static_cast<uint32_t>( itemId ) );
+    }
     write32( data, ::getChecksum( data, data.size() ) );
     write32( data, Dungeon::getChecksum( *_world ) );
+
+    _events = _world->takeEvents();
 
     // The game works without this file as well, for example if the disk is full.
     _file.open( getSaveFilePath(), std::ios::binary | std::ios::trunc );
@@ -328,6 +365,12 @@ bool Dungeon::SavedRun::_replay( const std::vector<uint8_t> & data )
 
     const uint8_t heroType = reader.read8();
     _setup.seed = reader.read32();
+    _setup.date = static_cast<int32_t>( reader.read32() );
+
+    const uint32_t lockedCount = reader.read32();
+    for ( uint32_t i = 0; i < lockedCount && reader.isValid(); ++i ) {
+        _setup.lockedItems.push_back( static_cast<int32_t>( reader.read32() ) );
+    }
 
     const size_t headerSize = reader.getPosition();
     if ( reader.read32() != ::getChecksum( data, std::min( headerSize, data.size() ) ) || !reader.isValid() || heroType >= static_cast<uint8_t>( HeroType::COUNT ) ) {
@@ -335,7 +378,7 @@ bool Dungeon::SavedRun::_replay( const std::vector<uint8_t> & data )
     }
     _setup.heroType = static_cast<HeroType>( heroType );
 
-    _world = std::make_unique<World>( _setup.heroType, _setup.seed );
+    _world = std::make_unique<World>( _setup.heroType, _setup.seed, _setup.lockedItems );
 
     if ( reader.read32() != Dungeon::getChecksum( *_world ) || !reader.isValid() ) {
         return false;
@@ -343,14 +386,14 @@ bool Dungeon::SavedRun::_replay( const std::vector<uint8_t> & data )
 
     // The last action is incomplete if the game crashed during this turn. It is better not to repeat it.
     size_t validSize = reader.getPosition();
-    while ( reader.has( 1 + checksumSize ) ) {
-        const std::optional<Action> action = unpackAction( reader.read8() );
+    while ( reader.has( actionSize + checksumSize ) ) {
+        const std::optional<Action> action = unpackAction( reader );
         if ( !action ) {
             return false;
         }
 
         _world->act( *action );
-        _world->takeEvents();
+        _tracker.update( *_world, _world->takeEvents() );
 
         if ( reader.read32() != Dungeon::getChecksum( *_world ) ) {
             return false;
@@ -377,9 +420,13 @@ bool Dungeon::SavedRun::_replay( const std::vector<uint8_t> & data )
 bool Dungeon::SavedRun::act( const Action & action )
 {
     // If the game crashes now, this action will have no checksum.
-    writeData( _file, { packAction( action ) } );
+    writeData( _file, packAction( action ) );
 
     const bool isDone = _world->act( action );
+
+    std::vector<Event> events = _world->takeEvents();
+    _tracker.update( *_world, events );
+    std::move( events.begin(), events.end(), std::back_inserter( _events ) );
 
     if ( _world->state != RunState::PLAYING ) {
         remove();
