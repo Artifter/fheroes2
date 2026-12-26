@@ -3394,6 +3394,11 @@ namespace
             }
         }
 
+        if ( intent.type == IntentType::ATTACK && self.timer > 1 && world.depth > 4 && !self.isBoss && pattern.role != Role::TANK ) {
+            // The hero is much stronger there, so there is less time for a counterattack.
+            --self.timer;
+        }
+
         raiseShields( world, self );
 
         if ( !self.isAlive() || world.state != RunState::PLAYING ) {
@@ -3712,11 +3717,11 @@ namespace Dungeon
 
         // The hero gets a lot of artifacts, so everybody has to survive long enough to show what it can do.
         // The second floor is still a place to learn.
-        const int32_t percent = info.isBoss ? ( depth - 2 ) * 85 : ( depth - 1 ) * ( depth > 2 ? 70 : 35 );
+        const int32_t percent = info.isBoss ? ( depth - 2 ) * 110 : ( depth - 1 ) * ( depth > 2 ? 85 : 35 );
         actor.hp += ( info.hp * std::max( 0, percent ) + 50 ) / 100;
 
         // Every theme hits harder than the previous one.
-        actor.damage += ( depth - 1 ) / 2;
+        actor.damage += depth > 2 ? depth / 2 : 0;
 
         actor.maxHp = actor.hp;
 
@@ -3847,7 +3852,7 @@ namespace Dungeon
 
         std::vector<int32_t> result;
         // Deeper floors are more crowded.
-        int32_t left = std::max( 1, budget + budget * ( world.depth - 1 ) * 15 / 100 );
+        int32_t left = std::max( 1, budget + budget * ( world.depth - 1 ) * 18 / 100 );
 
         const auto add = [&world, &result, &left]( const Role role ) {
             if ( result.size() >= maxSize ) {
