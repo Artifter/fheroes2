@@ -982,7 +982,7 @@ namespace
         }
         else if ( cell.type == TileType::WATER ) {
             info.title = _( "Water" );
-            info.text = _( "Puts out fire. Lightning spreads through it." );
+            info.text = _( "Too deep to walk. Throw enemies there: water puts out fire and spreads lightning." );
         }
 
         return info;

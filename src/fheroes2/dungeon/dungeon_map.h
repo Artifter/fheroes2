@@ -34,6 +34,9 @@ namespace Dungeon
     // Fills world.floor and places enemies and pickups. The number of the floor is in world.depth. Everything that is needed to finish the floor can be reached.
     void generateFloor( World & world );
 
+    // Returns true if it is not possible to go around this tile, so nothing can be put there.
+    bool isCrossing( const Floor & floor, const Pos & pos );
+
     // Places a group of enemies in the room, not too close to the hero.
     void spawnGroup( World & world, const Room & room, const int32_t budget );
 }

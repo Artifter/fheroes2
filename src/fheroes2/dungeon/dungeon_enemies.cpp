@@ -29,6 +29,7 @@
 #include <string>
 #include <utility>
 
+#include "dungeon_map.h"
 #include "monster.h"
 #include "rand.h"
 #include "translations.h"
@@ -2731,7 +2732,7 @@ namespace
     {
         return std::all_of( directions8.begin(), directions8.end(), [&world, &pos]( const Pos & direction ) {
             const TileType type = world.floor.at( pos + direction ).type;
-            return type == TileType::FLOOR || type == TileType::WATER || type == TileType::SPIKES;
+            return type == TileType::FLOOR || type == TileType::SPIKES;
         } );
     }
 
@@ -2774,7 +2775,7 @@ namespace
                     // Water conducts his lightning.
                     changeTile( world, self, pos, TileType::WATER );
                     for ( const Pos & direction : directions4 ) {
-                        if ( world.floor.at( pos + direction ).type == TileType::FLOOR ) {
+                        if ( world.floor.at( pos + direction ).type == TileType::FLOOR && !isCrossing( world.floor, pos + direction ) ) {
                             changeTile( world, self, pos + direction, TileType::WATER );
                         }
                     }

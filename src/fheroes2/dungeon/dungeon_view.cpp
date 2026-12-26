@@ -1522,6 +1522,9 @@ namespace Dungeon
 
         constexpr double dropDuration{ 260 };
 
+        // How much of the body of those who were thrown into deep water is not visible.
+        constexpr int32_t swimDepth{ 20 };
+
         // The trace of a weapon in the air.
         enum class SlashKind : uint8_t
         {
@@ -1694,6 +1697,8 @@ namespace Dungeon
             float fog{ 0 };
             // To see creatures well even in a dark place.
             float minLight{ 0 };
+            // Rows below this one are under water.
+            int32_t lastRow{ std::numeric_limits<int32_t>::max() };
             // Lost pixels are not drawn. The coordinates are the place of the left top corner of the sprite on the body.
             const Body * body{ nullptr };
             int32_t bodyX{ 0 };
@@ -2388,6 +2393,9 @@ namespace Dungeon
         void drawGrains();
         void drawChunks();
         void drawCreature( const Visual & visual );
+        bool isSwimming( const Visual & visual ) const;
+        void drawSwimmer( const Visual & visual );
+        void drawDrips();
         void drawShadowOfHero();
         void drawPickup( const Pickup & pickup );
         void drawFixture( const Fixture & fixture );
@@ -7364,7 +7372,7 @@ namespace Dungeon
 
         const bool isOutlineSolid = style.outlinePower >= 250;
 
-        for ( int32_t row = -1; row <= spriteHeight; ++row ) {
+        for ( int32_t row = -1; row <= std::min( spriteHeight, style.lastRow ); ++row ) {
             const int32_t fromY = startY + static_cast<int32_t>( std::floor( static_cast<float>( row ) * stepY + 0.5F ) );
             const int32_t toY = startY + static_cast<int32_t>( std::floor( static_cast<float>( row + 1 ) * stepY + 0.5F ) );
             if ( fromY >= toY ) {
@@ -7935,12 +7943,15 @@ namespace Dungeon
 
         const int32_t offset = isWalking ? images.moveOffsets[static_cast<size_t>( moveIndex )] : sprite.x() - images.centerX;
         const float offsetX = static_cast<float>( style.isFlipped ? -offset - sprite.width() : offset );
-        const float baseY = y + 15 - jump + static_cast<float>( isWalking ? images.airDrop : 0 );
+        const float baseY = y + 15 - jump + ( isSwimming( visual ) ? static_cast<float>( swimDepth ) - 2.0F : 0.0F ) + static_cast<float>( isWalking ? images.airDrop : 0 );
 
         style.body = visual.body.get();
         style.bodyX = offset;
         style.bodyY = sprite.y();
         style.feetRow = -sprite.y();
+        if ( isSwimming( visual ) ) {
+            style.lastRow = style.feetRow - swimDepth;
+        }
         // It is stronger than on the floor, otherwise it looks like the creature stands in front of the fog.
         style.fog = visual.actor.isFlying ? 1.4F : 1.7F;
 
@@ -7948,6 +7959,76 @@ namespace Dungeon
         pose.x = static_cast<double>( x + offsetX * style.scaleX );
         pose.y = static_cast<double>( baseY + static_cast<float>( sprite.y() ) * style.scaleY );
         return true;
+    }
+
+    bool View::Data::isSwimming( const Visual & visual ) const
+    {
+        const Pos pos{ static_cast<int32_t>( visual.x ) / tileSize, static_cast<int32_t>( visual.y ) / tileSize };
+        return !visual.actor.isFlying && !visual.actor.isGhost && visual.dropTime < 0 && isInside( pos ) && getType( pos ) == TileType::WATER;
+    }
+
+    // Rings around those who swim.
+    void View::Data::drawSwimmer( const Visual & visual )
+    {
+        if ( visual.deathTime >= 0 || !isSwimming( visual ) ) {
+            return;
+        }
+
+        const Rgb light = getLight( visual.x, visual.y + 9 );
+        const GroundLook & look = getLook();
+        const Color color = toColor( { look.water.bright.r * light.r, look.water.bright.g * light.g, look.water.bright.b * light.b } );
+        const double halfWidth = std::clamp( static_cast<double>( getCreatureImages( visual.actor.monsterId ).width ) * 0.42, 9.0, 24.0 );
+        for ( int32_t ring = 0; ring < 2; ++ring ) {
+            const double part = std::fmod( time / 1500 + ring * 0.5, 1.0 );
+            const double radius = halfWidth + part * 7;
+            const uint32_t alpha = static_cast<uint32_t>( ( 1 - part ) * 150 );
+            const int32_t count = static_cast<int32_t>( radius * 5 );
+            for ( int32_t i = 0; i < count; ++i ) {
+                const double angle = 2 * pi * i / count;
+                drawBlock( static_cast<double>( visual.x ) + std::cos( angle ) * radius, static_cast<double>( visual.y ) + 14 + std::sin( angle ) * radius * 0.32, 1, 1, color,
+                           alpha );
+            }
+        }
+    }
+
+    void View::Data::drawDrips()
+    {
+        const GroundLook & look = getLook();
+        const float seconds = static_cast<float>( std::fmod( time, 4096000.0 ) ) / 1000;
+        for ( int32_t y = std::max( top / tileSize, 0 ); y <= ( top + scene.height ) / tileSize + 1; ++y ) {
+            for ( int32_t x = std::max( left / tileSize, 0 ); x <= ( left + scene.width ) / tileSize; ++x ) {
+                const Pos pos{ x, y };
+                if ( !isInside( pos ) || getType( pos ) != TileType::WATER || !isVisible( pos ) ) {
+                    continue;
+                }
+
+                const Drip drip = getDrip( pos, seconds );
+                if ( !drip.isActive || drip.time > 0.30F ) {
+                    continue;
+                }
+
+                const double placeX = static_cast<double>( x * tileSize ) + static_cast<double>( drip.x );
+                const double placeY = static_cast<double>( y * tileSize ) + static_cast<double>( drip.y );
+                const Rgb light = getLight( static_cast<float>( placeX ), static_cast<float>( placeY ) );
+                const Color color = toColor( { look.water.bright.r * std::min( light.r + 0.15F, 1.2F ), look.water.bright.g * std::min( light.g + 0.15F, 1.2F ),
+                                               look.water.bright.b * std::min( light.b + 0.15F, 1.2F ) } );
+                if ( drip.time < 0 ) {
+                    // It falls faster and faster and becomes longer.
+                    const double part = 1 + static_cast<double>( drip.time / dripFallTime );
+                    const double lift = 120 * ( 1 - part * part );
+                    drawBlock( placeX - 0.5, placeY - lift - 2 - part * 4, 1, 3 + static_cast<int32_t>( part * 4 ), color, static_cast<uint32_t>( 90 + part * 150 ) );
+                    continue;
+                }
+
+                // A tiny crown.
+                const double part = static_cast<double>( drip.time ) / 0.30;
+                const double lift = std::sin( part * pi ) * 6;
+                const uint32_t alpha = static_cast<uint32_t>( ( 1 - part * part ) * 230 );
+                drawBlock( placeX - 0.5, placeY - lift * 1.4, 1, 2, color, alpha );
+                drawBlock( placeX - 1.5 - part * 4, placeY - lift, 1, 1, color, alpha );
+                drawBlock( placeX + 0.5 + part * 4, placeY - lift, 1, 1, color, alpha );
+            }
+        }
     }
 
     void View::Data::drawCreature( const Visual & visual )
@@ -7963,6 +8044,7 @@ namespace Dungeon
                 }
             }
             drawSprite( *pose.sprite, pose.x, pose.y, pose.style );
+            drawSwimmer( visual );
         }
     }
 
@@ -9261,6 +9343,7 @@ namespace Dungeon
         data.drawChunks();
         data.drawEffects();
         data.heroShots.draw( painter );
+        data.drawDrips();
         data.drawMotes();
         data.powerEffects.drawAir( painter );
         data.drawSigns();

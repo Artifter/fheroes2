@@ -107,6 +107,8 @@ namespace Dungeon
         Ramp wallSecond;
         Ramp top;
         Ramp water;
+        // Its own weak light: orange light would make cold water look like mud.
+        float waterGlow{ 0.10F };
         // The color of glowing parts.
         Rgb glow;
         // The bottom of a chasm.
@@ -185,6 +187,21 @@ namespace Dungeon
     // Special values of the gloss for animated pixels. The height of water is the distance to the bank multiplied by 8, the height of a chasm is how visible its wall is.
     inline constexpr uint32_t waterGloss{ 255 };
     inline constexpr uint32_t chasmGloss{ 254 };
+
+    // Drops fall from the ceiling into every tile with water, sometimes more often and sometimes more rarely. The time is in seconds.
+    struct Drip
+    {
+        // The place inside of the tile, in pixels of the art.
+        float x{ 0 };
+        float y{ 0 };
+        // The time since the drop has touched the water. It is still falling if the value is negative.
+        float time{ 0 };
+        bool isActive{ false };
+    };
+
+    inline constexpr float dripFallTime{ 0.34F };
+
+    Drip getDrip( const Pos & pos, const float seconds );
 
     class Ground
     {

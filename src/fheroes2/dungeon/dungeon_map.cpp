@@ -48,7 +48,7 @@ namespace
     // Everything is flipped and rotated at random. Doors are added later to the borders of the picture.
     //
     //   .  floor                      #  pillar                     (space)  rock
-    //   ~  water                      o  chasm                      f  fire pit
+    //   ~  deep water                 o  chasm                      f  fire pit
     //   ^  spikes that are always up  1 2  spikes that go up and down in turns
     //   e  floor, an enemy likes it   *  floor, a good place for loot   x  floor that stays empty
     //   a  artifact                   c  goods of a shop
@@ -123,8 +123,8 @@ namespace
 
                        // A den full of small beasts.
                        { RoomType::NORMAL, IN_WARRENS, Taste::SWARM, { "  .....  ", " ...e... ", ".........", "..e.*.e..", ".........", " ...e... ", "   ...   " } },
-                       // A stream: a good place for lightning.
-                       { RoomType::NORMAL, IN_WARRENS, Taste::ANY, { "...~~.....", ".e.~~...e.", "...~~~....", "....~~~...", ".....~~...", ".e...~~.*.", ".....~~..." } },
+                       // A stream with a ford: throw them into water, it is a good place for lightning.
+                       { RoomType::NORMAL, IN_WARRENS, Taste::ANY, { "...~~.....", ".e.~~...e.", "...~~~....", "..........", ".....~~...", ".e...~~.*.", ".....~~..." } },
                        // Stakes: push them, do not let them push you.
                        { RoomType::NORMAL,
                          IN_WARRENS,
@@ -140,8 +140,8 @@ namespace
                          IN_WARRENS | IN_CRYPT,
                          Taste::SWARM,
                          { "....   ....", ".e...#...e.", ".....#.....", ".*.......*.", ".....#.....", ".e...#...e.", "....   ...." } },
-                       // An island in a pond.
-                       { RoomType::NORMAL, IN_WARRENS, Taste::STRONG, { ".........", ".~~~~~~~.", ".~~.e.~~.", ".~e.*.e~.", ".~~.e.~~.", ".~~~~~~~.", "........." } },
+                       // A peninsula in a pond.
+                       { RoomType::NORMAL, IN_WARRENS, Taste::STRONG, { ".........", ".~~~.~~~.", ".~~.e.~~.", ".~e.*.e~.", ".~~.e.~~.", ".~~~.~~~.", "........." } },
                        // A palisade with shooters behind it.
                        { RoomType::NORMAL,
                          IN_WARRENS,
@@ -174,7 +174,7 @@ namespace
                        { RoomType::NORMAL,
                          IN_FURNACE,
                          Taste::ANY,
-                         { "...........", "..f.f.f.f..", ".e.......e.", "~~~~~~~~~~~", ".e.......e.", "..f.f.f.f..", ".....*....." } },
+                         { "...........", "..f.f.f.f..", ".e.......e.", "~~~.~~~.~~~", ".e.......e.", "..f.f.f.f..", ".....*....." } },
                        // A roost of winged creatures.
                        { RoomType::NORMAL,
                          IN_FURNACE | IN_CRYPT,
@@ -220,11 +220,11 @@ namespace
                          ANYWHERE,
                          Taste::CHASM,
                          { "....ooo....", ".e..===..e.", "....ooo....", "....ooo....", ".*..===..e.", "....ooo....", "..........." } },
-                       // A swamp: everybody stands in water.
+                       // A swamp with narrow paths.
                        { RoomType::NORMAL,
                          IN_WARRENS,
                          Taste::SWARM,
-                         { "~~~.~~~.~~~", "~e~~~.~~~e~", "~~.~~~~~.~~", ".~~~#*#~~~.", "~~.~~~~~.~~", "~e~~~.~~~e~", "~~~.~~~.~~~" } },
+                         { "...........", ".e~~...~~e.", ".~~.....~~.", "..~.#*#.~..", ".~~.....~~.", ".e~~...~~e.", "..........." } },
                        // Stay in the middle, throw them to the walls.
                        { RoomType::NORMAL,
                          IN_WARRENS | IN_CRYPT,
@@ -266,7 +266,7 @@ namespace
                          Taste::CHASM,
                          { ".........", ".K.ooo.K.", "...ooo...", ".e..*..e.", "...ooo...", ".K.ooo.K.", "........." } },
                        // A cooling pond with a burning shore.
-                       { RoomType::NORMAL, IN_FURNACE, Taste::STRONG, { ".........", ".f~~~~~f.", ".~~.e.~~.", ".~e.*.e~.", ".~~.e.~~.", ".f~~~~~f.", "........." } },
+                       { RoomType::NORMAL, IN_FURNACE, Taste::STRONG, { ".........", ".f~~.~~f.", ".~~.e.~~.", ".~e.*.e~.", ".~~.e.~~.", ".f~~.~~f.", "........." } },
 
                        // ------------------------------------------------ Arenas
 
@@ -334,7 +334,7 @@ namespace
                        { RoomType::BOSS,
                          IN_WARRENS,
                          Taste::ANY,
-                         { ".............", "..#.......#..", ".............", "....~~~~~....", "...~.....~...", "...~..B..~...", "...~.....~...", "....~~~~~....",
+                         { ".............", "..#.......#..", ".............", "....~~.~~....", "...~.....~...", "......B......", "...~.....~...", "....~~.~~....",
                            ".............", "..#.......#..", "............." } },
                        { RoomType::BOSS,
                          IN_FURNACE,
@@ -478,7 +478,7 @@ namespace
 
     bool isHarmless( const char tile )
     {
-        return tile == '.' || tile == 'e' || tile == 'x' || tile == '*' || tile == '~' || tile == 'H' || tile == 'B';
+        return tile == '.' || tile == 'e' || tile == 'x' || tile == '*' || tile == 'H' || tile == 'B';
     }
 
     Shape makeShape( const RoomTemplate & info, World & world )
@@ -1136,7 +1136,7 @@ namespace
     bool isGoodForEnemy( const Floor & floor, const Pos & pos )
     {
         const Cell & cell = floor.at( pos );
-        return ( cell.type == TileType::FLOOR || cell.type == TileType::WATER ) && cell.fire == 0;
+        return cell.type == TileType::FLOOR && cell.fire == 0;
     }
 
     bool isOccupied( const World & world, const Pos & pos )
@@ -1483,32 +1483,42 @@ namespace
 
     void Filler::_pourWater()
     {
-        // Some places are higher than others: they stay dry.
-        std::vector<Pos> hills;
-        for ( const Room & room : _floor.rooms ) {
-            for ( int32_t i = room.width * room.height / 25 + 1; i > 0; --i ) {
-                hills.push_back( { room.x + _world.random( 0, room.width - 1 ), room.y + _world.random( 0, room.height - 1 ) } );
+        // Lakes grow tile by tile and never divide the floor.
+        for ( const Node & node : _nodes ) {
+            if ( node.type != RoomType::NORMAL && node.type != RoomType::ARENA ) {
+                continue;
             }
-        }
 
-        for ( int32_t y = 0; y < _floor.height; ++y ) {
-            for ( int32_t x = 0; x < _floor.width; ++x ) {
-                const Pos pos{ x, y };
-                Cell & cell = _floor.at( pos );
-                if ( cell.type != TileType::FLOOR ) {
-                    continue;
+            const auto isGood = [this, &node]( const Pos & pos ) {
+                const Pos inside = pos - node.pos;
+                if ( !node.shape.isInside( inside ) || node.shape.at( inside ) != '.' || _floor.at( pos ).type != TileType::FLOOR || _floor.at( pos ).fire > 0
+                     || getDistance( pos, _floor.start ) < 3 ) {
+                    return false;
                 }
+                // Doors must stay free.
+                const bool isNearPassage = std::any_of( directions8.begin(), directions8.end(), [this, &pos]( const Pos & direction ) {
+                    const Cell & cell = _floor.at( pos + direction );
+                    return cell.room < 0 && cell.type != TileType::WALL && cell.type != TileType::NOTHING;
+                } );
+                return !isNearPassage && !isCrossing( _floor, pos );
+            };
 
-                if ( cell.room >= 0 ) {
-                    const RoomType type = _floor.rooms[static_cast<size_t>( cell.room )].type;
-                    if ( type != RoomType::NORMAL && type != RoomType::ARENA && type != RoomType::STAIRS && type != RoomType::BOSS ) {
+            for ( int32_t i = node.shape.width * node.shape.height / 26 + 1; i > 0; --i ) {
+                std::vector<Pos> shore{ node.pos + Pos{ _world.random( 0, node.shape.width - 1 ), _world.random( 0, node.shape.height - 1 ) } };
+                int32_t size = _world.random( 4, 10 );
+                while ( size > 0 && !shore.empty() ) {
+                    const size_t index = static_cast<size_t>( _world.random( 0, static_cast<int32_t>( shore.size() ) - 1 ) );
+                    const Pos pos = shore[index];
+                    shore.erase( shore.begin() + static_cast<ptrdiff_t>( index ) );
+                    if ( !isGood( pos ) ) {
                         continue;
                     }
-                }
 
-                if ( std::none_of( hills.begin(), hills.end(), [&pos]( const Pos & hill ) { return getDistance( hill, pos ) <= 1; } ) ) {
-                    cell.type = TileType::WATER;
-                    cell.fire = 0;
+                    _floor.at( pos ).type = TileType::WATER;
+                    --size;
+                    for ( const Pos & direction : directions4 ) {
+                        shore.push_back( pos + direction );
+                    }
                 }
             }
         }
@@ -1768,8 +1778,8 @@ namespace
             for ( int32_t y = 0; y < node.shape.height; ++y ) {
                 for ( int32_t x = 0; x < node.shape.width; ++x ) {
                     const Pos pos = node.pos + Pos{ x, y };
-                    if ( node.shape.isSafe[node.shape.getIndex( { x, y } )] && node.shape.at( { x, y } ) == '.' && !isOccupied( _world, pos )
-                         && getDistanceToDoors( room, pos ) > 3 ) {
+                    if ( node.shape.isSafe[node.shape.getIndex( { x, y } )] && node.shape.at( { x, y } ) == '.' && _floor.at( pos ).type == TileType::FLOOR
+                         && !isOccupied( _world, pos ) && getDistanceToDoors( room, pos ) > 3 ) {
                         otherPlaces.back().push_back( pos );
                     }
                 }
@@ -1880,8 +1890,7 @@ namespace
                     const bool isPedestal
                         = std::any_of( _floor.pickups.begin(), _floor.pickups.end(), [&below]( const Pickup & pickup ) { return pickup.pos == below; } );
 
-                    if ( _floor.at( pos ).type == TileType::WALL && ( floorCell.type == TileType::FLOOR || floorCell.type == TileType::WATER ) && floorCell.fire == 0
-                         && !isPedestal && node.shape.isSafe[node.shape.getIndex( { x, y + 1 } )] ) {
+                    if ( _floor.at( pos ).type == TileType::WALL && floorCell.type == TileType::FLOOR && floorCell.fire == 0 && !isPedestal && node.shape.isSafe[node.shape.getIndex( { x, y + 1 } )] ) {
                         places.push_back( pos );
                     }
                 }
@@ -1926,6 +1935,46 @@ namespace Dungeon
         }
 
         return depth <= 4 ? Theme::WARRENS : Theme::FURNACE;
+    }
+
+    bool isCrossing( const Floor & floor, const Pos & pos )
+    {
+        const auto isWalkable = [&floor]( const Pos & place ) {
+            if ( !floor.isInside( place ) ) {
+                return false;
+            }
+            const Cell & cell = floor.at( place );
+            switch ( cell.type ) {
+            case TileType::NOTHING:
+            case TileType::WALL:
+            case TileType::OBJECT:
+            case TileType::CHASM:
+            case TileType::WATER:
+                return false;
+            case TileType::SPIKES:
+                return cell.variant != 0;
+            default:
+                return cell.fire == 0;
+            }
+        };
+
+        // Neighbours in a circle. Those who can be reached from each other without the middle tile belong to the same part.
+        constexpr std::array<Pos, 8> circle{ Pos{ 0, -1 }, Pos{ 1, -1 }, Pos{ 1, 0 }, Pos{ 1, 1 }, Pos{ 0, 1 }, Pos{ -1, 1 }, Pos{ -1, 0 }, Pos{ -1, -1 } };
+        std::array<bool, 8> isOpen{};
+        for ( size_t i = 0; i < circle.size(); ++i ) {
+            isOpen[i] = isWalkable( pos + circle[i] );
+        }
+
+        int32_t parts = 0;
+        for ( size_t i = 0; i < circle.size(); i += 2 ) {
+            // The part is counted at its last neighbour.
+            const size_t corner = i + 1;
+            const size_t next = ( i + 2 ) % circle.size();
+            if ( isOpen[i] && !( isOpen[corner] && isOpen[next] ) ) {
+                ++parts;
+            }
+        }
+        return parts > 1;
     }
 
     void generateFloor( World & world )

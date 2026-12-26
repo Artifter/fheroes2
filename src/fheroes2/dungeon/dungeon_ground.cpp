@@ -1352,7 +1352,7 @@ namespace Dungeon
             mine.wall = { { 32, 19, 12 }, { 122, 88, 60 }, { 214, 174, 126 } };
             mine.wallSecond = mine.floorSecond;
             mine.top = { { 16, 10, 5 }, { 62, 43, 26 }, { 116, 88, 56 } };
-            mine.water = { { 14, 22, 12 }, { 56, 76, 48 }, { 196, 206, 150 } };
+            mine.water = { { 4, 18, 30 }, { 14, 82, 112 }, { 150, 222, 226 } };
             mine.glow = { 255, 200, 110 };
             mine.abyss = { 20, 12, 6 };
             mine.explored = { 0.22F, 0.19F, 0.17F };
@@ -1404,7 +1404,7 @@ namespace Dungeon
             basalt.wall = { { 14, 12, 14 }, { 80, 72, 74 }, { 172, 158, 154 } };
             basalt.wallSecond = basalt.floorSecond;
             basalt.top = { { 7, 6, 8 }, { 36, 32, 37 }, { 84, 76, 80 } };
-            basalt.water = { { 10, 14, 20 }, { 44, 58, 68 }, { 220, 176, 140 } };
+            basalt.water = { { 6, 16, 40 }, { 18, 74, 140 }, { 170, 214, 250 } };
             basalt.glow = { 255, 168, 44 };
             basalt.abyss = { 200, 52, 10 };
             basalt.abyssGlow = 0.75F;
@@ -1457,6 +1457,22 @@ namespace Dungeon
         return looks[static_cast<size_t>( std::clamp( lookId, 0, groundLookCount - 1 ) )];
     }
 
+    Drip getDrip( const Pos & pos, const float seconds )
+    {
+        // Every tile has its own rhythm.
+        const float period = 2.6F + getNoise( pos.x, pos.y, 951 ) * 3.4F;
+        const float moment = seconds / period + getNoise( pos.x, pos.y, 952 );
+        const int32_t number = static_cast<int32_t>( std::floor( moment ) );
+
+        Drip drip;
+        // Not every drop comes.
+        drip.isActive = getNoise( pos.x * 31 + number, pos.y * 17 - number, 953 ) < 0.6F;
+        drip.x = 24 + ( getNoise( pos.x + number * 7, pos.y, 954 ) - 0.5F ) * 18;
+        drip.y = 26 + ( getNoise( pos.x, pos.y + number * 5, 955 ) - 0.5F ) * 16;
+        drip.time = ( moment - std::floor( moment ) ) * period - dripFallTime;
+        return drip;
+    }
+
     // ---------------------------------------------------------------- Ground
 
     void Ground::setup( const int32_t lookId, const int32_t scale )
@@ -1505,30 +1521,64 @@ namespace Dungeon
             constexpr uint32_t mask{ static_cast<uint32_t>( waveSize ) - 1U };
             return waves[( static_cast<uint32_t>( y ) & mask ) * static_cast<uint32_t>( waveSize ) + ( static_cast<uint32_t>( x ) & mask )];
         };
-        const int32_t firstX = place.x + getShift( 7 * speed );
-        const int32_t firstY = place.y + getShift( 4 * speed );
-        const int32_t secondX = getShift( 6 * speed ) + 100 - place.x;
-        const int32_t secondY = place.y - getShift( 5 * speed ) + 200;
+        const int32_t firstX = place.x + getShift( 2.5F * speed );
+        const int32_t firstY = place.y + getShift( 1.5F * speed );
+        const int32_t secondX = getShift( 2 * speed ) + 100 - place.x;
+        const int32_t secondY = place.y - getShift( 2 * speed ) + 200;
+
+        const float artY = ( static_cast<float>( place.y ) + 0.5F ) * step;
+        const int32_t tileY = static_cast<int32_t>( artY ) / tileSize;
+        int32_t dripTile = -1;
+        Drip drip;
 
         for ( int32_t i = 0; i < count; ++i ) {
             const uint32_t gloss = shapes[i] >> 24U;
             if ( gloss == waterGloss ) {
-                // Two layers of waves go in different directions. Bright lines are where they meet.
+                // The surface is calm: it only breathes a little, so reflections of light are soft.
                 const uint32_t first = getWaves( firstX + i, firstY );
                 const uint32_t second = getWaves( secondX - i, secondY );
                 const float height = static_cast<float>( static_cast<int32_t>( first >> 16U ) + static_cast<int32_t>( second >> 16U ) - 256 ) * ( 1 / 128.0F );
-                const int32_t slopeX = static_cast<int32_t>( ( first >> 8U ) & 255U ) - static_cast<int32_t>( ( second >> 8U ) & 255U );
-                const int32_t slopeY = static_cast<int32_t>( first & 255U ) + static_cast<int32_t>( second & 255U ) - 256;
-                const float bank = static_cast<float>( ( shapes[i] >> 16U ) & 255U ) * ( 1 / 8.0F );
+                float slopeX = static_cast<float>( static_cast<int32_t>( ( first >> 8U ) & 255U ) - static_cast<int32_t>( ( second >> 8U ) & 255U ) ) * 0.10F;
+                float slopeY = static_cast<float>( static_cast<int32_t>( first & 255U ) + static_cast<int32_t>( second & 255U ) - 256 ) * 0.10F;
+                float power = 0.035F + height * 0.03F;
 
-                float power = std::max( 1 - std::fabs( height ) * 3.2F, 0.0F );
-                power *= power * 0.34F;
-                if ( bank < 3.2F + height * 3 ) {
-                    power += 0.34F;
+                // Rings after drops.
+                const float artX = ( static_cast<float>( place.x + i ) + 0.5F ) * step;
+                const int32_t tileX = static_cast<int32_t>( artX ) / tileSize;
+                if ( tileX != dripTile ) {
+                    dripTile = tileX;
+                    drip = getDrip( { tileX, tileY }, seconds );
                 }
-                colors[i] = packColor( mix( unpackColor( colors[i] ), look.water.bright, power ), static_cast<float>( colors[i] >> 24U ) / 255.0F );
-                shapes[i] = ( 253U << 24U ) | ( static_cast<uint32_t>( std::clamp( 128 + slopeX * 5 / 8, 0, 255 ) ) << 8U )
-                            | static_cast<uint32_t>( std::clamp( 128 + slopeY * 5 / 8, 0, 255 ) );
+                if ( drip.isActive && drip.time > 0 ) {
+                    const float dx = artX - static_cast<float>( tileX * tileSize ) - drip.x;
+                    const float dy = ( artY - static_cast<float>( tileY * tileSize ) - drip.y ) * 1.7F;
+                    const float distance = std::max( std::hypot( dx, dy ), 0.5F );
+                    for ( int32_t ring = 0; ring < 3; ++ring ) {
+                        const float age = drip.time - static_cast<float>( ring ) * 0.22F;
+                        const float life = 1.25F - static_cast<float>( ring ) * 0.2F;
+                        if ( age <= 0 || age >= life ) {
+                            continue;
+                        }
+                        const float part = age / life;
+                        const float radius = 15.0F * std::sqrt( part );
+                        const float side = distance - radius;
+                        const float width = 1.0F + part * 0.6F;
+                        if ( std::fabs( side ) > width * 2 ) {
+                            continue;
+                        }
+                        const float fade = ( 1 - part ) * ( 1 - part );
+                        const float crest = std::max( 1 - std::fabs( side ) / width, 0.0F );
+                        const float trough = std::max( 1 - std::fabs( side + width * 1.1F ) / width, 0.0F );
+                        power += ( crest * 0.55F - trough * 0.16F ) * fade;
+                        slopeX += dx / distance * crest * fade * 70;
+                        slopeY += dy / distance * crest * fade * 70;
+                    }
+                }
+
+                colors[i] = packColor( mix( unpackColor( colors[i] ), power > 0 ? look.water.bright : Rgb{ 0, 0, 0 }, std::min( std::fabs( power ), 0.8F ) ),
+                                       static_cast<float>( colors[i] >> 24U ) / 255.0F );
+                shapes[i] = ( 120U << 24U ) | ( static_cast<uint32_t>( std::clamp( 128 + static_cast<int32_t>( slopeX ), 0, 255 ) ) << 8U )
+                            | static_cast<uint32_t>( std::clamp( 128 + static_cast<int32_t>( slopeY ), 0, 255 ) );
             }
             else if ( gloss == chasmGloss ) {
                 const float wall = static_cast<float>( ( shapes[i] >> 16U ) & 255U ) * ( 1 / 255.0F );
@@ -1749,6 +1799,7 @@ namespace Dungeon
             const Neighbours below{ { pos.x, pos.y + 1 }, getType };
 
             const bool isLiquid = type == TileType::WATER || type == TileType::CHASM;
+            constexpr float waterDrop{ 9 };
             tile.isAnimated = isLiquid;
             const auto isBank = [&around, type]( const int32_t dx, const int32_t dy ) { return around.get( dx, dy ) != type; };
             const float bottom = isWallBelow ? static_cast<float>( tileSize - wallLift ) : tileLength;
@@ -1828,16 +1879,24 @@ namespace Dungeon
                             }
                         }
                         const float inside = distance - uneven;
+                        // The water is lower than the floor, so the stone under the edge is visible.
+                        const float edge = y - uneven;
 
                         if ( type == TileType::WATER ) {
-                            if ( inside > 0 ) {
+                            if ( inside > 0 && isBank( 0, -1 ) && edge < waterDrop ) {
+                                const size_t stone = _face.getIndex( wrap( startX + px + 20 * _scale, _face.width ), ( py + 14 * _scale ) % _face.height );
+                                color = shade( _face.colors[stone], 0.62F - edge / waterDrop * 0.34F );
+                                shape = setGloss( _face.shapes[stone], 0.5F );
+                            }
+                            else if ( inside > 0 ) {
                                 // The bottom is visible near the bank.
-                                const float depth = rise( 0, 17, inside );
+                                const float depth = rise( 0, 15, isBank( 0, -1 ) ? std::min( inside, edge - waterDrop + 5 ) : inside );
                                 const Rgb stone = unpackColor( color );
                                 const Rgb deep = mix( look.water.dark, look.water.middle, 0.42F );
                                 const Rgb tinted{ stone.r * look.water.middle.r / 90, stone.g * look.water.middle.g / 90, stone.b * look.water.middle.b / 90 };
                                 const Rgb shallow = mix( stone * 0.55F, tinted, 0.65F );
-                                color = packColor( mix( shallow, deep, depth * 0.86F ), static_cast<float>( color >> 24U ) / 255.0F * ( 1 - depth ) );
+                                color = packColor( mix( shallow * 0.8F, deep, depth * 0.94F ),
+                                                   std::max( static_cast<float>( color >> 24U ) / 255.0F * ( 1 - depth ), look.waterGlow * depth ) );
                                 shape = ( waterGloss << 24U ) | ( static_cast<uint32_t>( std::min( inside * 8, 255.0F ) ) << 16U ) | 0x8080U;
                             }
                             else if ( inside > -1.8F ) {

@@ -136,7 +136,7 @@ namespace
 
     constexpr int32_t wavePeriod{ 12 };
 
-    // Everybody who stands in water is carried away.
+    // Everybody who stands near water is carried away.
     void makeWave( World & world )
     {
         const Pos direction = world.floor.waveDirection;
@@ -156,10 +156,17 @@ namespace
 
         addShake( world, world.hero.pos, 6 );
 
+        const auto isWet = [&world]( const Pos & pos ) {
+            return world.floor.at( pos ).type == TileType::WATER || std::any_of( directions8.begin(), directions8.end(), [&world, &pos]( const Pos & side ) {
+                       return world.floor.isInside( pos + side ) && world.floor.at( pos + side ).type == TileType::WATER;
+                   } );
+        };
+
         for ( Actor * actor : actors ) {
+            const Pos next = actor->pos + direction;
+            const bool isWaterFree = world.floor.at( next ).type == TileType::WATER && world.getActorAt( next ) == nullptr;
             // It is possible to hold on to a wall.
-            if ( world.state == RunState::PLAYING && !actor->isFlying && world.floor.at( actor->pos ).type == TileType::WATER
-                 && world.isFree( actor->pos + direction, *actor ) ) {
+            if ( world.state == RunState::PLAYING && !actor->isFlying && isWet( actor->pos ) && ( isWaterFree || world.isFree( next, *actor ) ) ) {
                 world.push( *actor, direction, 2, 1 );
             }
         }
@@ -504,7 +511,7 @@ namespace Dungeon
             world.addBanner( _( "Darkness" ), _( "Your torch is weak here, but the treasures are better." ), true );
             break;
         case FloorEvent::FLOOD:
-            world.addBanner( _( "Flood" ), _( "Waves carry away everybody who stands in water." ), true );
+            world.addBanner( _( "Flood" ), _( "Waves carry away everybody who stands near water." ), true );
             break;
         case FloorEvent::INVASION:
             world.addBanner( _( "Invasion" ), _( "Strangers have come from another part of the dungeon." ), true );

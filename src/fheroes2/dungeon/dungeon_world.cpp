@@ -262,6 +262,9 @@ namespace Dungeon
             return actor.isGhost && pos.x > 0 && pos.y > 0 && pos.x < floor.width - 1 && pos.y < floor.height - 1;
         case TileType::CHASM:
             return actor.isFlying || actor.isGhost;
+        case TileType::WATER:
+            // Nobody goes into deep water by himself, but those who were thrown there can swim out.
+            return actor.isFlying || actor.isGhost || floor.at( actor.pos ).type == TileType::WATER;
         case TileType::STAIRS:
             return actor.id == heroId;
         default:
@@ -1210,7 +1213,7 @@ namespace Dungeon
     {
         const auto isSuitable = [this]( const Pos & pos ) {
             const TileType type = floor.at( pos ).type;
-            return ( type == TileType::FLOOR || type == TileType::WATER || type == TileType::DOORWAY )
+            return ( type == TileType::FLOOR || type == TileType::DOORWAY )
                    && std::none_of( floor.pickups.begin(), floor.pickups.end(), [&pos]( const Pickup & other ) { return other.pos == pos; } );
         };
 
@@ -2099,8 +2102,12 @@ namespace Dungeon
         assert( group >= 0 && group < clockGroupCount );
 
         const bool isLast = group == clockGroupCount - 1;
+        // Blades go up at the end of the turn and must hurt at the same moment.
+        const bool isOnBlades = floor.at( hero.pos ).type == TileType::SPIKES && floor.at( hero.pos ).variant != 0;
         if ( isLast ) {
-            _applyTile( hero );
+            if ( !isOnBlades ) {
+                _applyTile( hero );
+            }
             _applyItemsOnTurn();
         }
 
@@ -2110,6 +2117,11 @@ namespace Dungeon
 
         if ( isLast ) {
             _finishTurn();
+            if ( isOnBlades && state == RunState::PLAYING && areSpikesUp( hero.pos ) ) {
+                nextStep();
+                _applyTile( hero );
+                _removeDead();
+            }
             return true;
         }
 
