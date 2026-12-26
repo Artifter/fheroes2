@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <string>
 #include <utility>
@@ -533,14 +534,144 @@ namespace Dungeon
 
             std::vector<int32_t> idle;
             std::vector<std::vector<int32_t>> gestures;
-            // For one tile.
+            // One full cycle of the walking animation or of the flight.
             std::vector<int32_t> move;
+            // Where the left side of every frame above is, relative to the place of the creature.
+            std::vector<int32_t> moveOffsets;
+            // Legs are together in these two frames. The creature stands on the middle of a tile at this moment, so it is able to stop there.
+            std::array<int32_t, 2> movePoses{ 0, 0 };
+            // Frames of the flight are played even if the creature does not move forward.
+            bool isMoveInAir{ false };
+            // How much lower these frames must be drawn.
+            int32_t airDrop{ 0 };
+            // The creature turns into something else to fly, so it does it only for long jumps.
+            bool isShapeshifter{ false };
             // Up, sideways and down.
             std::array<std::vector<int32_t>, 3> melee;
             std::array<std::vector<int32_t>, 3> shooting;
             std::vector<int32_t> wince;
             std::vector<int32_t> death;
         };
+
+        // Every frame of the original walking animation is shifted in its own way, because it was made for a battlefield. The body would jerk forward and back if these
+        // shifts or sizes of images were used here. So the place of every frame is found by comparing the upper parts of the body: it moves evenly, only legs, hands
+        // and weapons are different.
+        void alignMoveFrames( CreatureImages & images )
+        {
+            constexpr int32_t maxShift{ 12 };
+
+            struct Part
+            {
+                // Opaque pixels of the upper part of the body, y is negative above the floor.
+                std::vector<fheroes2::Point> points;
+                int32_t offset{ 0 };
+            };
+
+            const auto getPart = [&images]( const int32_t frame ) {
+                const fheroes2::Sprite & sprite = Assets::getImage( images.icnId, static_cast<uint32_t>( frame ) );
+                Part part;
+                if ( sprite.empty() || sprite.singleLayer() ) {
+                    return part;
+                }
+
+                int64_t sum = 0;
+                for ( int32_t y = 0; y < sprite.height() && sprite.y() + y < -images.height * 42 / 100; ++y ) {
+                    for ( int32_t x = 0; x < sprite.width(); ++x ) {
+                        if ( sprite.transform()[y * sprite.width() + x] == 0 ) {
+                            part.points.emplace_back( x, sprite.y() + y );
+                            sum += x;
+                        }
+                    }
+                }
+                part.offset = part.points.empty() ? -sprite.width() / 2 : -static_cast<int32_t>( sum / static_cast<int64_t>( part.points.size() ) );
+                return part;
+            };
+
+            // How many frames have an opaque pixel at every place.
+            std::map<std::pair<int32_t, int32_t>, int32_t> body;
+            const auto addToBody = [&body]( const Part & part, const int32_t value ) {
+                for ( const fheroes2::Point & point : part.points ) {
+                    body[{ point.x + part.offset, point.y }] += value;
+                }
+            };
+            const auto getBestOffset = [&body]( const Part & part, const int32_t shift ) {
+                int32_t best = part.offset;
+                int32_t bestScore = -1;
+                for ( int32_t i = 0; i <= 2 * maxShift; ++i ) {
+                    // 0, 1, -1, 2, -2...: the smallest shift is preferred.
+                    const int32_t offset = part.offset + shift + ( i % 2 == 0 ? -i / 2 : ( i + 1 ) / 2 );
+                    int32_t score = 0;
+                    for ( const fheroes2::Point & point : part.points ) {
+                        const auto iter = body.find( { point.x + offset, point.y } );
+                        score += iter == body.end() ? 0 : iter->second;
+                    }
+                    if ( score > bestScore ) {
+                        bestScore = score;
+                        best = offset;
+                    }
+                }
+                return best;
+            };
+
+            std::vector<Part> parts;
+            for ( const int32_t frame : images.move ) {
+                parts.push_back( getPart( frame ) );
+                addToBody( parts.back(), 1 );
+            }
+
+            for ( int32_t i = 0; i < 4; ++i ) {
+                for ( Part & part : parts ) {
+                    addToBody( part, -1 );
+                    part.offset = getBestOffset( part, 0 );
+                    addToBody( part, 1 );
+                }
+            }
+
+            // The body must not move when the creature starts and stops.
+            Part standing = getPart( images.idle.front() );
+            const int32_t standingOffset = Assets::getImage( images.icnId, static_cast<uint32_t>( images.idle.front() ) ).x() - images.centerX;
+            standing.offset = standingOffset;
+            const int32_t shift = standingOffset - getBestOffset( standing, 0 );
+
+            images.moveOffsets.clear();
+            for ( const Part & part : parts ) {
+                images.moveOffsets.push_back( part.offset + shift );
+            }
+        }
+
+        // Finds frames where legs are together.
+        void findMovePoses( CreatureImages & images )
+        {
+            const int32_t count = static_cast<int32_t>( images.move.size() );
+
+            std::vector<int32_t> spread;
+            for ( const int32_t frame : images.move ) {
+                const fheroes2::Sprite & sprite = Assets::getImage( images.icnId, static_cast<uint32_t>( frame ) );
+                int32_t left = sprite.width();
+                int32_t right = 0;
+                for ( int32_t y = std::max( -14 - sprite.y(), 0 ); !sprite.singleLayer() && y < sprite.height(); ++y ) {
+                    for ( int32_t x = 0; x < sprite.width(); ++x ) {
+                        if ( sprite.transform()[y * sprite.width() + x] == 0 ) {
+                            left = std::min( left, x );
+                            right = std::max( right, x );
+                        }
+                    }
+                }
+                spread.push_back( std::max( right - left, 0 ) );
+            }
+
+            const int32_t first = static_cast<int32_t>( std::min_element( spread.begin(), spread.end() ) - spread.begin() );
+
+            // The second one is approximately a half of the cycle later.
+            int32_t second = first + count / 2;
+            for ( int32_t i = first + std::max( count * 3 / 8, 1 ); i <= first + count * 5 / 8; ++i ) {
+                if ( spread[static_cast<size_t>( i % count )] < spread[static_cast<size_t>( second % count )] ) {
+                    second = i;
+                }
+            }
+
+            images.movePoses = { first, second % count };
+        }
 
         const CreatureImages & getCreatureImages( const int32_t monsterId )
         {
@@ -609,6 +740,23 @@ namespace Dungeon
                 images.centerX = sprite.x() + roi.x + roi.width / 2;
             }
 
+            images.isShapeshifter = monsterId == Monster::VAMPIRE || monsterId == Monster::VAMPIRE_LORD;
+            images.isMoveInAir = data.isFlying && monsterId != Monster::GHOST;
+            if ( images.isMoveInAir ) {
+                int32_t bottom = std::numeric_limits<int32_t>::min();
+                for ( const int32_t frame : images.move ) {
+                    const fheroes2::Sprite & moveSprite = Assets::getImage( images.icnId, static_cast<uint32_t>( frame ) );
+                    images.moveOffsets.push_back( moveSprite.x() - images.centerX );
+                    bottom = std::max( bottom, moveSprite.y() + moveSprite.height() );
+                }
+                // Small creatures fly too high above the floor.
+                images.airDrop = std::max( -bottom - 5, 0 );
+            }
+            else if ( !images.move.empty() ) {
+                alignMoveFrames( images );
+                findMovePoses( images );
+            }
+
             return images;
         }
 
@@ -637,8 +785,9 @@ namespace Dungeon
             // The way that is not walked yet. The speed is in pixels per millisecond.
             std::vector<Waypoint> path;
             float speed{ 0 };
-            // The distance which was walked without a stop.
             float walked{ 0 };
+            // How long the creature has been standing.
+            double restTime{ 10000 };
 
             float lungeX{ 0 };
             float lungeY{ 0 };
@@ -2187,7 +2336,8 @@ namespace Dungeon
         }
 
         if ( visual.path.empty() ) {
-            visual.walked = 0;
+            // The next step is made with the other leg.
+            visual.walked = std::round( visual.walked / static_cast<float>( tileSize ) ) * static_cast<float>( tileSize );
         }
         visual.path.push_back( point );
 
@@ -2802,8 +2952,10 @@ namespace Dungeon
     {
         if ( visual.path.empty() ) {
             visual.speed = 0;
+            visual.restTime += deltaTime;
             return;
         }
+        visual.restTime = 0;
 
         constexpr float usualSpeed{ static_cast<float>( tileSize / stepDuration ) };
         // The creature starts to slow down here. If the next step begins before this moment then the speed never changes.
@@ -2939,7 +3091,7 @@ namespace Dungeon
             }
 
             // Everybody looks at the hero.
-            if ( visual.actor.id != heroId && visual.actor.isAwake && visual.frames == nullptr && World::isHostile( visual.actor ) ) {
+            if ( visual.actor.id != heroId && visual.actor.isAwake && visual.frames == nullptr && visual.path.empty() && World::isHostile( visual.actor ) ) {
                 const float dx = getCenterX( world.hero.pos ) - visual.x;
                 if ( std::fabs( dx ) > 6 ) {
                     visual.isLookingLeft = dx < 0;
@@ -4585,11 +4737,34 @@ namespace Dungeon
         const CreatureImages & images = getCreatureImages( visual.actor.monsterId );
         const bool isDead = visual.deathTime >= 0;
         const bool isFrozen = visual.actor.has( Status::FROZEN );
-        const bool isWalking = !isDead && !visual.path.empty() && visual.path.front().kind < 2 && !images.move.empty() && visual.frames == nullptr;
 
         // Which part of the current tile is behind.
         const float walkedTiles = visual.walked / static_cast<float>( tileSize );
         const float tilePart = walkedTiles - std::floor( walkedTiles );
+
+        // The number of the frame in the walking animation.
+        int32_t moveIndex = -1;
+        if ( !isDead && !isFrozen && visual.frames == nullptr && !images.move.empty() ) {
+            const bool isMoving = !visual.path.empty() && visual.path.front().kind < ( images.isShapeshifter ? 0 : 2 );
+            const bool isJumping = !visual.path.empty() && visual.path.front().kind == 1;
+            const int32_t count = static_cast<int32_t>( images.move.size() );
+
+            if ( images.isMoveInAir ) {
+                // Wings do not depend on the distance. The creature does not land at once, otherwise it would be blinking between two short moves.
+                if ( isMoving || isJumping || ( visual.restTime < 380 && !images.isShapeshifter ) ) {
+                    moveIndex = static_cast<int32_t>( visual.age / 75 ) % count;
+                }
+            }
+            else if ( isMoving ) {
+                // One step is one tile, so the full cycle takes two tiles. It would be too fast to see anything otherwise.
+                const size_t leg = static_cast<size_t>( std::floor( walkedTiles ) ) % 2;
+                const int32_t from = images.movePoses[leg];
+                const int32_t to = images.movePoses[1 - leg];
+                const int32_t length = to > from ? to - from : to - from + count;
+                moveIndex = ( from + static_cast<int32_t>( tilePart * static_cast<float>( length ) + 0.5F ) ) % count;
+            }
+        }
+        const bool isWalking = moveIndex >= 0;
 
         int32_t frame = images.idle.front();
         if ( isDead ) {
@@ -4602,9 +4777,7 @@ namespace Dungeon
             frame = images.idle.front();
         }
         else if ( isWalking ) {
-            // Legs move exactly with the ground.
-            const size_t index = static_cast<size_t>( tilePart * static_cast<float>( images.move.size() ) );
-            frame = images.move[std::min( index, images.move.size() - 1 )];
+            frame = images.move[static_cast<size_t>( moveIndex )];
         }
         else if ( visual.frames != nullptr && !visual.frames->empty() ) {
             const size_t index = static_cast<size_t>( visual.frameTime / visual.frameDuration );
@@ -4629,7 +4802,10 @@ namespace Dungeon
         if ( !isDead && !visual.path.empty() ) {
             const Waypoint & point = visual.path.front();
             if ( point.kind == 0 ) {
-                jump += std::sin( tilePart * static_cast<float>( pi ) ) * 3.0F;
+                // The walking animation has its own ups and downs.
+                if ( !isWalking ) {
+                    jump += ( 1 - std::cos( tilePart * 2 * static_cast<float>( pi ) ) ) * 1.2F;
+                }
             }
             else {
                 const float distance = std::hypot( point.x - visual.x, point.y - visual.y );
@@ -4640,8 +4816,10 @@ namespace Dungeon
         else if ( !isDead && !isFrozen ) {
             // Breathing.
             const float speed = visual.actor.isAwake || visual.actor.id == heroId ? 0.0058F : 0.0024F;
-            style.scaleY = 1.0F + 0.018F * std::sin( age * speed );
-            style.scaleX = 1.0F - 0.010F * std::sin( age * speed );
+            // It starts smoothly after every stop.
+            const float power = static_cast<float>( std::min( visual.restTime / 500, 1.0 ) );
+            style.scaleY = 1.0F + power * 0.018F * std::sin( age * speed );
+            style.scaleX = 1.0F - power * 0.010F * std::sin( age * speed );
         }
 
         if ( visual.actor.isFlying && !isDead ) {
@@ -4718,13 +4896,13 @@ namespace Dungeon
             }
         }
 
-        // Frames of the original walking animation contain the movement itself, so only their size is used.
-        float offsetX = static_cast<float>( sprite.x() - images.centerX );
-        if ( isWalking ) {
-            offsetX = -static_cast<float>( sprite.width() ) / 2;
-        }
+        float offsetX = static_cast<float>( isWalking ? images.moveOffsets[static_cast<size_t>( moveIndex )] : sprite.x() - images.centerX );
         if ( style.isFlipped ) {
             offsetX = -offsetX - static_cast<float>( sprite.width() );
+        }
+
+        if ( isWalking ) {
+            y += static_cast<float>( images.airDrop );
         }
 
         const float baseY = y + 15 - jump;
