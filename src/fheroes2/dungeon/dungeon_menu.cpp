@@ -2157,16 +2157,12 @@ namespace
         return frames.empty() ? 0 : frames.front();
     }
 
-    // Returns 0 if it was not a creature.
-    int32_t getKillerMonster( const World & world )
+    // Returns nullptr if it was not a creature.
+    const EnemyInfo * getKiller( const World & world )
     {
-        for ( const EnemyInfo & enemy : getEnemies() ) {
-            if ( world.run.killer == _( enemy.name ) ) {
-                return enemy.monsterId;
-            }
-        }
-
-        return 0;
+        const std::vector<EnemyInfo> & enemies = getEnemies();
+        const auto iter = std::find_if( enemies.begin(), enemies.end(), [&world]( const EnemyInfo & enemy ) { return world.run.killer == _( enemy.name ); } );
+        return iter != enemies.end() ? &*iter : nullptr;
     }
 
     int getMonsterIcn( const int32_t monsterId )
@@ -2219,7 +2215,29 @@ namespace
         name.draw( area.x + ( area.width - name.width() ) / 2, area.y + area.height - 20, canvas );
     }
 
-    // These functions return the height of the description and only measure it if there is no image.
+    // These functions return the height of what they draw and only measure it if there is no image.
+    int32_t drawRecord( Image * image, const HeroRecord & record, const FontType font, const int32_t x, const int32_t y, const int32_t width )
+    {
+        std::vector<std::pair<const char *, int32_t>> values{ { _( "Best floor" ), record.bestFloor },
+                                                              { _( "Most kills" ), record.mostKills },
+                                                              { _( "Wins" ), record.wins } };
+        if ( record.wins > 0 ) {
+            values.emplace_back( _( "Fastest win" ), record.fastestWin );
+        }
+
+        // Two columns.
+        const int32_t columnWidth = ( width - 16 ) / 2;
+        const int32_t lineHeight = getLineHeight( font ) + 2;
+        for ( size_t i = 0; i < values.size() && image != nullptr; ++i ) {
+            const int32_t left = x + static_cast<int32_t>( i % 2 ) * ( columnWidth + 16 );
+            const int32_t top = y + static_cast<int32_t>( i / 2 ) * lineHeight;
+            drawText( *image, values[i].first, font, left, top );
+            drawText( *image, std::to_string( values[i].second ), { font.size, FontColor::YELLOW }, left + columnWidth, top, Align::RIGHT );
+        }
+
+        return static_cast<int32_t>( values.size() + 1 ) / 2 * lineHeight;
+    }
+
     int32_t drawHeroDescription( Image * image, const HeroInfo & hero, const FontType font, const int32_t areaX, const int32_t areaY, const int32_t areaWidth )
     {
         const int32_t x = areaX + 12;
@@ -2250,6 +2268,15 @@ namespace
         if ( !evolution.empty() ) {
             evolution = replaceText( _( "Every boss makes you grow: %{names}." ), "%{names}", evolution );
             y += drawWrappedText( image, evolution, { font.size, FontColor::YELLOW }, x, y, width ) + 10;
+        }
+
+        const HeroRecord & record = getRecords().getHero( hero.type );
+        if ( record.runs > 0 ) {
+            if ( image != nullptr ) {
+                fill( *image, x, y, width, 1, colorGoldDark );
+            }
+            y += 8;
+            y += drawRecord( image, record, font, x, y, width ) + 8;
         }
 
         return y - areaY;
@@ -2398,9 +2425,7 @@ Dungeon::StartChoice Dungeon::showHeroSelection( const World * savedWorld, const
         }
 
         if ( isStarted ) {
-            if ( card.type == StartType::NEW_RUN ) {
-                lastHeroType = card.heroType;
-            }
+            lastHeroType = card.heroType;
             AudioManager::PlaySound( fheroes2::getMonsterData( card.monsterId ).sounds.meleeAttack );
             return { card.type, card.heroType };
         }
@@ -2649,7 +2674,7 @@ PauseResult Dungeon::showPause( const World & world )
     return PauseResult::LEAVE;
 }
 
-bool Dungeon::showResults( const World & world )
+bool Dungeon::showResults( const World & world, const RunReport & report )
 {
     const bool isVictory = world.state == RunState::VICTORY;
 
@@ -2681,15 +2706,25 @@ bool Dungeon::showResults( const World & world )
     const std::vector<int> deathFrames = AnimationReference( world.hero.monsterId ).getAnimationVector( Monster_Info::KILL );
 
     // The one who killed the hero stands in front of him.
-    const int32_t killerId = isVictory ? 0 : getKillerMonster( world );
+    const EnemyInfo * killer = isVictory ? nullptr : getKiller( world );
+    const int32_t killerId = killer != nullptr ? killer->monsterId : 0;
     const int32_t heroX = killerId > 0 ? stage.x - 34 * scale : stage.x;
 
-    const std::array<std::pair<const char *, int32_t>, 6> stats{ { { _( "Floor" ), world.depth },
-                                                                   { _( "Turns" ), world.run.turns },
-                                                                   { _( "Kills" ), world.run.kills },
-                                                                   { _( "Best combo" ), world.run.bestCombo },
-                                                                   { _( "Gold" ), world.run.goldCollected },
-                                                                   { _( "Damage dealt" ), world.run.damageDealt } } };
+    struct ResultLine
+    {
+        const char * name;
+        int32_t value;
+        // The best result before this run or 0.
+        int32_t record;
+        bool isRecord;
+    };
+
+    const std::array<ResultLine, 6> stats{ { { _( "Floor" ), world.depth, report.previous.bestFloor, report.isBestFloor },
+                                             { _( "Turns" ), world.run.turns, isVictory ? report.previous.fastestWin : 0, report.isFastestWin },
+                                             { _( "Kills" ), world.run.kills, report.previous.mostKills, report.isMostKills },
+                                             { _( "Best combo" ), world.run.bestCombo, 0, false },
+                                             { _( "Gold" ), world.run.goldCollected, 0, false },
+                                             { _( "Damage dealt" ), world.run.damageDealt, 0, false } } };
 
     MenuLoop loop;
     while ( loop.next() ) {
@@ -2698,7 +2733,7 @@ bool Dungeon::showResults( const World & world )
 
         if ( loop.isPressed( { Key::KEY_F4 } ) ) {
             toggleFullScreen();
-            return showResults( world );
+            return showResults( world, report );
         }
 
         if ( loop.isPressed( { Key::KEY_R } ) || loop.isClicked( buttons[0].area ) ) {
@@ -2740,8 +2775,13 @@ bool Dungeon::showResults( const World & world )
         }
         drawText( canvas, _( getHero( world.heroType ).name ), FontType::normalYellow(), stage.x, stage.y + 14, Align::CENTER );
         if ( !isVictory && !world.run.killer.empty() ) {
-            drawWrappedText( &canvas, replaceText( _( "Killed by: %{name}" ), "%{name}", world.run.killer ), FontType::normalWhite(), stage.x - width / 5, stage.y + 33,
-                             width * 2 / 5, Align::CENTER );
+            int32_t y = stage.y + 33;
+            y += drawWrappedText( &canvas, replaceText( _( "Killed by: %{name}" ), "%{name}", world.run.killer ), FontType::normalWhite(), stage.x - width / 5, y,
+                                  width * 2 / 5, Align::CENTER );
+            if ( killer != nullptr ) {
+                // It is explained there how to beat this enemy.
+                drawWrappedText( &canvas, _( killer->description ), FontType::smallWhite(), stage.x - width / 5, y + 3, width * 2 / 5, Align::CENTER );
+            }
         }
 
         // Numbers grow from zero.
@@ -2751,9 +2791,22 @@ bool Dungeon::showResults( const World & world )
         drawPanel( canvas, statsArea, colorGoldDark, 11 );
         for ( size_t i = 0; i < stats.size(); ++i ) {
             const int32_t y = statsArea.y + 11 + static_cast<int32_t>( i ) * 21;
-            drawText( canvas, stats[i].first, FontType::normalWhite(), statsArea.x + 14, y );
-            drawText( canvas, std::to_string( static_cast<int32_t>( stats[i].second * progress ) ), FontType::normalYellow(), statsArea.x + statsArea.width - 14, y,
-                      Align::RIGHT );
+            const int32_t right = statsArea.x + statsArea.width - 14;
+            drawText( canvas, stats[i].name, FontType::normalWhite(), statsArea.x + 14, y );
+            drawText( canvas, std::to_string( static_cast<int32_t>( stats[i].value * progress ) ), FontType::normalYellow(), right, y, Align::RIGHT );
+            if ( progress < 1 ) {
+                continue;
+            }
+
+            const int32_t noteRight = right - getTextWidth( std::to_string( stats[i].value ), FontType::normalYellow() ) - 8;
+            if ( stats[i].isRecord ) {
+                // It blinks for a moment.
+                const bool isBright = loop.getTime() > 1900 || static_cast<int32_t>( loop.getTime() / 150 ) % 2 == 0;
+                drawText( canvas, _( "New record!" ), isBright ? FontType::smallYellow() : FontType::smallWhite(), noteRight, y + 3, Align::RIGHT );
+            }
+            else if ( stats[i].record > 0 ) {
+                drawText( canvas, replaceNumber( _( "best %{number}" ), "%{number}", stats[i].record ), FontType::smallWhite(), noteRight, y + 3, Align::RIGHT );
+            }
         }
 
         const int32_t itemsY = statsArea.y + statsArea.height + 10;

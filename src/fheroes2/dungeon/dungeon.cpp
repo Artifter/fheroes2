@@ -31,6 +31,7 @@
 #include "cursor.h"
 #include "dungeon_canvas.h"
 #include "dungeon_menu.h"
+#include "dungeon_records.h"
 #include "dungeon_save.h"
 #include "dungeon_view.h"
 #include "dungeon_world.h"
@@ -200,7 +201,7 @@ namespace
                 if ( _world.state != RunState::PLAYING ) {
                     _endingTime += time;
                     if ( _endingTime > endingDuration ) {
-                        return showResults( _world ) ? RunResult::RESTART : RunResult::CHOOSE_HERO;
+                        return showResults( _world, _report ) ? RunResult::RESTART : RunResult::CHOOSE_HERO;
                     }
                 }
             }
@@ -212,6 +213,8 @@ namespace
         View _view;
         Hud _hud;
 
+        RunReport _report;
+
         std::optional<Action> _queuedAction;
         fheroes2::Key _heldKey{ fheroes2::Key::NONE };
         double _repeatTime{ 0 };
@@ -220,6 +223,10 @@ namespace
         void _act( const Action & action )
         {
             _savedRun.act( action );
+            if ( _world.state != RunState::PLAYING ) {
+                _report = registerRun( _savedRun.getSetup(), _world );
+            }
+
             _processEvents();
         }
 
@@ -368,6 +375,14 @@ namespace
 
         return std::make_unique<SavedRun>( setup );
     }
+
+    // Even a run without an end can have a good result.
+    void giveUp( const std::unique_ptr<SavedRun> & savedRun )
+    {
+        if ( savedRun && savedRun->getWorld().state == RunState::PLAYING && savedRun->getWorld().run.turns > 0 ) {
+            registerRun( savedRun->getSetup(), savedRun->getWorld() );
+        }
+    }
 }
 
 void Dungeon::play()
@@ -391,11 +406,13 @@ void Dungeon::play()
         }
 
         if ( choice.type == StartType::NEW_RUN ) {
+            giveUp( savedRun );
             savedRun = startRun( choice.heroType );
         }
 
         RunResult result = Run( *savedRun ).play();
         while ( result == RunResult::RESTART ) {
+            giveUp( savedRun );
             savedRun = startRun( savedRun->getSetup().heroType );
             result = Run( *savedRun ).play();
         }
