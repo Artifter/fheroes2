@@ -34,6 +34,7 @@
 #include <utility>
 
 #include "battle_animation.h"
+#include "dungeon_effects.h"
 #include "dungeon_items.h"
 #include "dungeon_menu.h"
 #include "game_assets.h"
@@ -2095,6 +2096,8 @@ namespace Dungeon
         std::vector<Puff> puffs;
         std::vector<Flash> flashes;
         std::vector<Wave> waves;
+        // Animations of artifacts.
+        PowerEffects powerEffects;
         std::vector<Label> labels;
 
         // ------------------------------------------------------------ Events
@@ -2275,7 +2278,10 @@ namespace Dungeon
         void drawFloorObjects();
         void drawBox( const int32_t x, const int32_t y, const int32_t boxWidth, const int32_t boxHeight, const Color color, const uint32_t alpha );
         void drawGlow( const float x, const float y, const float radius, const Color color, const uint32_t power );
+        class ScreenPainter;
+
         void drawGlowingEffects();
+        const fheroes2::Sprite & getArtifactImage( const int32_t itemId ) const;
         void convertBackground();
 
         // Everything below is drawn directly on the screen.
@@ -2352,6 +2358,7 @@ namespace Dungeon
         bolts.clear();
         puffs.clear();
         flashes.clear();
+        powerEffects.clear();
         waves.clear();
         labels.clear();
 
@@ -3283,11 +3290,17 @@ namespace Dungeon
             }
             break;
         }
-        case EventType::ITEM_POWER:
-            if ( isSeen ) {
-                addParticles( x, y, 26, 7, 50, makeColor( 255, 240, 170 ), makeColor( 190, 120, 30 ), 0.45F, ParticleKind::SPARK, -50, 1 );
+        case EventType::ITEM_POWER: {
+            const Visual * hero = getVisual( heroId );
+            const bool isOnHero = hero != nullptr && std::hypot( hero->x - x, hero->y - y ) < static_cast<float>( tileSize ) * 0.6F;
+            if ( isSeen || isOnHero ) {
+                const float dx = static_cast<float>( event.to.x - event.from.x );
+                const float dy = static_cast<float>( event.to.y - event.from.y );
+                const float length = std::max( std::hypot( dx, dy ), 1.0F );
+                powerEffects.add( event.itemId, isOnHero, x, y, dx / length, dy / length, event.flag );
             }
             break;
+        }
         case EventType::DOORS:
             for ( const Pos & pos : event.tiles ) {
                 if ( isInside( pos ) ) {
@@ -4120,6 +4133,10 @@ namespace Dungeon
     {
         const float seconds = static_cast<float>( deltaTime / 1000 );
 
+        if ( const Visual * hero = getVisual( heroId ); hero != nullptr && world.state != RunState::DEAD ) {
+            powerEffects.update( deltaTime, world.items, hero->x, hero->y, hero->isLookingLeft );
+        }
+
         for ( Particle & particle : particles ) {
             particle.life -= seconds;
             particle.x += particle.speedX * seconds;
@@ -4622,6 +4639,12 @@ namespace Dungeon
                 { flight.fromX + ( flight.toX - flight.fromX ) * progress, flight.fromY + ( flight.toY - flight.fromY ) * progress + 12, 130, color, nullptr } );
         }
 
+        for ( const EffectLight & light : powerEffects.getLights() ) {
+            const Pos pos{ static_cast<int32_t>( light.x ) / tileSize, static_cast<int32_t>( light.y ) / tileSize };
+            if ( isInside( pos ) && !isWallType( getType( pos ) ) ) {
+                addSource( getCenterX( pos ), getCenterY( pos ), light.radius, { light.red, light.green, light.blue }, pos );
+            }
+        }
         for ( const Flash & flash : flashes ) {
             const float progress = static_cast<float>( flash.time / flash.duration );
             lights.push_back( { flash.x, flash.y, flash.radius, flash.color * ( ( 1 - progress ) * ( 1 - progress ) ), nullptr } );
@@ -6241,20 +6264,23 @@ namespace Dungeon
                 break;
             }
 
-            const ItemInfo & item = getItem( pickup.itemId );
-            // Pictures from the map have no background. The most powerful artifacts have only pictures with frames.
-            const uint32_t mapImage = static_cast<uint32_t>( std::max( item.artifactId - 1, 0 ) * 2 + 1 );
-            const bool isOnMap = item.artifactId > 4 && mapImage < 163 && Assets::getImage( ICN::OBJNARTI, mapImage ).width() > 4;
             style.minLight = 0.95F;
-            style.outline = getRarityColor( item.rarity );
-            drawCentered( isOnMap ? Assets::getImage( ICN::OBJNARTI, mapImage )
-                                  : Assets::getImage( ICN::ARTFX, static_cast<uint32_t>( std::max( item.artifactId - 1, 0 ) ) ),
-                          1.0F, 12 + bob );
+            style.outline = getRarityColor( getItem( pickup.itemId ).rarity );
+            drawCentered( getArtifactImage( pickup.itemId ), 1.0F, 12 + bob );
             break;
         }
         default:
             break;
         }
+    }
+
+    const fheroes2::Sprite & View::Data::getArtifactImage( const int32_t itemId ) const
+    {
+        const uint32_t artifact = static_cast<uint32_t>( std::max( getItem( itemId ).artifactId - 1, 0 ) );
+        // Pictures from the map have no background. The most powerful artifacts have only pictures with frames.
+        const uint32_t mapImage = artifact * 2 + 1;
+        const bool isOnMap = artifact > 3 && mapImage < 163 && Assets::getImage( ICN::OBJNARTI, mapImage ).width() > 4;
+        return isOnMap ? Assets::getImage( ICN::OBJNARTI, mapImage ) : Assets::getImage( ICN::ARTFX, artifact );
     }
 
     void View::Data::drawObjects()
@@ -6712,6 +6738,39 @@ namespace Dungeon
         _data->nextStepTime = time;
     }
 
+    class View::Data::ScreenPainter final : public EffectPainter
+    {
+    public:
+        explicit ScreenPainter( Data & data )
+            : _data( data )
+        {
+            // Do nothing.
+        }
+
+        void drawBlock( const double x, const double y, const int32_t blockWidth, const int32_t blockHeight, const uint32_t rgb, const uint32_t alpha ) override
+        {
+            _data.drawBlock( x, y, blockWidth, blockHeight, flatSurface | rgb, alpha );
+        }
+
+        void drawItem( const int32_t itemId, const double x, const double y, const float size, const uint32_t alpha, const uint32_t flash ) override
+        {
+            const fheroes2::Sprite & image = _data.getArtifactImage( itemId );
+            SpriteStyle style;
+            style.scaleX = size;
+            style.scaleY = size;
+            style.alpha = alpha;
+            style.outline = getRarityColor( getItem( itemId ).rarity );
+            style.outlinePower = alpha;
+            style.flash = makeColor( 255, 255, 255 );
+            style.flashPower = flash;
+            _data.drawSprite( image, x - static_cast<double>( image.width() ) * static_cast<double>( size ) / 2,
+                              y - static_cast<double>( image.height() ) * static_cast<double>( size ) / 2, style );
+        }
+
+    private:
+        Data & _data;
+    };
+
     void View::draw( fheroes2::Image & output, const int32_t scale, const double deltaTime )
     {
         Data & data = *_data;
@@ -6756,11 +6815,14 @@ namespace Dungeon
         data.drawGlowingEffects();
         data.convertBackground();
         data.copyBackground( data.left, data.top, data.left + sceneWidth, data.top + sceneHeight );
+        Data::ScreenPainter painter( data );
+        data.powerEffects.drawGround( painter );
 
         // Everything that moves.
         data.drawObjects();
         data.drawGrains();
         data.drawEffects();
+        data.powerEffects.drawAir( painter );
         data.drawSigns();
         data.drawPrices();
         data.drawLabels();
